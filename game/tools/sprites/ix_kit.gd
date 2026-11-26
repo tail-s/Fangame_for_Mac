@@ -10,18 +10,23 @@ extends RefCounted
 ## buster), so the silhouette changes with the armor, not just the palette; see
 ## ix_model.gd for how they are placed.
 
-## Per armor family: 1-5 armor ramp, p q s trim, r t energy glow, E G eye glow.
+## Per armor family: 1-5 armor ramp, 6-9 secondary plate ramp (dark -> light),
+## p q s trim, r t energy glow, E G eye glow.
 const PAL := {
 	"neutral": {"1": "34466a", "2": "62799e", "3": "9fb4cf", "4": "d3e2f0", "5": "ffffff",
+			"6": "141c44", "7": "22357a", "8": "3a5cb4", "9": "7aa2ec",
 			"p": "0f6f7a", "q": "22b3be", "s": "93f0f2", "r": "13b9c2", "t": "b8ffff", "E": "0f6f7a", "G": "7ff6ff"},
 	# Crimson brawler: red plate, gold trim, magenta energy, green eyes.
 	"vanguard": {"1": "4a0a16", "2": "86142a", "3": "c2283c", "4": "ec5a5a", "5": "ffb4a8",
+			"6": "16121e", "7": "2c2436", "8": "4a3e5a", "9": "7a6c8e",
 			"p": "8a5a10", "q": "e8b040", "s": "fff0b0", "r": "ff3d8a", "t": "ffc8e4", "E": "1f8a3a", "G": "8dff7a"},
 	# White knight: white plate, gold trim, blue energy, green eyes.
 	"aero": {"1": "56628a", "2": "95a3c4", "3": "cfd9ea", "4": "eef3fa", "5": "ffffff",
+			"6": "112a66", "7": "1d4aa4", "8": "3a78dc", "9": "8cbcff",
 			"p": "8a5a10", "q": "e8b040", "s": "fff0b0", "r": "2f8cff", "t": "c8ecff", "E": "1f8a3a", "G": "8dff7a"},
 	# Both at once: black-violet plate, gold trim, gold energy and eyes.
 	"ultimate": {"1": "1e1430", "2": "3a2860", "3": "5c4296", "4": "8a6cc8", "5": "c8b4f0",
+			"6": "0a0612", "7": "181026", "8": "2a1e44", "9": "4c3c74",
 			"p": "8a5a10", "q": "f0b84a", "s": "ffe7a8", "r": "f0b84a", "t": "fff3c4", "E": "a3681a", "G": "ffe070"},
 }
 const COMMON := {"k": "1a2242", "l": "2e3b64", "m": "4a5a8a", "v": "a3681a", "w": "f0b84a", "x": "fff3c4",
@@ -40,13 +45,13 @@ const HEAD := [
 	"..1122333444455.",
 	".112233344444445",
 	"1122333q444r44q5",
-	"1123322fqq4r4qg4",
-	"12pqp32feeqtqeg4",
-	"13qsq32fioegeig3",
-	"12pqp32fiigggih3",
-	"1123322fgggghfg2",
-	"1111112fggggggf.",
-	".111111fggffgf..",
+	"1677782fqq4r4qg4",
+	"167pq87feeqtqeg4",
+	"17qsq87fioegeig3",
+	"167pq87fiigggih3",
+	"1677782fgggghfg2",
+	"1166672fggggggf.",
+	".111122fggffgf..",
 	"........fgggf...",
 ]
 ## Gundam-style V-fin rising from the brow gem above the helmet: the near blade
@@ -82,49 +87,58 @@ const HEAD_HORN_SWEEP := [
 ]
 
 # --- torso (anchor = pelvis) ------------------------------------------------------------
+# Heroic build (see rig.gd HERO): the chest faces the viewer and bulges forward
+# over a narrow waist; the near shoulder block sits over its back half.
 
-const TORSO_ANCHOR := Vector2i(6, 10)
-## Collar ring and belt in the accent colour, core gem in the chest plate.
+const TORSO_ANCHOR := Vector2i(8, 11)
+## Neutral: navy side plane, white front plate with a teal core diamond, accent
+## collar and belt.
 const TORSO := [
-	"....kllmmk....",
-	"..12pqqqqs45..",
-	".1233444444455",
-	".1233444444455",
-	".12233yyz44445",
-	".12233yyy34445",
-	"..1223333344..",
-	"...11222223...",
-	"...kllmmmlk...",
-	"..pqqqqqqqqs..",
-	"..1223k42334..",
+	".......kllk......",
+	"......kllmmk.....",
+	"....67pqqqqqs45..",
+	"..667778883444...",
+	".667778883444y555",
+	".66777888344yzy55",
+	".667778883344y445",
+	"..667778883334445",
+	"...66777888834...",
+	"....667778889....",
+	"...pqqqqqqqqqqs..",
+	"...1122233k23344.",
+	"....11222k2233...",
 ]
-## Knight chest: gold trim lines meeting in a V under a blue energy core.
+## Knight chest: gold V lines meeting under a blue energy core, high gold gorget.
 const TORSO_KNIGHT := [
-	"....kllmmk....",
-	"..12pqqqqs45..",
-	".1233444444455",
-	".12p344444p455",
-	".12p33rrt4p445",
-	".122p3rrr3p445",
-	"..1223pqp344..",
-	"...11222223...",
-	"...kllmmmlk...",
-	"..pqqqqqqqqs..",
-	"..1223k42334..",
+	"......pqqqs......",
+	".....pqkllmqs....",
+	"....67qqqqqqq45..",
+	"..6677788q44444q.",
+	".667778883q444q55",
+	".6677788834qrtq55",
+	".66777888334rr445",
+	"..6677788833qq445",
+	"...66777888834...",
+	"....667778889....",
+	"...pqqqqqqqqqqs..",
+	"...1122233k23344.",
+	"....11222k2233...",
 ]
-## Brawler chest: broad red plate, gold V edges, magenta core.
+## Brawler chest: broader, gold V edges round a magenta core, heavy belt.
 const TORSO_BRAWLER := [
-	"....kllmmk.....",
-	"..1qqqqqqqs45..",
-	".1q3444444q4455",
-	"12q33444444q445",
-	"12q334rtt44q445",
-	"122q33rrr4q3445",
-	".1222q333q3344.",
-	"..111222q2233..",
-	"...kllmmmllk...",
-	"..qqqqqqqqqqs..",
-	"..1223kk42334..",
+	".......kllk.......",
+	"......kllmmk......",
+	"....67qqqqqqq45...",
+	"..6677788q444444q.",
+	".667778883q44444q5",
+	".6677788834qrtq455",
+	".66777888334rr4455",
+	"..6677788833qq445.",
+	"...667778888344...",
+	"....6677788889....",
+	"..pqqqqqqqqqqqqs..",
+	"..p1122233k233445.",
+	"....11222k2233....",
 ]
 const TORSO_PACK := [  # vanguard back thruster
 	".lmm",
@@ -137,77 +151,87 @@ const TORSO_PACK := [  # vanguard back thruster
 
 # --- boots (anchor = ankle) ---------------------------------------------------------------
 
-const BOOT_ANCHOR := Vector2i(4, 1)
-## Accent collar round the ankle, toe cap catching the light.
+const BOOT_ANCHOR := Vector2i(5, 1)
+## Big foot: rounded toe catching the light, navy sole plate.
 const BOOT := [
-	"..pqqqqs....",
-	".1pqqqqs5...",
-	".1233444455.",
-	"1122333444S5",
-	"112223334445",
-	".1112222333.",
-	".kkkkkkkkkk.",
+	"..123344.....",
+	".1123344455..",
+	".12233444455s",
+	"1122233344455",
+	"1112222333444",
+	".667777888899",
+	".kkkkkkkkkkkk",
 ]
-const BOOT_DOWN_ANCHOR := Vector2i(3, 1)
+## Toe pointed down (jumps, flight).
+const BOOT_DOWN_ANCHOR := Vector2i(4, 1)
 const BOOT_DOWN := [
-	".pqqqs...",
-	".1pqqqs..",
-	".1233445.",
-	".11233445",
-	"..1122344",
-	"...112234",
-	"....1122k",
-	".....11k.",
+	".1233445..",
+	".12233445.",
+	".112233445",
+	"..11223344",
+	"...1122334",
+	"....667789",
+	".....6678.",
+	"......67..",
 ]
 ## Brawler boot: blocky, gold toe cap and heel spur, thick sole.
+const BOOT_BRAWLER_ANCHOR := Vector2i(6, 1)
 const BOOT_BRAWLER := [
-	"...qqqqqs....",
-	"..1pqqqqs5...",
-	".1123344445..",
-	"q112233344qqs",
-	"pq11222334qqs",
-	".p1112222pqq.",
-	"..kkkkkkkkkk.",
+	"...1233445....",
+	"..112334444q..",
+	"q.122333444qqs",
+	"pq112233344qqs",
+	".p1112223334qq",
+	"..667777888899",
+	"..kkkkkkkkkkkk",
 ]
 ## Knight boot: slim, pointed gold toe, raised gold heel spur.
+const BOOT_KNIGHT_ANCHOR := Vector2i(5, 1)
 const BOOT_KNIGHT := [
-	"..pqqqs......",
-	".1pqqqs5.....",
-	".123344445...",
-	"q1223334444qs",
-	"pq1122233344q",
-	"..kkkkkkkkk..",
+	"..123344......",
+	".11233444.....",
+	".122334444455.",
+	"q1222333444qqs",
+	"pq112223334qq.",
+	"..6677788889..",
+	"..kkkkkkkkkk..",
 ]
 
-# --- arms (anchor = shoulder / elbow) -----------------------------------------------------
+# --- arms (anchor = shoulder) -------------------------------------------------------------
 
-const PAD_ANCHOR := Vector2i(3, 2)
+## Neutral shoulder block: navy, angular top edge, accent rim.
+const PAD_ANCHOR := Vector2i(5, 2)
 const PAD := [
-	"..2445.",
-	".234455",
-	"1233445",
-	"1123344",
-	".pqqqs.",
-]
-
-## Brawler pauldron: big round red shell with a double gold rim.
-const PAD_BRAWLER := [
-	"sq........",
-	"pq3445....",
-	".12344455.",
-	".123344445",
-	".112333444",
-	".pqqqqqqqs",
+	"...678894.",
+	".66778889s",
+	"6677788899",
+	"6677778889",
+	".667778888",
+	".pqqqqqqs.",
 	"..ppppppp.",
 ]
-## Knight pauldron: two layered plates swept up at the back, gold edges.
+## Brawler pauldron: big round armor-coloured dome with a double gold rim.
+const PAD_BRAWLER_ANCHOR := Vector2i(6, 2)
+const PAD_BRAWLER := [
+	"....12344...",
+	"..112334455.",
+	".1122334445s",
+	"112223334455",
+	"112222333445",
+	".1122223334.",
+	".qqqqqqqqqs.",
+	"..ppppppppp.",
+]
+## Knight pauldron: layered plates swept up at the back, gold edges, blue under-plate.
+const PAD_KNIGHT_ANCHOR := Vector2i(5, 2)
 const PAD_KNIGHT := [
-	"qs.......",
-	"pq34455..",
-	".p2344455",
-	".12333444",
-	".pqqqqqqs",
-	"..111111.",
+	"qs.........",
+	"pqq34455...",
+	".pq234455s.",
+	".1q2334455s",
+	".1122334445",
+	".pqqqqqqqs.",
+	"..7777777..",
 ]
 
 const BUSTER_ANCHOR := Vector2i(1, 3)

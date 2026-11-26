@@ -21,6 +21,37 @@ const PELVIS_Y := -16.5
 
 ## Body scale per character (ECHO is smaller).
 var scale := 1.0
+## Proportions; a model can override them with a RIG constant (see configure()).
+## The player heroes use the long-legged heroic build (HERO), the boss keeps the
+## defaults its muzzle offsets were measured on.
+var thigh := THIGH
+var shin := SHIN
+var torso := TORSO
+var pelvis_y := PELVIS_Y
+## Shoulder x offsets across the torso (+ = towards the facing side).
+var near_sx := 0.8
+var far_sx := -1.2
+## How far below the neck the shoulders sit.
+var shoulder_drop := 2.2
+## Multiplies the x of IK ankle targets (wider stance and stride for longer legs).
+var stance := 1.0
+
+## Heroic build: longer legs that stay a little bent when standing (pelvis lower
+## than the full leg length), a longer torso and broad shoulders with the near
+## shoulder over the back half of the chest, so the chest faces the viewer.
+## Shoulders sit low between the neck and chest (the head nests between them), which
+## also keeps the weapon arms near the height the shots leave from.
+const HERO := {"thigh": 6.0, "shin": 6.5, "torso": 9.2, "pelvis_y": -17.0, "near_sx": -3.4, "far_sx": 4.2,
+		"shoulder_drop": 3.0, "stance": 1.4}
+
+
+## Applies a model's RIG / RIG_SCALE constants.
+func configure(model) -> void:
+	var consts: Dictionary = model.get_script().get_script_constant_map()
+	scale = consts.get("RIG_SCALE", 1.0)
+	var r: Dictionary = consts.get("RIG", {})
+	for k in r:
+		set(k, r[k])
 
 
 static func limb_dir(a: float) -> Vector2:
@@ -33,10 +64,10 @@ func joints(pose: Dictionary, origin: Vector2) -> Dictionary:
 	var lean: float = pose.get("lean", 0.0)
 	j.lean = lean
 	j.head_angle = lean + pose.get("head", 0.0)
-	j.pelvis = origin + (Vector2(0, PELVIS_Y) * s) + pose.get("root", Vector2.ZERO)
+	j.pelvis = origin + (Vector2(0, pelvis_y) * s) + pose.get("root", Vector2.ZERO)
 	var up := Vector2(0, -1).rotated(lean)
 	j.up = up
-	j.neck = j.pelvis + up * TORSO * s
+	j.neck = j.pelvis + up * torso * s
 	j.head = j.neck + Vector2(0, -1).rotated(j.head_angle) * NECK * s
 	for side in ["n", "f"]:
 		var hx := 0.6 if side == "n" else -0.6
@@ -46,9 +77,10 @@ func joints(pose: Dictionary, origin: Vector2) -> Dictionary:
 		var ka: float
 		if pose.has(side + "a"):
 			# IK: ankle target (relative to the origin), knee bends forward.
-			var target: Vector2 = origin + pose[side + "a"] * s
-			var a := THIGH * s
-			var b := SHIN * s
+			var ik: Vector2 = pose[side + "a"]
+			var target: Vector2 = origin + Vector2(ik.x * stance, ik.y) * s
+			var a := thigh * s
+			var b := shin * s
 			var to := target - hip
 			var d := clampf(to.length(), 0.5, a + b - 0.05)
 			var cos_h := clampf((a * a + d * d - b * b) / (2.0 * a * d), -1.0, 1.0)
@@ -63,15 +95,15 @@ func joints(pose: Dictionary, origin: Vector2) -> Dictionary:
 		else:
 			var ha: float = pose.get(side + "h", 0.0)
 			ka = ha - pose.get(side + "k", 0.0)
-			knee = hip + limb_dir(ha) * THIGH * s
-			ankle = knee + limb_dir(ka) * SHIN * s
+			knee = hip + limb_dir(ha) * thigh * s
+			ankle = knee + limb_dir(ka) * shin * s
 		j[side + "_hip"] = hip
 		j[side + "_knee"] = knee
 		j[side + "_ankle"] = ankle
 		j[side + "_shin_angle"] = ka
 		j[side + "_foot"] = pose.get(side + "f", 0.0)
-		var sx := 0.8 if side == "n" else -1.2
-		var shoulder: Vector2 = j.pelvis + (up * (TORSO - 2.2) + up.orthogonal() * -sx) * s
+		var sx := near_sx if side == "n" else far_sx
+		var shoulder: Vector2 = j.pelvis + (up * (torso - shoulder_drop) + up.orthogonal() * -sx) * s
 		var sa: float = lean + pose.get(side + "s", 0.0)
 		var ea: float = sa + pose.get(side + "e", 0.0)
 		var elbow := shoulder + limb_dir(sa) * UPPER * s

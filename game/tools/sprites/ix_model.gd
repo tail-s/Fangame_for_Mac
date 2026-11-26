@@ -1,21 +1,28 @@
 extends RefCounted
-## NEUTRAL FRAME IX — original design, 32-bit sprite style (v3).
+## NEUTRAL FRAME IX — original design, 32-bit sprite style (v4, heroic build).
 ## Rigid parts are hand-drawn pixel grids from ix_kit.gd (helmets, chests, boots,
-## shoulder guards, busters); the skeleton places them and draws the jointed limbs
-## between. Each armor family replaces the part's whole silhouette, not just its
-## colours, so a mixed loadout shows which part is which:
-##   neutral   white frame, teal fin, open-face helmet with gold brow band
-##   vanguard  crimson brawler: closed helm with a big swept gold horn, broad chest
-##             with gold V edges, round double-rimmed pauldrons, a giant silver claw
-##             on the front arm (palm emitter when shooting), blocky spurred boots
-##   aero      white knight: closed knight helm with gold fins and forward spike,
-##             gold-trimmed chest, layered pauldrons, blue energy wings, a lance
-##             buster, slim pointed boots
-##   ultimate  black-violet + gold: knight helm with the brawler horn, brawler chest
-##             and claw, gold energy wings, knight boots
+## shoulder blocks, busters); the skeleton (rig.gd HERO: long legs, low broad
+## shoulders, chest turned to the viewer) places them and draws the jointed limbs
+## between. Every family keeps the open X6-era face and has a two-tone scheme
+## (armor + a darker plate colour on the helmet side, chest side and soles). Each
+## armor family replaces the part's whole silhouette, not just its colours, so a
+## mixed loadout shows which part is which:
+##   neutral   white + navy, teal V-fin, gem and trim; navy shoulder blocks,
+##             thick bracers, tall flared boots
+##   vanguard  crimson + gunmetal brawler: big swept gold horn, broad chest with
+##             gold V edges round a magenta core, round double-rimmed pauldrons, a
+##             giant silver claw on the front arm (palm emitter when shooting),
+##             back thruster, blocky spurred boots
+##   aero      white + royal blue knight: gold V-fin and swept fins, gold gorget and
+##             V chest, layered pauldrons, blue energy wings, a lance buster, slim
+##             pointed boots
+##   ultimate  black-violet + gold: fins and horn, brawler chest and claw, gold
+##             energy wings, knight boots
 
 const Raster = preload("res://tools/sprites/raster.gd")
 const Kit = preload("res://tools/sprites/ix_kit.gd")
+const Rig = preload("res://tools/sprites/rig.gd")
+const RIG := Rig.HERO
 
 const LAYERS := ["wings", "far_arm", "far_leg", "body", "near_leg", "head", "near_arm"]
 const VARIANTS := ["neutral", "vanguard", "aero", "ultimate"]
@@ -30,7 +37,9 @@ const SHAPE := {
 }
 const OUTLINE := Color("0d1428")
 ## Shoulder-relative point where shots leave the buster (raster space, facing right).
-const MUZZLE := Vector2(14.0, 6.0)
+## The heroic build's shoulder is higher than the shot line (player.gd MUZZLE,
+## (13, -15) from the feet), so the buster arm drops to the elbow before the barrel.
+const MUZZLE := Vector2(16.4, 8.2)
 
 var _r: Raster
 var _pal := {}
@@ -114,10 +123,10 @@ func _body(j: Dictionary, v: String) -> void:
 	var shear: float = clampf(j.lean, -0.6, 0.8)
 	match SHAPE[v].body:
 		"vanguard":
-			_st(Kit.TORSO_PACK, p + Vector2(-6 + shear * 7.0, -8), Vector2i(3, 0))
-			_st(Kit.TORSO_BRAWLER, p, Vector2i(6, 10), {"shear": shear})
+			_st(Kit.TORSO_PACK, p + Vector2(-8 + shear * 7.0, -8), Vector2i(3, 0))
+			_st(Kit.TORSO_BRAWLER, p, Kit.TORSO_ANCHOR, {"shear": shear})
 		"aero":
-			_st(Kit.TORSO_KNIGHT, p, Vector2i(6, 10), {"shear": shear})
+			_st(Kit.TORSO_KNIGHT, p, Kit.TORSO_ANCHOR, {"shear": shear})
 		_:
 			_st(Kit.TORSO, p, Kit.TORSO_ANCHOR, {"shear": shear})
 
@@ -133,7 +142,7 @@ func _wings(j: Dictionary) -> void:
 		var len := 12.0 + spread * 7.0 - k * 2.0
 		var dir := Vector2(-1, 0).rotated(ang)
 		var nrm := Vector2(-dir.y, dir.x)
-		var root := p + Vector2(-2.0, k * 1.6)
+		var root := p + Vector2(-5.5, k * 1.6)
 		_r.poly(PackedVector2Array([root + nrm * 1.8, root + dir * len * 0.55 + nrm * 1.6, root + dir * (len + 2.5),
 				root + dir * len * 0.6 - nrm * 1.4, root - nrm * 1.8]), glow, {"shade": 0.7})
 
@@ -142,27 +151,35 @@ func _arm(j: Dictionary, side: String, v: String) -> void:
 	var sh: Vector2 = j[side + "_shoulder"]
 	var el: Vector2 = j[side + "_elbow"]
 	var ha: Vector2 = j[side + "_hand"]
-	var suit := _ramp(["k", "l", "m", "m"])
-	var armor := _ramp(["1", "3", "4", "5"])
 	var fam: String = SHAPE[v].arm
-	_r.limb(sh, el, 3.4, 3.0, suit)
+	_r.limb(sh, el, 3.6, 3.2, _ramp(["k", "l", "m", "m"]))
 	if fam == "vanguard" and side == "n":
 		_claw(el, ha, 0.35)
 	else:
-		# Gauntlet widening to the wrist, dark fist.
-		var fw := 7.0 if fam == "vanguard" else (5.2 if fam == "aero" else 6.2)
-		_r.limb(el, ha, fw - 1.8, fw, armor)
-		if fam == "aero":
-			# Gold wrist guard.
-			_r.ellipse(el.lerp(ha, 0.8), fw * 0.5, 1.1, -j[side + "_fore_angle"], _ramp(["p", "q", "s", "s"]), {"shade": 2.0})
-		_r.ellipse(ha + (ha - el).normalized() * 1.3, 2.1, 2.1, 0.0, _ramp(["k", "l", "m", "m"]))
+		_forearm(el, ha, -j[side + "_fore_angle"], fam)
+	_pad(sh.round(), fam)
+
+
+## Bracer flaring to the wrist with a cuff ring, dark fist.
+##   neutral  thick white bracer, teal cuff
+##   vanguard heavy crimson gauntlet, gold cuff
+##   aero     slim white bracer, gold wrist guard
+func _forearm(el: Vector2, ha: Vector2, angle: float, fam: String) -> void:
+	var w0: float = {"vanguard": 6.0, "aero": 4.6}.get(fam, 5.2)
+	var w1: float = {"vanguard": 7.8, "aero": 6.0}.get(fam, 6.8)
+	_r.limb(el, ha, w0, w1, _ramp(["1", "3", "4", "5"]))
+	_r.ellipse(el.lerp(ha, 0.82), w1 * 0.52, 1.1, angle, _ramp(["p", "q", "s", "s"]), {"shade": 2.0})
+	_r.ellipse(ha + (ha - el).normalized() * 1.4, 2.3, 2.3, 0.0, _ramp(["k", "l", "m", "m"]))
+
+
+func _pad(at: Vector2, fam: String) -> void:
 	match fam:
 		"vanguard":
-			_st(Kit.PAD_BRAWLER, sh.round(), Vector2i(5, 2))
+			_st(Kit.PAD_BRAWLER, at, Kit.PAD_BRAWLER_ANCHOR)
 		"aero":
-			_st(Kit.PAD_KNIGHT, sh.round(), Vector2i(4, 2))
+			_st(Kit.PAD_KNIGHT, at, Kit.PAD_KNIGHT_ANCHOR)
 		_:
-			_st(Kit.PAD, sh.round(), Kit.PAD_ANCHOR)
+			_st(Kit.PAD, at, Kit.PAD_ANCHOR)
 
 
 ## Giant silver claw on the forearm (elbow -> hand): armored housing with a red
@@ -190,38 +207,41 @@ func _claw(el: Vector2, ha: Vector2, spread: float) -> void:
 		_r.limb(mid, tip, 1.6, 0.7, silver)
 
 
+## Leg: dark thigh, knee cap (pointed guard for the armor families), tall boot
+## flaring at the calf with a trim rim, big foot.
 func _leg(j: Dictionary, side: String, v: String) -> void:
 	var hip: Vector2 = j[side + "_hip"]
 	var knee: Vector2 = j[side + "_knee"]
 	var ankle: Vector2 = (j[side + "_ankle"] as Vector2).round()
-	var suit := _ramp(["k", "l", "m", "m"])
 	var armor := _ramp(["1", "3", "4", "5"])
+	var trim := _ramp(["p", "q", "s", "s"])
 	var fam: String = SHAPE[v].leg
-	_r.limb(hip, knee, 4.4, 4.0, suit)
-	# Tall boot: the shin guard flares into the foot stamp.
-	var sw := 8.0 if fam == "vanguard" else (6.0 if fam == "aero" else 7.0)
-	_r.limb(knee, ankle, sw - 2.4, sw, armor)
+	_r.limb(hip, knee, 5.0, 4.4, _ramp(["k", "l", "m", "m"]))
+	var dir := (ankle - knee).normalized()
+	var ka: float = -j[side + "_shin_angle"]
+	var top: float = {"vanguard": 8.4, "aero": 6.8}.get(fam, 7.6)
+	var bottom: float = {"vanguard": 6.8, "aero": 5.6}.get(fam, 6.2)
 	if fam == "neutral":
-		_r.ellipse(knee, 2.4, 2.4, 0.0, armor)
-	else:
-		# Knee guard with a forward point (gold-edged for both armor families).
-		var ka: float = -j[side + "_shin_angle"]
+		_r.ellipse(knee - dir * 0.4, 2.4, 2.2, ka, armor)
+	_r.limb(knee + dir * 1.2, ankle, top, bottom, armor)
+	_r.ellipse(knee + dir * 1.6, top * 0.51, 1.1, ka, trim, {"shade": 2.0})
+	if fam != "neutral":
+		# Knee guard with a forward point, gold-edged.
 		var kp := func(x: float, y: float) -> Vector2:
 			return knee + Vector2(x, y).rotated(ka)
 		var big := 1.25 if fam == "vanguard" else 1.0
-		_r.poly(PackedVector2Array([kp.call(-2.4 * big, -2.0), kp.call(2.2 * big, -3.0), kp.call(3.6 * big, -0.4),
+		_r.poly(PackedVector2Array([kp.call(-2.4 * big, -2.2), kp.call(2.2 * big, -3.2), kp.call(3.8 * big, -0.4),
 				kp.call(2.0 * big, 2.2), kp.call(-2.4 * big, 2.0)]), armor)
-		_r.poly(PackedVector2Array([kp.call(2.2 * big, -3.0), kp.call(3.6 * big, -0.4), kp.call(2.6 * big, 0.2),
-				kp.call(1.6 * big, -2.2)]), _ramp(["p", "q", "s", "s"]), {"line": false, "shade": 2.0})
-	var toe_down: bool = j[side + "_foot"] < -0.3
-	if toe_down:
+		_r.poly(PackedVector2Array([kp.call(2.2 * big, -3.2), kp.call(3.8 * big, -0.4), kp.call(2.6 * big, 0.2),
+				kp.call(1.6 * big, -2.2)]), trim, {"line": false, "shade": 2.0})
+	if j[side + "_foot"] < -0.3:
 		_st(Kit.BOOT_DOWN, ankle, Kit.BOOT_DOWN_ANCHOR)
 	else:
 		match fam:
 			"vanguard":
-				_st(Kit.BOOT_BRAWLER, ankle, Vector2i(5, 1))
+				_st(Kit.BOOT_BRAWLER, ankle, Kit.BOOT_BRAWLER_ANCHOR)
 			"aero":
-				_st(Kit.BOOT_KNIGHT, ankle, Vector2i(4, 1))
+				_st(Kit.BOOT_KNIGHT, ankle, Kit.BOOT_KNIGHT_ANCHOR)
 			_:
 				_st(Kit.BOOT, ankle, Kit.BOOT_ANCHOR)
 
@@ -232,8 +252,8 @@ func draw_buster(r: Raster, origin: Vector2, v: String) -> void:
 	_r.selout = true
 	_far = false
 	_pal = _palette(v, false)
-	var el := (origin + Vector2(2.4, 5.8)).round()
-	_r.limb(origin, el, 3.6, 3.2, _ramp(["k", "l", "m", "m"]))
+	var el := (origin + Vector2(3.4, 8.7)).round()
+	_r.limb(origin, el, 3.8, 3.4, _ramp(["k", "l", "m", "m"]))
 	match SHAPE[v].arm:
 		"vanguard":
 			# Claw held out flat, talons spread round the glowing palm emitter.
@@ -244,10 +264,12 @@ func draw_buster(r: Raster, origin: Vector2, v: String) -> void:
 			_st(Kit.BUSTER_LANCE, el, Vector2i(1, 2))
 		_:
 			_st(Kit.BUSTER, el, Kit.BUSTER_ANCHOR)
+	# The shoulder block stays on while the arm is swapped for the buster.
+	_pad(origin.round(), SHAPE[v].arm)
 
 
 func extras() -> Array:
-	return [{"name": "buster", "cell": Vector2i(28, 20), "origin": Vector2(5, 5), "tip": [MUZZLE.x, MUZZLE.y]}]
+	return [{"name": "buster", "cell": Vector2i(30, 22), "origin": Vector2(5, 4), "tip": [MUZZLE.x, MUZZLE.y]}]
 
 
 func draw_extra(r: Raster, name: String, origin: Vector2, v: String, _angle: float) -> void:

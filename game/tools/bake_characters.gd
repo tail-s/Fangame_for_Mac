@@ -42,7 +42,7 @@ func _bake(id: String, model) -> void:
 	var dir := OUT_DIR.path_join(id)
 	DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path(dir))
 	var rig := Rig.new()
-	rig.scale = model.get_script().get_script_constant_map().get("RIG_SCALE", 1.0)
+	rig.configure(model)
 	var data := Anims.build()
 	var frames: Array = data.frames
 	var variants: Array = model.VARIANTS

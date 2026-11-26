@@ -7,8 +7,8 @@ const ANKLE_Y := -5.0
 
 
 static func stand(extra := {}) -> Dictionary:
-	var p := {"na": Vector2(3.0, ANKLE_Y), "fa": Vector2(-3.2, ANKLE_Y),
-			"ns": -0.12, "ne": 0.45, "fs": 0.18, "fe": 0.35}
+	var p := {"na": Vector2(3.4, ANKLE_Y), "fa": Vector2(-3.6, ANKLE_Y),
+			"ns": 0.06, "ne": 0.35, "fs": 0.05, "fe": 0.3}
 	p.merge(extra, true)
 	return p
 
@@ -27,7 +27,7 @@ static func build() -> Dictionary:
 	var idle := []
 	for k in 6:
 		var dip: float = [0.0, 0.3, 0.7, 1.0, 0.7, 0.3][k]
-		idle.append(stand({"root": Vector2(0, dip), "ns": -0.12 - dip * 0.05, "fs": 0.18 + dip * 0.05}))
+		idle.append(stand({"root": Vector2(0, dip), "ns": 0.06 - dip * 0.05, "fs": 0.05 + dip * 0.05}))
 	add.call("idle", idle, 5.0, true)
 
 	# Run start: weight forward, first step (then "run").
