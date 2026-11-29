@@ -33,6 +33,9 @@ var near_sx := 0.8
 var far_sx := -1.2
 ## How far below the neck the shoulders sit.
 var shoulder_drop := 2.2
+## Hip x offsets across the pelvis (+ = towards the facing side).
+var near_hx := 0.6
+var far_hx := -0.6
 ## Multiplies the x of IK ankle targets (wider stance and stride for longer legs).
 var stance := 1.0
 
@@ -70,7 +73,7 @@ func joints(pose: Dictionary, origin: Vector2) -> Dictionary:
 	j.neck = j.pelvis + up * torso * s
 	j.head = j.neck + Vector2(0, -1).rotated(j.head_angle) * NECK * s
 	for side in ["n", "f"]:
-		var hx := 0.6 if side == "n" else -0.6
+		var hx := near_hx if side == "n" else far_hx
 		var hip: Vector2 = j.pelvis + Vector2(hx, 0.5) * s
 		var knee: Vector2
 		var ankle: Vector2

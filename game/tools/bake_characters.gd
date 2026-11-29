@@ -14,8 +14,10 @@ const Raster = preload("res://tools/sprites/raster.gd")
 const Rig = preload("res://tools/sprites/rig.gd")
 const Anims = preload("res://tools/sprites/anims.gd")
 
-const CELL := Vector2i(64, 56)
-const ORIGIN := Vector2(32, 52)
+const CELL_1X := Vector2i(64, 56)
+const ORIGIN_1X := Vector2(32, 52)
+var CELL := CELL_1X
+var ORIGIN := ORIGIN_1X
 const OUT_DIR := "res://art/characters"
 
 var preview_dir := ""
@@ -27,7 +29,7 @@ func _init() -> void:
 			preview_dir = a.substr(10)
 	var t0 := Time.get_ticks_msec()
 	var models := {
-		"ix": preload("res://tools/sprites/ix_model.gd").new(),
+		"ix": preload("res://tools/sprites/ix_cutout_model.gd").new(),
 		"sable": preload("res://tools/sprites/sable_model.gd").new(),
 		"echo": preload("res://tools/sprites/echo_model.gd").new(),
 		"eclipse": preload("res://tools/sprites/eclipse_model.gd").new(),
@@ -41,15 +43,36 @@ func _init() -> void:
 func _bake(id: String, model) -> void:
 	var dir := OUT_DIR.path_join(id)
 	DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path(dir))
+	var consts: Dictionary = model.get_script().get_script_constant_map()
+	# 2x models bring their own cell / origin and draw RES texels per world pixel.
+	CELL = consts.get("CELL", CELL_1X)
+	ORIGIN = consts.get("ORIGIN", ORIGIN_1X)
+	var res: int = consts.get("RES", 1)
 	var rig := Rig.new()
 	rig.configure(model)
 	var data := Anims.build()
 	var frames: Array = data.frames
+	# Per-animation pose overrides (e.g. a drawing's own standing pose).
+	var override: Dictionary = consts.get("POSE_OVERRIDE", {})
+	for anim in override:
+		if not data.anims.has(anim):
+			continue
+		for fi in data.anims[anim].frames:
+			var pose: Dictionary = frames[fi].duplicate()
+			var o: Dictionary = override[anim]
+			for k in o:
+				pose[k] = o[k]
+			if o.has("nh"):
+				pose.erase("na")
+			if o.has("fh"):
+				pose.erase("fa")
+			frames[fi] = pose
 	var variants: Array = model.VARIANTS
 	var joints := []
 	for pose in frames:
 		joints.append(rig.joints(pose, ORIGIN))
 	var meta := {
+		"res": res,
 		"cell": [CELL.x, CELL.y],
 		"origin": [ORIGIN.x, ORIGIN.y],
 		"layers": model.LAYERS,

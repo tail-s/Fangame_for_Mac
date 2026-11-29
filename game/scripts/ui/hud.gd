@@ -33,8 +33,11 @@ const ICON := Vector2i(17, 15)
 ## Character badge: top-left of the ICON window on head.png, idle frame 0.
 ## IX's row follows the equipped helmet (sheet.json variants order).
 const HEAD_CROP := {"ix": Vector2i(24, 11), "echo": Vector2i(24, 13), "sable": Vector2i(24, 11)}
-const HEAD_ROWS := ["neutral", "vanguard", "aero", "ultimate"]
+const HEAD_ROWS := ArmorData.ARMORS
 const SHEET_CELL_H := 56
+## IX's 2x head sheet: window top-left and cell height (tools/sprites/ix_cutout_model.gd).
+const IX_HEAD_CROP := Vector2i(44, 12)
+const IX_CELL_H := 112
 ## Boss emblem: [top-left of the ICON window on art/portraits/<id>.png, mirror].
 ## Mirrored crops face left, toward the player.
 const BOSS_CROP := {
@@ -328,9 +331,14 @@ func _draw_head(at: Vector2) -> void:
 	if tex == null:
 		return
 	var row := 0
+	var src := Rect2(Vector2(HEAD_CROP.get(id, Vector2i(24, 14))), Vector2(ICON))
 	if id == "ix":
+		# IX's sheet is 2x art (128x112 cells, one row per armor): a 2x window, drawn
+		# at icon size (the HUD layer is itself scaled 2x, so every texel shows).
 		row = maxi(HEAD_ROWS.find(SpriteVisual._sheet_row(loadout.get("head", "neutral"), HEAD_ROWS)), 0)
-	var src := Rect2(Vector2(HEAD_CROP.get(id, Vector2i(24, 14))) + Vector2(0, row * SHEET_CELL_H), Vector2(ICON))
+		src = Rect2(Vector2(IX_HEAD_CROP) + Vector2(0, row * IX_CELL_H), Vector2(ICON * 2))
+	else:
+		src.position.y += row * SHEET_CELL_H
 	_gauges.draw_texture_rect_region(tex, Rect2(at, Vector2(ICON)), src)
 
 

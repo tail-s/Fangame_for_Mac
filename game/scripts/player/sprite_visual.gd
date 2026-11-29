@@ -60,6 +60,8 @@ var _rig: Node2D
 var _layers := {}
 var _arm: Sprite2D
 var _arm_name := ""
+## Texels per world pixel of the character sheet (2 for the 2x IX art).
+var _res := 1.0
 var _arm_angle := 0.0
 var _mini: Sprite2D
 var _mat: ShaderMaterial
@@ -101,6 +103,7 @@ static func sheet(id: String) -> Dictionary:
 
 func _ready() -> void:
 	_sheet = sheet(character)
+	_res = float(_sheet.meta.get("res", 1))
 	_mat = ShaderMaterial.new()
 	_mat.shader = FLASH
 	_rig = Node2D.new()
@@ -146,7 +149,7 @@ func _process(delta: float) -> void:
 	if p == null:
 		return
 	_f = p.visual_facing()
-	_rig.scale.x = _f
+	_rig.scale = Vector2(_f, 1.0) / _res
 	var prev := anim
 	_pick(p, delta)
 	_apply()
@@ -460,7 +463,7 @@ func _tint(p) -> void:
 
 func _shoulder() -> Vector2:
 	var sh: Array = _sheet.meta.shoulder[frame]
-	return Vector2(sh[0] * _f, sh[1])
+	return Vector2(sh[0] * _f, sh[1]) / _res
 
 
 ## Muzzle of IX's buster (local, facing applied).
@@ -469,7 +472,7 @@ func muzzle() -> Vector2:
 	if not meta.extras.has("buster"):
 		return Vector2(13 * _f, -15)
 	var tip: Array = meta.extras.buster.tip
-	return _shoulder() + Vector2(tip[0] * _f, tip[1])
+	return _shoulder() + Vector2(tip[0] * _f, tip[1]) / _res
 
 
 static func _field(p, key: String, fallback):
