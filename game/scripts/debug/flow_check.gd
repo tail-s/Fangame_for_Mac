@@ -289,18 +289,19 @@ func _check_keys() -> void:
 
 func _check_armor_swap() -> void:
 	Game.new_game()
-	Game.unlock_all()
-	Game.data["presets"] = [{"head": "vanguard", "body": "vanguard", "arm": "vanguard", "leg": "vanguard"}, null, null]
 	main.start_stage("training")
 	await _frames(5)
 	main.player.core = 100.0
-	_check(main._try_armor_swap() and Game.loadout().head == "vanguard", "armor swap loads the saved preset in battle")
+	_check(not main._try_armor_swap(), "no armor swap with only the basic armor")
+	Game.unlock_all()
+	main.player.core = 100.0
+	_check(main._try_armor_swap() and Game.armor() == "brave" and main.player.armor == "brave",
+			"armor swap wears the next unlocked armor in battle")
 	_check(is_equal_approx(main.player.core, 100.0 - main.SWAP_COST), "armor swap costs core gauge")
-	Game.data["presets"][1] = {"head": "aero", "body": "aero", "arm": "aero", "leg": "aero"}
 	main.player.core = 100.0
 	_check(not main._try_armor_swap(), "armor swap has a cooldown")
 	main._swap_cd = 0.0
-	_check(main._try_armor_swap() and Game.loadout().leg == "aero", "after the cooldown the next preset loads")
+	_check(main._try_armor_swap() and Game.armor() == "boost", "after the cooldown the next armor goes on")
 	main._swap_cd = 0.0
 	main.player.core = 0.0
 	_check(not main._try_armor_swap(), "no swap without core gauge")
@@ -311,14 +312,15 @@ func _check_armor_swap() -> void:
 
 func _check_gallery() -> void:
 	Game.new_game()
-	Game.unlock("vanguard_head")
+	Game.unlock("brave_1")
+	Game.unlock("brave_2")
 	Game.mark_cleared("prism_gecko")
 	main.show_gallery()
 	await _frames(3)
 	var m = main._menu
-	_check(m.title == "GALLERY" and m.items.size() == 9 and m.layout == "split", "gallery armor tab: 8 parts + ultimate")
-	_check(m.items[0].text == "VANGUARD HEAD" and m.items[1].text.begins_with("???"), "unlocked part named, locked part hidden")
-	_check(main._capsule_stage("vanguard_head") == "PRISM GECKO" and main._capsule_stage("aero_leg") == "GRAVITY ALBATROSS",
+	_check(m.title == "GALLERY" and m.items.size() == 6 and m.layout == "split", "gallery armor tab: 6 armors")
+	_check(m.items[1].text == "블레이브 아머" and m.items[2].text.begins_with("???"), "unlocked armor named, locked armor hidden")
+	_check(main._capsule_stage("brave_1") == "PRISM GECKO" and main._capsule_stage("ranger_2") == "GRAVITY ALBATROSS",
 			"capsule hints name the right stages")
 	m.adjusted.emit("x", 1)
 	await _frames(3)

@@ -15,10 +15,11 @@ const ArmorFx = preload("res://scripts/fx/armor_fx.gd")
 
 enum Swing { NONE, COMBO1, COMBO2, COMBO3, AIR, DASH, WALL, COUNTER }
 
-const STYLE_NAMES := ["섬광류", "파쇄류", "반격류"]
-const STYLE_SPEED := [0.8, 1.25, 1.0]
-const COMBO_DAMAGE := [[1, 1, 2], [2, 2, 3], [1, 1, 2]]
-const PARRY_WINDOW := [0.18, 0.18, 0.35]
+## Styles 0-2 are SABLE's; 3 is IX's Brave armor beam saber (ix_mode).
+const STYLE_NAMES := ["섬광류", "파쇄류", "반격류", "브레이브"]
+const STYLE_SPEED := [0.8, 1.25, 1.0, 0.85]
+const COMBO_DAMAGE := [[1, 1, 2], [2, 2, 3], [1, 1, 2], [2, 2, 3]]
+const PARRY_WINDOW := [0.18, 0.18, 0.35, 0.0]
 const BASE_LEN := {
 	Swing.COMBO1: 0.22, Swing.COMBO2: 0.22, Swing.COMBO3: 0.32, Swing.AIR: 0.28,
 	Swing.DASH: 0.26, Swing.WALL: 0.24, Swing.COUNTER: 0.3,
@@ -36,6 +37,12 @@ const BOX := {
 
 var p
 var style := 0
+## IX's Brave armor: fixed Brave style, no parry (V is the armor special), no style cycling.
+var ix_mode := false:
+	set(v):
+		ix_mode = v
+		if v:
+			style = 3
 var swing := Swing.NONE
 var swing_t := 0.0
 var swing_len := 0.0
@@ -63,10 +70,12 @@ func _init(player) -> void:
 
 
 func status_text() -> String:
-	return "SABER · %s" % STYLE_NAMES[style]
+	return "BRAVE SABER" if ix_mode else "SABER · %s" % STYLE_NAMES[style]
 
 
 func cycle(step: int) -> void:
+	if ix_mode:
+		return
 	style = (style + step + 3) % 3
 	p.notice.emit("검술: %s" % STYLE_NAMES[style])
 
@@ -87,7 +96,7 @@ func on_copy_kill(_kind) -> void:
 
 ## Called by the player when a hit is about to land. Returns true if parried.
 func try_parry() -> bool:
-	if parry_t <= 0.0:
+	if ix_mode or parry_t <= 0.0:
 		return false
 	parry_t = 0.0
 	_start(Swing.COUNTER)
@@ -102,7 +111,7 @@ func update(delta: float) -> void:
 	_parry_cd = maxf(_parry_cd - delta, 0.0)
 	if p.is_on_floor() or p.is_wall_sliding():
 		air_used = 0
-	if p.special_pressed and _parry_cd <= 0.0 and swing == Swing.NONE:
+	if not ix_mode and p.special_pressed and _parry_cd <= 0.0 and swing == Swing.NONE:
 		parry_t = PARRY_WINDOW[style]
 		_parry_cd = 0.5
 	if swing != Swing.NONE:

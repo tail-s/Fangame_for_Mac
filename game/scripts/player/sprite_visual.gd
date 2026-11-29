@@ -16,6 +16,7 @@ const SpriteFx = preload("res://scripts/fx/sprite_fx.gd")
 const ArmorFx = preload("res://scripts/fx/armor_fx.gd")
 const Afterimage = preload("res://scripts/fx/afterimage.gd")
 const Autoloads = preload("res://scripts/core/autoloads.gd")
+const PixelArt = preload("res://scripts/fx/pixel_art.gd")
 const C_LV1 := Color("3de0ee")
 const C_LV2 := Color("f0b84a")
 const C_SABLE := Color("f08a3a")
@@ -259,7 +260,7 @@ func _apply() -> void:
 		var s: Sprite2D = _layers[layer]
 		var row := 0
 		if character == "ix":
-			row = maxi(variants.find(part_armor.get(meta.layer_slot[layer], "neutral")), 0)
+			row = maxi(variants.find(_sheet_row(part_armor.get(meta.layer_slot[layer], "neutral"), variants)), 0)
 		s.region_rect = Rect2(frame * cw, row * ch, cw, ch)
 		s.visible = not is_mini and not (arm_index >= 0 and layer == "near_arm")
 	if _arm != null:
@@ -361,6 +362,15 @@ func _effects(p, delta: float, prev_anim: String) -> void:
 	_afterimages(p, delta)
 
 
+## Sheet row for an armor: its own row once its art is baked, otherwise the closest
+## older armor art (Brave / Defense -> crimson brawler, Boost / Ranger -> white knight).
+const ROW_FALLBACK := {"brave": "vanguard", "defense": "vanguard", "boost": "aero", "ranger": "aero"}
+
+
+static func _sheet_row(armor: String, variants: Array) -> String:
+	return armor if variants.has(armor) else ROW_FALLBACK.get(armor, "neutral")
+
+
 ## Armor family worn in `slot` (IX only; SABLE / ECHO count as neutral).
 func _family(slot: String) -> String:
 	return part_armor.get(slot, "neutral") if character == "ix" else "neutral"
@@ -388,21 +398,21 @@ func _afterimages(p, delta: float) -> void:
 	var alpha := 0.45
 	var life := 0.18
 	var special: String = p.special_kind
-	if special in ["overdrive", "nova"]:
+	if special in ["overdrive", "drive", "nova"]:
 		every = 0.05
 		color = ArmorFx.ghost(ArmorFx.SPECIAL_FAMILY[special])
-	elif special == "skybreaker" and p.special_phase == 1:
+	elif special in ["skybreaker", "dive"] and p.special_phase == 1:
 		every = 0.03
-		color = ArmorFx.ghost("aero")
+		color = ArmorFx.ghost(ArmorFx.SPECIAL_FAMILY[special])
 	elif special == "tag_strike":
 		every = 0.05
 		color = _char_color()
-	elif character == "ix" and p.air_dashing and _family("leg") in ["aero", "ultimate"]:
+	elif character == "ix" and p.air_dashing and _family("leg") in ["aero", "ultimate", "brave", "boost"]:
 		every = 0.05
 		color = ArmorFx.ghost(_family("leg"))
-	elif character == "ix" and p.is_dashing() and not p.air_dashing and _family("leg") == "vanguard":
+	elif character == "ix" and p.is_dashing() and not p.air_dashing and _family("leg") in ["vanguard", "boost", "defense"]:
 		every = 0.06
-		color = ArmorFx.ghost("vanguard")
+		color = ArmorFx.ghost(_family("leg"))
 		alpha = 0.4
 		life = 0.16
 	if every <= 0.0:
@@ -481,7 +491,7 @@ func _draw() -> void:
 	var t: float = p.anim_time
 	var special: String = p.special_kind
 	var strobe := Autoloads.flashes()
-	if p.air_dashing or special in ["overdrive", "nova", "tag_strike"]:
+	if p.air_dashing or special in ["overdrive", "drive", "nova", "tag_strike"]:
 		var c := _char_color()
 		if ArmorFx.SPECIAL_FAMILY.has(special):
 			c = ArmorFx.energy(ArmorFx.SPECIAL_FAMILY[special])[1]
@@ -501,16 +511,41 @@ func _draw() -> void:
 		if k >= 1.0:
 			draw_rect(Rect2(-8, -3, 16, 3), Color(c, 0.7))
 	match special:
-		"overdrive":
+		"overdrive", "drive":
 			_draw_rush_sparks(t)
 		"nova":
 			_draw_nova_aura(t, strobe)
-		"skybreaker":
+		"skybreaker", "dive":
 			_draw_sky_breaker(int(p.special_phase))
+	if _field(p, "barrier_timer", 0.0) > 0.0:
+		_draw_barrier(t, float(p.barrier_timer))
 	if p.flying or _field(p, "hovering", false):
 		_draw_thrusters(t)
 	elif character == "ix" and _field(p, "gliding", false):
 		_draw_glide_wisps(t)
+
+
+## Defense armor HEX BARRIER: a hexagon-meshed dome round IX that flickers out at
+## the end.
+func _draw_barrier(t: float, left: float) -> void:
+	var c: Array = ArmorFx.energy("defense")
+	var fade := clampf(left / 0.5, 0.0, 1.0)
+	if left < 0.5 and Autoloads.flashes() and int(t * 20.0) % 2 == 0:
+		fade *= 0.4
+	var centre := Vector2(0, -14)
+	var r := 20.0
+	draw_circle(centre, r, Color(c[1], 0.12 * fade))
+	PixelArt.ring(self, centre, r - 1.0, r, Color(c[2], 0.75 * fade))
+	# Hex mesh: two offset rows of small hexagons inside the dome.
+	for row in 3:
+		for col in 5:
+			var hc := centre + Vector2(-12.0 + col * 6.0 + (row % 2) * 3.0, -8.0 + row * 6.0)
+			if hc.distance_to(centre) > r - 4.0:
+				continue
+			var pts := PackedVector2Array()
+			for k in 7:
+				pts.append(hc + Vector2.from_angle(k * TAU / 6.0 + t * 0.6) * 3.0)
+			draw_polyline(pts, Color(c[2], 0.35 * fade), 1.0)
 
 
 ## Pixel at facing-space (x, y): mirrored by hand like _v, so a 1px cell stays a cell.
@@ -643,7 +678,7 @@ func _draw_front() -> void:
 	var t: float = p.anim_time
 	var frame_n := Engine.get_physics_frames()
 	var atk = _field(p, "attack", null)
-	if character == "sable" and atk != null:
+	if (character == "sable" or (character == "ix" and atk != null and atk.get("ix_mode") == true)) and atk != null:
 		if atk.swing != SW_NONE:
 			_saber_trail(atk)
 			if int(atk.swing) == SW_COUNTER and atk.swing_t < COUNTER_FLASH:

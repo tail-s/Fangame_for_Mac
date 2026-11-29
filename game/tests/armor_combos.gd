@@ -1,9 +1,9 @@
 extends SceneTree
-## 81-combination armor check (GDD v0.2 §4-1, prototype checklist 8-3).
-## 1) Rules: every loadout's stats match the part / set-bonus rules.
-## 2) Physics: all 81 loadouts run side by side on one floor and must keep the
-##    jump height and the dash-jump reach the stages are built around
-##    ("the neutral frame alone can clear every required section").
+## Armor set check (phase 15: six full-set armors, ArmorData.ARMORS).
+## 1) Rules: every armor's stats give exactly the abilities its description names.
+## 2) Physics: all armors run side by side on one floor and must keep the jump height
+##    and the dash-jump reach the stages are built around ("the basic armor alone can
+##    clear every required section", and no armor may fall short of it).
 ## Run: godot --headless --fixed-fps 60 --path game -s res://tests/armor_combos.gd
 
 const ArmorData = preload("res://scripts/armor/armor_data.gd")
@@ -22,17 +22,14 @@ func _initialize() -> void:
 
 
 func _run() -> void:
-	var loadouts := ArmorData.all_loadouts()
-	var unique := {}
-	for lo in loadouts:
-		unique[str(lo)] = true
-	_expect(loadouts.size() == 81 and unique.size() == 81, "81 unique loadouts")
-	for lo in loadouts:
-		_check_rules(lo)
-	print("rules checked for %d loadouts" % loadouts.size())
-	await _check_physics(loadouts)
+	var armors: Array = ArmorData.ARMORS
+	_expect(armors.size() == 6, "six armors")
+	for armor in armors:
+		_check_rules(armor)
+	print("rules checked for %d armors" % armors.size())
+	await _check_physics(armors)
 	if _problems.is_empty():
-		print("\nALL 81 LOADOUTS OK")
+		print("\nALL %d ARMORS OK" % armors.size())
 		quit(0)
 	else:
 		print("\n%d PROBLEM(S):" % _problems.size())
@@ -41,26 +38,30 @@ func _run() -> void:
 		quit(1)
 
 
-func _check_rules(lo: Dictionary) -> void:
-	var s := ArmorData.compute(lo)
-	var v := ArmorData.count(lo, "vanguard")
-	var a := ArmorData.count(lo, "aero")
-	var tag := _tag(lo)
+const SPECIAL := {"neutral": "", "brave": "dive", "boost": "drive", "defense": "barrier", "ranger": "snipe",
+		"ultimate": "nova"}
+const WEAPON := {"brave": "saber", "boost": "rapid", "ranger": "rifle"}
+const TAKEN := {"boost": 1.25, "defense": 0.5}
+
+
+func _check_rules(armor: String) -> void:
+	var s := ArmorData.compute(armor)
+	var tag := "[%s]" % armor
 	for key in ["walk_speed", "dash_speed", "dash_time", "core_regen_ground"]:
 		var x: float = s[key]
 		_expect(is_finite(x) and x > 0.0, "%s: %s must be positive" % [tag, key])
 	var dash_px: float = s.dash_speed * s.dash_time
 	_expect(dash_px >= 70.0 and dash_px <= 100.0, "%s: dash length %.0f out of range" % [tag, dash_px])
-	_expect((s.special == "overdrive") == (v == 4), "%s: overdrive iff 4 Vanguard" % tag)
-	_expect((s.special == "skybreaker") == (a == 4), "%s: skybreaker iff 4 Aero" % tag)
-	_expect(s.dual_core == (v == 2 and a == 2), "%s: dual core iff 2+2" % tag)
-	_expect(s.flight == (lo.leg == "aero") and s.air_dashes == (1 if lo.leg == "aero" else 0),
-			"%s: flight / air dash only with Aero LEG" % tag)
-	_expect(s.reveal == (lo.head == "vanguard"), "%s: reveal only with Vanguard HEAD" % tag)
-	_expect(s.breaker == (lo.arm == "vanguard"), "%s: breaker only with Vanguard ARM" % tag)
-	_expect(s.spread == (lo.arm == "aero"), "%s: spread only with Aero ARM" % tag)
-	_expect(s.glide == (lo.body == "aero"), "%s: glide only with Aero BODY" % tag)
-	_expect(s.dash_chain == (2 if lo.leg == "vanguard" else 1), "%s: dash chain only with Vanguard LEG" % tag)
+	_expect(s.special == SPECIAL[armor], "%s: special %s" % [tag, s.special])
+	_expect(s.weapon == WEAPON.get(armor, "buster"), "%s: weapon %s" % [tag, s.weapon])
+	_expect(is_equal_approx(s.damage_taken, TAKEN.get(armor, 1.0)), "%s: damage taken x%.2f" % [tag, s.damage_taken])
+	_expect(s.flight == (armor == "boost") and s.glide == (armor == "boost"), "%s: flight / glide only in Boost" % tag)
+	_expect(s.air_dashes == (1 if armor in ["brave", "boost", "ultimate"] else 0), "%s: air dash" % tag)
+	_expect(s.reveal == (armor == "ranger"), "%s: reveal only in Ranger" % tag)
+	_expect(s.breaker == (armor in ["brave", "defense"]), "%s: breaker only in Brave / Defense" % tag)
+	_expect(s.shield == (armor == "defense") and s.knockback == (armor != "defense"), "%s: shield / knockback" % tag)
+	_expect(s.dash_chain == (2 if armor == "boost" else 1), "%s: dash chain only in Boost" % tag)
+	_expect(s.armor == armor, "%s: stats name their armor" % tag)
 
 
 func _check_physics(loadouts: Array) -> void:
@@ -81,7 +82,7 @@ func _check_physics(loadouts: Array) -> void:
 		p.scripted = true
 		p.position = Vector2(i * SPACING, 99)
 		world.add_child(p)
-		p.apply_loadout(loadouts[i])
+		p.apply_armor(loadouts[i])
 		players.append(p)
 	for i in 5:
 		await physics_frame
@@ -125,14 +126,13 @@ func _check_physics(loadouts: Array) -> void:
 				_expect(reach >= SPIKE_GAP, "%s: dash jump reach %.0f < %d" % [_tag(loadouts[i]), reach, SPIKE_GAP])
 	for i in players.size():
 		_expect(landed[i], "%s: never landed after dash jump" % _tag(loadouts[i]))
-	print("physics checked for %d loadouts" % players.size())
+	print("physics checked for %d armors" % players.size())
 	world.queue_free()
 	await process_frame
 
 
-func _tag(lo: Dictionary) -> String:
-	return "[%s %s %s %s]" % [lo.head.substr(0, 1).to_upper(), lo.body.substr(0, 1).to_upper(),
-			lo.arm.substr(0, 1).to_upper(), lo.leg.substr(0, 1).to_upper()]
+func _tag(armor: String) -> String:
+	return "[%s]" % armor
 
 
 func _expect(ok: bool, message: String) -> void:

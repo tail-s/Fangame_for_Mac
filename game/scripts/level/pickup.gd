@@ -1,5 +1,5 @@
 extends Area2D
-## Armor part capsule ('1'..'8') or HP-up tank ('+').
+## Armor capsule half ('1'..'8', see ArmorData.CAPSULE_CODES) or HP-up tank ('+').
 
 signal collected(pickup)
 
@@ -91,8 +91,8 @@ func _draw() -> void:
 	if kind == "hp":
 		_draw_cell(bob)
 		return
-	var armor := ArmorData.part_armor(part_id)
-	var c: Color = ArmorData.ARMOR_COLOR[armor]
+	var armor := ArmorData.half_armor(part_id)
+	var c: Color = ArmorData.ARMOR_COLOR.get(armor, Color.WHITE)
 	var mid := Vector2(0, -10 + bob)
 	# Halo: soft disc plus a crisp ring that breathes.
 	var pulse := 0.5 + 0.5 * sin(_t * 5.0)
@@ -102,7 +102,8 @@ func _draw() -> void:
 	var tex := PixelArt.cached("capsule_" + armor, func() -> Image: return _glass_sprite(CAPSULE_ROWS, c))
 	var at := Vector2(-6, -19 + bob)
 	draw_texture(tex, at)
-	var letter: String = ArmorData.SLOT_LABEL[ArmorData.part_slot(part_id)].substr(0, 1)
+	# Armor initial (B / S / D / R) on the glass; the half number shows in the toast.
+	var letter: String = {"brave": "B", "boost": "S", "defense": "D", "ranger": "R"}.get(armor, "?")
 	var ink := Color("0a1326") if c.get_luminance() > 0.6 else Color("f4fbff")
 	PixelArt.text(self, at + Vector2(5, 7), letter, ink)
 	_draw_glint(at + Vector2(2, 5), 8)

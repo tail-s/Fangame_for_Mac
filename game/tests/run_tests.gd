@@ -16,11 +16,10 @@ const Afterimage = preload("res://scripts/fx/afterimage.gd")
 const SpriteFx = preload("res://scripts/fx/sprite_fx.gd")
 const SpriteVisual = preload("res://scripts/player/sprite_visual.gd")
 const Explosion = preload("res://scripts/fx/explosion.gd")
+const ArmorData = preload("res://scripts/armor/armor_data.gd")
 
 const FLOOR := Rect2(-400, 100, 1200, 32)
 const N := "neutral"
-const V := "vanguard"
-const A := "aero"
 
 var _pass := 0
 var _fail := 0
@@ -49,12 +48,15 @@ func _run_all() -> void:
 	await test_flight()
 	await test_glide()
 	await test_dash_chain()
-	await test_dual_core()
-	await test_vanguard_body()
-	await test_spread_shot()
+	await test_damage_taken()
+	await test_defense_shield()
+	await test_brave_saber()
+	await test_rapid_and_rifle()
 	await test_breaker()
-	await test_overdrive()
-	await test_skybreaker()
+	await test_boost_drive()
+	await test_brave_dive()
+	await test_barrier()
+	await test_snipe()
 	await test_armor_shot_looks()
 	await test_afterimages()
 	test_armor_fx_strips()
@@ -134,7 +136,7 @@ func test_hazards() -> void:
 func test_air_dash() -> void:
 	var w := _world([FLOOR])
 	var p = await _grounded(w)
-	p.apply_loadout(_lo(N, N, N, A))
+	p.apply_armor("brave")
 	p.in_jump = true
 	await _frames(12)
 	var y0: float = p.position.y
@@ -142,24 +144,24 @@ func test_air_dash() -> void:
 	p.in_dash = true
 	await _frames(11)
 	_check(p.position.x - x0 > 30.0 and absf(p.position.y - y0) < 1.0,
-			"Aero LEG: air dash keeps altitude (dx=%.0f, dy=%.1f)" % [p.position.x - x0, p.position.y - y0])
+			"Brave armor: air dash keeps altitude (dx=%.0f, dy=%.1f)" % [p.position.x - x0, p.position.y - y0])
 	p.in_dash = false
 	p.in_jump = false
 	await _wait_land(p)
-	p.apply_loadout(_lo(N, N, N, N))
+	p.apply_armor(N)
 	p.in_jump = true
 	await _frames(12)
 	x0 = p.position.x
 	p.in_dash = true
 	await _frames(10)
-	_check(not p.air_dashing and absf(p.position.x - x0) < 1.0, "no air dash without Aero LEG")
+	_check(not p.air_dashing and absf(p.position.x - x0) < 1.0, "no air dash in the basic armor")
 	await _free(w)
 
 
 func test_flight() -> void:
 	var w := _world([FLOOR])
 	var p = await _grounded(w)
-	p.apply_loadout(_lo(N, N, N, A))
+	p.apply_armor("boost")
 	p.set_core(100.0)
 	p.in_jump = true
 	await _frames(30)
@@ -169,25 +171,25 @@ func test_flight() -> void:
 	p.in_jump = true
 	await _frames(20)
 	_check(p.position.y < y0 - 15.0 and p.core < 100.0,
-			"Aero LEG: second jump press flies up and spends core (core=%.0f)" % p.core)
+			"Boost armor: second jump press flies up and spends core (core=%.0f)" % p.core)
 	await _free(w)
 
 
 func test_glide() -> void:
 	var w := _world([FLOOR])
 	var p = await _grounded(w)
-	p.apply_loadout(_lo(N, A, N, N))
+	p.apply_armor("boost")
 	p.in_jump = true
 	await _frames(40)
 	_check(p.gliding and p.velocity.y <= p.glide_fall_speed + 0.01,
-			"Aero BODY: holding jump while falling glides (vy=%.0f)" % p.velocity.y)
+			"Boost armor: holding jump while falling glides (vy=%.0f)" % p.velocity.y)
 	await _free(w)
 
 
 func test_dash_chain() -> void:
 	var w := _world([FLOOR])
 	var p = await _grounded(w)
-	p.apply_loadout(_lo(N, N, N, V))
+	p.apply_armor("boost")
 	var x0: float = p.position.x
 	p.in_dash = true
 	await _frames(10)
@@ -196,94 +198,121 @@ func test_dash_chain() -> void:
 	p.in_dash = true
 	await _frames(40)
 	var dx: float = p.position.x - x0
-	_check(dx > 105.0, "Vanguard LEG: re-press chains a second dash (%.0f px)" % dx)
+	_check(dx > 130.0, "Boost armor: fast dash, re-press chains a second dash (%.0f px)" % dx)
 	await _free(w)
 
 
-func test_dual_core() -> void:
+func test_damage_taken() -> void:
 	var w := _world([FLOOR])
 	var p = await _grounded(w)
-	p.apply_loadout(_lo(A, A, V, V))
-	p.in_dir = 1
-	p.in_dash = true
-	p.in_jump = true
-	await _frames(3)
-	_check(p.air_dashes_left == 1, "hybrid 2+2: dash jump grants one air dash")
-	p.in_dash = false
-	await _frames(1)
-	p.in_dash = true
-	await _frames(2)
-	_check(p.air_dashing, "hybrid 2+2: that air dash can be used")
+	var lost := {}
+	for armor in [N, "boost", "defense"]:
+		p.apply_armor(armor)
+		p.invuln_timer = 0.0
+		p.state = Player.State.NORMAL
+		var hp0: int = p.hp
+		p.take_damage(4, p.position.x - 10.0)
+		lost[armor] = hp0 - p.hp
+		p.heal_full()
+		await _frames(2)
+	_check(lost[N] == 4 and lost["boost"] == 5 and lost["defense"] == 2,
+			"damage taken: basic 4, Boost +25%%, Defense half (%s)" % str(lost))
 	await _free(w)
 
 
-func test_vanguard_body() -> void:
+func test_defense_shield() -> void:
 	var w := _world([FLOOR])
 	var p = await _grounded(w)
-	p.apply_loadout(_lo(N, V, N, N))
-	p.in_dash = true
+	p.apply_armor("defense")
+	p.facing = 1
 	await _frames(2)
+	_check(p.shield_blocks(p.position.x + 30.0) and not p.shield_blocks(p.position.x - 30.0),
+			"Defense armor: the shield blocks shots from the front only")
 	var hp0: int = p.hp
-	p.take_damage(4, p.position.x - 10.0)
-	_check(p.hp == hp0 - 2 and p.state == Player.State.DASH,
-			"Vanguard BODY: half damage while dashing and no knockback")
+	p.take_damage(4, p.position.x + 10.0)
+	_check(p.hp == hp0 - 2 and p.state == Player.State.NORMAL, "Defense armor: half damage and no knockback")
 	await _free(w)
 
 
-func test_spread_shot() -> void:
+func test_brave_saber() -> void:
 	var w := _world([FLOOR])
 	var p = await _grounded(w)
-	p.apply_loadout(_lo(N, N, A, N))
+	p.apply_armor("brave")
+	await _frames(2)
 	p.in_shoot = true
+	await _frames(3)
+	p.in_shoot = false
+	_check(p.attack != null and p.attack.ix_mode and p.attack.swing != 0 and _count_shots(0) == 0,
+			"Brave armor: the attack button swings the beam saber instead of shooting")
 	await _frames(40)
+	p.apply_armor(N)
+	_check(p.attack == null, "taking the Brave armor off puts the buster back")
+	await _free(w)
+
+
+func test_rapid_and_rifle() -> void:
+	var w := _world([FLOOR])
+	var p = await _grounded(w)
+	p.apply_armor("boost")
+	p.in_shoot = true
+	await _frames(30)
+	var rounds := _count_shots(0)
+	p.in_shoot = false
+	_check(rounds >= 4, "Boost armor: holding the button streams rapid shots (%d on screen)" % rounds)
+	await _frames(60)
+	p.apply_armor("ranger")
+	p.in_shoot = true
+	await _frames(85)
 	p.in_shoot = false
 	await _frames(2)
-	_check(_count_shots(1) == 3, "Aero ARM: charge shot splits into 3")
+	var beam := false
+	for s in get_nodes_in_group("player_shot"):
+		if s is PlayerShot and s.rifle == 2 and s.pierce_all and absf(s.velocity.x) > 1000.0:
+			beam = true
+	_check(beam, "Ranger armor: full charge fires a piercing sniper beam")
 	await _free(w)
 
 
 func test_breaker() -> void:
-	var w := _world([FLOOR])
-	var wall = Breakable.new()
-	wall.rect = Rect2(60, 68, 16, 32)
-	w.add_child(wall)
-	var p = await _grounded(w)
-	p.in_shoot = true
-	await _frames(40)
-	p.in_shoot = false
-	await _frames(20)
-	_check(is_instance_valid(wall) and not wall.is_queued_for_deletion(),
-			"neutral charge shot does not break a cracked wall")
-	p.apply_loadout(_lo(N, N, V, N))
-	p.in_shoot = true
-	await _frames(40)
-	p.in_shoot = false
-	await _frames(20)
-	_check(not is_instance_valid(wall) or wall.is_queued_for_deletion(),
-			"Vanguard ARM charge shot breaks a cracked wall")
-	await _free(w)
+	var results := {}
+	for armor in [N, "brave", "defense"]:
+		var w := _world([FLOOR])
+		var wall = Breakable.new()
+		wall.rect = Rect2(60, 68, 16, 32)
+		w.add_child(wall)
+		var p = await _grounded(w)
+		p.apply_armor(armor)
+		await _frames(2)
+		p.in_shoot = true
+		await _frames(85)
+		p.in_shoot = false
+		await _frames(30)
+		results[armor] = not is_instance_valid(wall) or wall.is_queued_for_deletion()
+		await _free(w)
+	_check(not results[N] and results["brave"] and results["defense"],
+			"cracked walls: basic charge no, Brave crescent / Defense charge yes (%s)" % str(results))
 
 
-func test_overdrive() -> void:
+func test_boost_drive() -> void:
 	var w := _world([FLOOR])
 	var p = await _grounded(w)
-	p.apply_loadout(_lo(V, V, V, V))
+	p.apply_armor("boost")
 	p.set_core(100.0)
 	var x0: float = p.position.x
 	p.in_special = true
 	await _frames(2)
 	p.in_special = false
-	_check(p.state == Player.State.SPECIAL, "full Vanguard set: Overdrive Rush starts at full core")
+	_check(p.state == Player.State.SPECIAL and p.special_kind == "drive", "Boost armor: BOOST DRIVE starts at full core")
 	await _frames(40)
 	_check(p.position.x - x0 > 180.0 and p.core < 5.0,
-			"Overdrive Rush travels %.0f px and spends the core" % (p.position.x - x0))
+			"BOOST DRIVE travels %.0f px and spends the core" % (p.position.x - x0))
 	await _free(w)
 
 
-func test_skybreaker() -> void:
+func test_brave_dive() -> void:
 	var w := _world([FLOOR])
 	var p = await _grounded(w)
-	p.apply_loadout(_lo(A, A, A, A))
+	p.apply_armor("brave")
 	p.set_core(100.0)
 	p.in_special = true
 	await _frames(2)
@@ -297,7 +326,40 @@ func test_skybreaker() -> void:
 				waves += 1
 		if waves > 0:
 			break
-	_check(waves == 2, "full Aero set: Sky Breaker dives and sends 2 shockwaves")
+	_check(waves == 2, "Brave armor: BRAVE DIVE drops and sends 2 shockwaves")
+	await _free(w)
+
+
+func test_barrier() -> void:
+	var w := _world([FLOOR])
+	var p = await _grounded(w)
+	p.apply_armor("defense")
+	p.set_core(100.0)
+	p.in_special = true
+	await _frames(2)
+	p.in_special = false
+	var hp0: int = p.hp
+	p.take_damage(6, p.position.x - 10.0)
+	_check(p.barrier_timer > 2.0 and p.hp == hp0 and p.core < 5.0 and p.state == Player.State.NORMAL,
+			"Defense armor: HEX BARRIER blocks damage while IX keeps moving")
+	await _frames(160)
+	_check(p.barrier_timer <= 0.0, "the barrier wears off")
+	await _free(w)
+
+
+func test_snipe() -> void:
+	var w := _world([FLOOR])
+	var p = await _grounded(w)
+	p.apply_armor("ranger")
+	p.set_core(100.0)
+	p.in_special = true
+	await _frames(2)
+	p.in_special = false
+	var snipe := false
+	for s in get_nodes_in_group("player_shot"):
+		if s is PlayerShot and s.rifle == 3 and s.damage >= 10:
+			snipe = true
+	_check(snipe and p.core < 5.0, "Ranger armor: LOCK-ON SNIPE fires one huge beam")
 	await _free(w)
 
 
@@ -315,26 +377,23 @@ func test_armor_shot_looks() -> void:
 	var w := _world([FLOOR])
 	var p = await _grounded(w)
 	var seen := {}
-	for fam in [N, V, A, "ultimate"]:
-		if fam == "ultimate":
-			p.set_frame("ultimate")
-		else:
-			p.set_frame("parts")
-			p.apply_loadout(_lo(N, N, fam, N))
+	for fam in [N, "brave", "defense", "ranger", "ultimate"]:
+		p.apply_armor(fam)
 		p.in_shoot = true
 		await _frames(85)
 		p.in_shoot = false
 		await _frames(2)
 		seen[fam] = _shot_families()
 		await _frames(95)
-	p.set_frame("parts")
-	_check(seen[N] == [N] and seen[V] == [V] and seen[A] == [A, A, A] and seen["ultimate"] == ["ultimate"],
-			"charged shots carry the ARM armor's look (%s)" % str(seen))
+	p.apply_armor(N)
+	_check(seen[N] == [N] and seen["brave"] == ["brave"] and seen["defense"] == ["defense"]
+			and seen["ranger"] == ["ranger"] and seen["ultimate"] == ["ultimate"],
+			"charged shots carry the armor's look (%s)" % str(seen))
 	# The armored shot sprites are real pixel art, not empty images.
-	var claw: Image = PlayerShot._claw_image(false, ArmorFx.energy(V), ArmorFx.accent(V), 0)
-	var lance: Image = PlayerShot._lance_image(2, 0.26, ArmorFx.energy(A), ArmorFx.GOLD, 0)
+	var claw: Image = PlayerShot._claw_image(false, ArmorFx.energy("brave"), ArmorFx.accent("brave"), 0)
+	var lance: Image = PlayerShot._lance_image(2, 0.26, ArmorFx.energy("ranger"), ArmorFx.GOLD, 0)
 	_check(_opaque(claw) > 60 and _opaque(lance) > 40,
-			"Vanguard claw wave / Aero lance sprites drawn (%d / %d px)" % [_opaque(claw), _opaque(lance)])
+			"Brave crescent / Ranger lance sprites drawn (%d / %d px)" % [_opaque(claw), _opaque(lance)])
 	await _free(w)
 
 
@@ -363,7 +422,7 @@ func test_afterimages() -> void:
 	p.in_dash = false
 	_check(_ghosts(w).is_empty(), "neutral dash leaves no afterimages")
 	await _frames(30)
-	p.apply_loadout(_lo(V, V, V, V))
+	p.apply_armor("boost")
 	p.set_core(100.0)
 	p.in_special = true
 	await _frames(2)
@@ -373,7 +432,7 @@ func test_afterimages() -> void:
 	var behind := true
 	for g in ghosts:
 		behind = behind and g.get_index() < p.get_index() and g.get_child_count() > 0
-	_check(ghosts.size() >= 2 and behind, "Overdrive Rush leaves afterimages behind IX (%d)" % ghosts.size())
+	_check(ghosts.size() >= 2 and behind, "BOOST DRIVE leaves afterimages behind IX (%d)" % ghosts.size())
 	await _frames(60)
 	_check(_ghosts(w).is_empty(), "afterimages fade and free themselves")
 	await _free(w)
@@ -381,7 +440,7 @@ func test_afterimages() -> void:
 
 func test_armor_fx_strips() -> void:
 	var missing := []
-	for fam in [N, V, A, "ultimate"]:
+	for fam in ArmorData.ARMORS + ["vanguard", "aero"]:
 		for lv in [1, 2]:
 			for strip in [ArmorFx.charge_strip(fam, lv), ArmorFx.muzzle_strip(fam, lv)]:
 				if not ResourceLoader.exists("res://art/fx/%s.png" % strip) or not SpriteFx.FRAMES.has(strip):
@@ -408,9 +467,9 @@ func test_prism_stage() -> void:
 	_check(lv.breakables.size() == 1, "one cracked wall")
 	var capsule := false
 	for c in lv.entities():
-		if c.get("part_id") == "vanguard_head":
+		if c.get("part_id") == "brave_1":
 			capsule = true
-	_check(capsule, "Vanguard HEAD capsule is in the Prism Gecko stage")
+	_check(capsule, "Brave armor capsule 1/2 is in the Prism Gecko stage")
 	lv.queue_free()
 	await process_frame
 
@@ -806,9 +865,9 @@ func test_gimmicks() -> void:
 func test_ultimate() -> void:
 	var w := _world([FLOOR])
 	var p = await _grounded(w)
-	p.set_frame("ultimate")
+	p.apply_armor("ultimate")
 	_check(p.stats.special == "nova" and p.stats.air_dashes == 1 and not p.stats.reveal and not p.stats.breaker,
-			"Ultimate Armor IX stats: nova, air dash, no exploration abilities")
+			"Ultimate armor stats: nova, air dash, no exploration abilities")
 	p.set_core(100.0)
 	var x0: float = p.position.x
 	p.in_special = true
@@ -832,9 +891,9 @@ func test_ultimate() -> void:
 	var g = GameScript.new()
 	g.save_enabled = false
 	g.new_game()
-	_check(not g.set_frame("ultimate"), "ultimate frame locked before Eclipse")
+	_check(not g.set_armor("ultimate"), "ultimate armor locked before Eclipse")
 	g.unlock_ultimate()
-	_check(g.set_frame("ultimate") and g.is_ultimate() and g.stats.special == "nova", "ultimate frame after unlock")
+	_check(g.set_armor("ultimate") and g.is_ultimate() and g.stats.special == "nova", "ultimate armor after unlock")
 	g.free()
 
 
@@ -904,12 +963,11 @@ func test_save_roundtrip() -> void:
 	var g = GameScript.new()
 	g.save_path = path
 	g.new_game()
-	_check(not g.set_slot("head", V), "cannot equip a locked part")
-	g.unlock("vanguard_head")
-	g.unlock("aero_leg")
-	g.set_slot("head", V)
-	g.set_slot("leg", A)
-	g.save_preset(1)
+	_check(not g.set_armor("ranger"), "cannot wear a locked armor")
+	g.unlock("ranger_1")
+	_check(not g.set_armor("ranger"), "one capsule half is not enough")
+	g.unlock("ranger_2")
+	_check(g.set_armor("ranger"), "both halves unlock the armor")
 	g.collect("prism_gecko_hp_130_16")
 	g.add_hp_bonus(2)
 	g.mark_cleared("training")
@@ -920,24 +978,35 @@ func test_save_roundtrip() -> void:
 	g2.save_path = path
 	g2.new_game()
 	_check(g2.load_game(), "save file loads")
-	_check(g2.loadout() == _lo(V, N, N, A), "loadout restored")
-	_check(g2.preset(1) == _lo(V, N, N, A) and g2.preset(0) == null, "presets restored")
+	_check(g2.armor() == "ranger" and g2.loadout() == _lo("ranger", "ranger", "ranger", "ranger"), "worn armor restored")
 	_check(g2.max_hp() == 18 and g2.is_cleared("training") and g2.is_collected("prism_gecko_hp_130_16"),
 			"progress restored (HP, clears, pickups)")
-	_check(g2.stats.reveal and g2.stats.flight, "stats recomputed from the loaded loadout")
+	_check(g2.stats.reveal and g2.stats.weapon == "rifle", "stats recomputed from the loaded armor")
 	_check(g2.weapons_available() == ["buster", "refraction_beam"] and g2.party() == ["sable", "echo"],
 			"weapons and party restored")
+	# A save from the old part system: parts become armor halves, the Ultimate frame stays worn.
 	var f := FileAccess.open(path, FileAccess.WRITE)
+	f.store_string(JSON.stringify({"unlocked": ["vanguard_head", "vanguard_arm", "aero_leg"], "ultimate": true,
+			"frame": "ultimate", "loadout": {"head": "vanguard", "body": "neutral", "arm": "vanguard", "leg": "aero"}}))
+	f = null
+	var g4 = GameScript.new()
+	g4.save_path = path
+	g4.new_game()
+	_check(g4.load_game() and g4.is_armor_unlocked("brave") and not g4.is_armor_unlocked("ranger")
+			and g4.is_unlocked("ranger_2") and g4.armor() == "ultimate",
+			"old part saves migrate to armor halves (%s, %s)" % [str(g4.data.unlocked), g4.armor()])
+	f = FileAccess.open(path, FileAccess.WRITE)
 	f.store_string("{ not json")
 	f = null
 	var g3 = GameScript.new()
 	g3.save_path = path
 	g3.new_game()
-	_check(not g3.load_game() and g3.loadout() == _lo(N, N, N, N), "broken save file is rejected safely")
+	_check(not g3.load_game() and g3.armor() == N, "broken save file is rejected safely")
 	DirAccess.remove_absolute(ProjectSettings.globalize_path(path))
 	g.free()
 	g2.free()
 	g3.free()
+	g4.free()
 
 
 # --- tests ---------------------------------------------------------------------

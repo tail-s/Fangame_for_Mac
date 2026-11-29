@@ -45,14 +45,9 @@ func show_index(i: int) -> void:
 	var e: Dictionary = entries[clampi(i, 0, entries.size() - 1)]
 	_ix.visible = e.kind == "armor"
 	if e.kind == "armor":
-		var lo := {"head": "neutral", "body": "neutral", "arm": "neutral", "leg": "neutral"}
-		var part: String = e.get("part", "")
-		if part == "ultimate":
-			lo = {"head": "ultimate", "body": "ultimate", "arm": "ultimate", "leg": "ultimate"}
-		elif part != "":
-			var bits := part.split("_")
-			lo[bits[1]] = bits[0]
-		_ix.part_armor = lo
+		# "part" is the armor set id (phase 15: full-set armors).
+		var armor: String = e.get("part", "neutral")
+		_ix.part_armor = {"head": armor, "body": armor, "arm": armor, "leg": armor}
 		_ix.modulate = Color.WHITE if e.unlocked else Color(0.05, 0.08, 0.16, 1.0)
 	queue_redraw()
 

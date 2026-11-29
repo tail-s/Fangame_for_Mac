@@ -61,7 +61,7 @@ func test_stage_layout() -> void:
 			hp_tanks += 1
 		elif c is AnimatableBody2D:
 			movers["m" if c.axis == Vector2.RIGHT else "n"] += 1
-	_check(parts == ["aero_leg"], "Aero LEG capsule (GDD §4-4) %s" % str(parts))
+	_check(parts == ["ranger_2"], "Ranger armor capsule 2/2 (GDD §4-4) %s" % str(parts))
 	_check(hp_tanks == 1, "one optional HP-up")
 	_check(movers.m >= 2 and movers.n >= 2, "moving platforms: %d slide, %d bob" % [movers.m, movers.n])
 	var zones := {"lowg": 0, "lift": 0}
@@ -96,7 +96,7 @@ func test_low_gravity_route() -> void:
 			break
 	p.in_jump = false
 	p.in_dir = 0
-	_check(got.has("aero_leg") and absf(p.position.y - 18 * T) < 1.0,
+	_check(got.has("ranger_2") and absf(p.position.y - 18 * T) < 1.0,
 			"low gravity: a high jump reaches the Aero LEG shelf")
 	p.position = Vector2(19 * T + 8.0, 29 * T - 1.0)
 	p.velocity = Vector2.ZERO
@@ -214,7 +214,7 @@ func test_relay_needs_flight() -> void:
 	# The relay hatches only open once this stage's boss is beaten (GDD §5-4, `; @alt`).
 	lv = _level(true)
 	p = await _put(lv, under)
-	p.apply_loadout({"head": "neutral", "body": "neutral", "arm": "neutral", "leg": "aero"})
+	p.apply_armor("boost")
 	p.set_core(100.0)
 	p.in_jump = true
 	await _frames(20)

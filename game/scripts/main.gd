@@ -51,7 +51,6 @@ var _last_hp := -1
 var _after_intro := ""
 ## Armor preset swap in battle (GDD §4-1 "전투 중 제한된 교체"): cooldown left.
 var _swap_cd := 0.0
-var _swap_index := -1
 var _hitstop_until := 0
 var _look_x := 0.0
 ## Tests only: run hit-stop even in headless / silent runs.
@@ -294,7 +293,7 @@ func _show_controls(back: Callable) -> void:
 		["대시", "%s  /  B" % k.call("dash")], ["필살기", "%s  /  Y" % k.call("special")],
 		["특수무기 전환", "%s · %s  /  LB · RB" % [k.call("weapon_prev"), k.call("weapon_next")]],
 		["캐릭터 교대 · 태그", "%s  /  LT" % k.call("tag")],
-		["아머 프리셋 교체 (IX, 전투 중)", "%s  /  RT — 코어 %d, 대기 %d초" % [k.call("armor_swap"), int(SWAP_COST), int(SWAP_COOLDOWN)]],
+		["아머 교체 (IX, 전투 중)", "%s  /  RT — 다음 아머로, 코어 %d, 대기 %d초" % [k.call("armor_swap"), int(SWAP_COST), int(SWAP_COOLDOWN)]],
 		["아머 랩 (체크포인트)", "↑"], ["일시정지", "%s  /  Start" % k.call("pause")],
 		["체크포인트부터 다시", "R  /  Back"],
 	]
@@ -346,20 +345,20 @@ func _gallery_rows(tab: String) -> Array:
 	var rows := []
 	match tab:
 		"armor":
-			for armor in ["vanguard", "aero"]:
-				for slot in ArmorData.SLOTS:
-					var id := ArmorData.part_id(armor, slot)
-					var have := Game.is_unlocked(id)
-					var where := _capsule_stage(id)
-					rows.append({"id": id, "text": ArmorData.part_name(id) if have else "???  (%s)" % ArmorData.SLOT_LABEL[slot],
-							"note": ArmorData.PART_DESC[id] if have else "미획득 — %s 어딘가의 캡슐" % where,
-							"entry": {"kind": "armor", "name": ArmorData.part_name(id) if have else "???", "part": id,
-									"unlocked": have, "status": ("획득 · " + where) if have else "미획득"}})
-			var ult: bool = Game.data.get("ultimate", false)
-			rows.append({"id": "ultimate", "text": "ULTIMATE ARMOR IX" if ult else "???  (완성형 프레임)",
-					"note": ArmorData.ULTIMATE_DESC if ult else "어느 히든 보스가 갖고 있다는 기록이 있다",
-					"entry": {"kind": "armor", "name": "ULTIMATE ARMOR IX" if ult else "???", "part": "ultimate",
-							"unlocked": ult, "status": "획득" if ult else "미획득"}})
+			for armor in ArmorData.ARMORS:
+				var have := Game.is_armor_unlocked(armor)
+				var name: String = ArmorData.ARMOR_NAME_KO[armor]
+				var where := "어느 히든 보스가 갖고 있다는 기록이 있다" if armor == "ultimate" else ""
+				var got := []
+				if ArmorData.FIELD_ARMORS.has(armor):
+					for h in [1, 2]:
+						if Game.is_unlocked("%s_%d" % [armor, h]):
+							got.append(h)
+					where = "캡슐 %d/2 — %s" % [got.size(), _capsule_stage(armor + "_" + ("2" if got.has(1) else "1"))]
+				rows.append({"id": armor, "text": name if have else "???  (%s)" % ArmorData.ARMOR_NAME[armor],
+						"note": "%s — %s" % [ArmorData.ARMOR_ROLE[armor], ArmorData.ARMOR_DESC[armor]] if have else "미획득 — " + where,
+						"entry": {"kind": "armor", "name": name if have else "???", "part": armor,
+								"unlocked": have, "status": "획득" if have else "미획득"}})
 		"bosses":
 			for s in stages:
 				if s.has("boss"):
@@ -430,7 +429,7 @@ func _capsule_stage(part: String) -> String:
 const KEY_ROWS := [["move_left", "왼쪽"], ["move_right", "오른쪽"], ["move_up", "위 · 조준"],
 		["move_down", "아래"], ["jump", "점프"], ["shoot", "공격"], ["dash", "대시"], ["special", "필살기 · 특수"],
 		["weapon_prev", "무기 ←"], ["weapon_next", "무기 →"], ["tag", "캐릭터 교대"],
-		["armor_swap", "아머 프리셋 교체"], ["pause", "일시정지"]]
+		["armor_swap", "아머 교체"], ["pause", "일시정지"]]
 
 
 func show_keys(back: Callable, selected := 0) -> void:
@@ -503,16 +502,16 @@ const SWAP_COST := 25.0
 const SWAP_COOLDOWN := 8.0
 
 
-## Switches IX to the next saved preset that differs from the current parts.
-## Limited: costs core gauge and has a cooldown; not in the Ultimate frame.
+## Switches IX to the next unlocked armor (GDD §4-1 limited swap in battle):
+## costs core gauge and has a cooldown.
 func _try_armor_swap() -> bool:
 	if player == null or not is_instance_valid(player):
 		return false
 	if player.character != "ix":
 		hud.toast("아머 교체는 IX만 할 수 있어요", 1.6)
 		return false
-	if Game.is_ultimate():
-		hud.toast("얼티밋 프레임 중에는 파츠를 바꿀 수 없어요 (아머 랩에서 전환)", 2.0)
+	if Game.armors_unlocked().size() < 2:
+		hud.toast("바꿀 아머가 없어요 — 스테이지의 캡슐을 모아 보세요", 2.0)
 		return false
 	if _swap_cd > 0.0:
 		hud.toast("아머 교체 대기 %d초" % ceili(_swap_cd), 1.2)
@@ -520,24 +519,14 @@ func _try_armor_swap() -> bool:
 	if player.core < SWAP_COST:
 		hud.toast("코어 부족 — 아머 교체에 %d 필요" % int(SWAP_COST), 1.6)
 		return false
-	var cur: Dictionary = Game.loadout()
-	for k in range(1, Game.PRESET_COUNT + 1):
-		var i := posmod(_swap_index + k, Game.PRESET_COUNT)
-		var p = Game.preset(i)
-		if p == null or p == cur:
-			continue
-		if Game.load_preset(i):
-			_swap_index = i
-			player.core -= SWAP_COST
-			_swap_cd = SWAP_COOLDOWN
-			Audio.sfx("weapon_switch")
-			var names := []
-			for slot in ArmorData.SLOTS:
-				names.append("%s %s" % [ArmorData.SLOT_LABEL[slot].substr(0, 1), ArmorData.ARMOR_NAME[p[slot]]])
-			hud.toast("프리셋 %d 장착 — %s" % [i + 1, " · ".join(names)], 2.2)
-			return true
-	hud.toast("바꿀 프리셋이 없어요 — 체크포인트 아머 랩에서 저장하세요", 2.2)
-	return false
+	var next := Game.cycle_armor(1)
+	if not Game.set_armor(next):
+		return false
+	player.core -= SWAP_COST
+	_swap_cd = SWAP_COOLDOWN
+	Audio.sfx("weapon_switch")
+	hud.toast("%s 장착" % ArmorData.ARMOR_NAME_KO[next], 1.8)
+	return true
 
 
 static func load_stage_registry() -> Array:
@@ -851,8 +840,7 @@ func load_level() -> void:
 	player.env = level
 	player.setup_party(Game.party(), Game.max_hp())
 	player.weapons = Game.weapons_available()
-	player.apply_loadout(Game.loadout())
-	player.set_frame(Game.data.get("frame", "parts") if Game.is_ultimate() else "parts")
+	player.apply_armor(Game.armor())
 	player.notice.connect(func(text: String) -> void: hud.toast(text, 1.6))
 	player.damage_taken_mult = Game.damage_taken_mult()
 	player.hp_changed.connect(_on_player_hp)
@@ -864,7 +852,7 @@ func load_level() -> void:
 	hud.player = player
 	hud.set_hp(player.hp, player.max_hp)
 	hud.set_core(player.core, Player.CORE_MAX)
-	hud.set_loadout(ArmorData.ULTIMATE_LOADOUT if Game.is_ultimate() else Game.loadout())
+	hud.set_armor(Game.armor())
 
 	_cam = Camera2D.new()
 	_cam.zoom = Vector2(Game.RES_SCALE, Game.RES_SCALE)
@@ -962,9 +950,8 @@ func _on_settings_changed() -> void:
 
 func _on_loadout_changed() -> void:
 	if player != null and is_instance_valid(player):
-		player.apply_loadout(Game.loadout())
-		player.set_frame("ultimate" if Game.is_ultimate() else "parts")
-		hud.set_loadout(ArmorData.ULTIMATE_LOADOUT if Game.is_ultimate() else Game.loadout())
+		player.apply_armor(Game.armor())
+		hud.set_armor(Game.armor())
 	if level != null:
 		level.set_reveal(Game.stats.reveal)
 
@@ -978,8 +965,13 @@ func _on_pickup(pk) -> void:
 	Audio.sfx("capsule" if pk.kind == "part" else "heal")
 	if pk.kind == "part":
 		Game.unlock(pk.part_id)
-		hud.toast("%s 획득!\n%s\n체크포인트에서 ↑ 로 장착" % [ArmorData.part_name(pk.part_id),
-				ArmorData.PART_DESC[pk.part_id]], 4.5)
+		var armor := ArmorData.half_armor(pk.part_id)
+		if Game.is_armor_unlocked(armor):
+			hud.toast("%s 완성!\n%s\n체크포인트에서 ↑ 로 장착 · 전투 중 G로 교체" % [ArmorData.ARMOR_NAME_KO[armor],
+					ArmorData.ARMOR_ROLE[armor]], 4.5)
+		else:
+			hud.toast("%s 캡슐 획득 (%s)\n나머지 반쪽을 찾으면 완성" % [ArmorData.ARMOR_NAME_KO[armor],
+					ArmorData.half_name(pk.part_id)], 4.0)
 	else:
 		Game.collect(pk.pickup_id)
 		Game.add_hp_bonus(2)

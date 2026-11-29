@@ -1,6 +1,6 @@
 extends Node
-## Global state: save data (unlocked parts, loadout, presets, progress),
-## the in-stage checkpoint, and the stats of the equipped loadout.
+## Global state: save data (armor capsule halves, worn armor, progress),
+## the in-stage checkpoint, and the stats of the worn armor.
 
 signal loadout_changed
 signal settings_changed
@@ -13,7 +13,6 @@ const CHARACTER_IDS := ["ix", "sable", "echo"]
 const DEFAULT_PARTY := ["ix", "sable"]
 
 const SAVE_VERSION := 1
-const PRESET_COUNT := 3
 const BASE_HP := 16
 
 ## Options (separate from the save slot, GDD §8-2 phase 6 accessibility).
@@ -152,16 +151,15 @@ func damage_taken_mult() -> float:
 func default_data() -> Dictionary:
 	return {
 		"version": SAVE_VERSION,
+		# Armor capsule halves collected ("brave_1", ...; see ArmorData.CAPSULE_CODES).
 		"unlocked": [],
-		"loadout": ArmorData.neutral_loadout(),
-		"presets": [null, null, null],
+		"armor": "neutral",
 		"cleared": [],
 		"collected": [],
 		"hp_bonus": 0,
 		"weapons": [],
 		"party": DEFAULT_PARTY.duplicate(),
 		"ultimate": false,
-		"frame": "parts",
 		"flags": [],
 		# Optional challenge records per stage (GDD §2-3: time pressure only as a
 		# chosen challenge): {"best": seconds, "nodmg": bool}
@@ -204,12 +202,17 @@ func load_game() -> bool:
 			for v in parsed[key]:
 				if typeof(v) == TYPE_STRING and not d[key].has(v):
 					d[key].append(v)
-	d["unlocked"] = d["unlocked"].filter(func(id): return ArmorData.PART_DESC.has(id))
+	# Part ids from the old mix-and-match system become armor halves.
+	var halves := []
+	for id in d["unlocked"]:
+		var h: String = ArmorData.OLD_PART_TO_HALF.get(id, id)
+		if ArmorData.CAPSULE_CODES.values().has(h) and not halves.has(h):
+			halves.append(h)
+	d["unlocked"] = halves
 	d["weapons"] = d["weapons"].filter(func(id): return WeaponShot.ORDER.has(id))
 	if _valid_party(parsed.get("party")):
 		d["party"] = parsed["party"].duplicate()
 	d["ultimate"] = parsed.get("ultimate", false) == true
-	d["frame"] = "ultimate" if d["ultimate"] and parsed.get("frame") == "ultimate" else "parts"
 	d["hp_bonus"] = clampi(int(parsed.get("hp_bonus", 0)), 0, 32)
 	if typeof(parsed.get("records")) == TYPE_DICTIONARY:
 		for id in parsed["records"]:
@@ -218,22 +221,20 @@ func load_game() -> bool:
 					and typeof(r.get("best")) in [TYPE_INT, TYPE_FLOAT] and float(r.best) > 0.0:
 				d["records"][id] = {"best": float(r.best), "nodmg": r.get("nodmg", false) == true}
 	data = d
-	if typeof(parsed.get("presets")) == TYPE_ARRAY:
-		for i in mini(PRESET_COUNT, parsed["presets"].size()):
-			var p = parsed["presets"][i]
-			if ArmorData.is_valid_loadout(p) and _loadout_unlocked(p):
-				data["presets"][i] = _clean(p)
-	var lo = parsed.get("loadout")
-	if ArmorData.is_valid_loadout(lo) and _loadout_unlocked(lo):
-		data["loadout"] = _clean(lo)
+	var worn = parsed.get("armor")
+	if parsed.get("frame") == "ultimate":
+		worn = "ultimate"
+	if ArmorData.is_armor(worn) and is_armor_unlocked(worn):
+		data["armor"] = worn
 	_refresh()
 	return true
 
 
 # --- armor ------------------------------------------------------------------------
 
+## Capsule half collected ("brave_1" ...).
 func is_unlocked(id: String) -> bool:
-	return id.begins_with("neutral_") or data["unlocked"].has(id)
+	return data["unlocked"].has(id)
 
 
 func unlock(id: String) -> void:
@@ -243,13 +244,47 @@ func unlock(id: String) -> void:
 
 
 func unlock_all() -> void:
-	for id in ArmorData.PART_DESC:
-		if not id.begins_with("neutral_") and not data["unlocked"].has(id):
+	for id in ArmorData.CAPSULE_CODES.values():
+		if not data["unlocked"].has(id):
 			data["unlocked"].append(id)
 	for id in WeaponShot.ORDER:
 		if not data["weapons"].has(id):
 			data["weapons"].append(id)
 	save_game()
+
+
+func is_armor_unlocked(armor: String) -> bool:
+	match armor:
+		"neutral":
+			return true
+		"ultimate":
+			return data.get("ultimate", false)
+	return is_unlocked(armor + "_1") and is_unlocked(armor + "_2")
+
+
+## Unlocked armors in ArmorData.ARMORS order.
+func armors_unlocked() -> Array:
+	return ArmorData.ARMORS.filter(func(a): return is_armor_unlocked(a))
+
+
+func armor() -> String:
+	return data.get("armor", "neutral")
+
+
+func set_armor(armor_id: String) -> bool:
+	if not ArmorData.is_armor(armor_id) or not is_armor_unlocked(armor_id):
+		return false
+	data["armor"] = armor_id
+	_refresh()
+	save_game()
+	return true
+
+
+## Next / previous unlocked armor after the worn one (quick swap, armor lab).
+func cycle_armor(step: int) -> String:
+	var list := armors_unlocked()
+	var i := list.find(armor())
+	return list[posmod(i + step, list.size())]
 
 
 # --- Ultimate Armor IX & story flags ---------------------------------------------
@@ -260,17 +295,7 @@ func unlock_ultimate() -> void:
 
 
 func is_ultimate() -> bool:
-	return data.get("ultimate", false) and data.get("frame", "parts") == "ultimate"
-
-
-## "parts" (mix-and-match) or "ultimate" (only once unlocked).
-func set_frame(frame: String) -> bool:
-	if frame == "ultimate" and not data.get("ultimate", false):
-		return false
-	data["frame"] = frame
-	_refresh()
-	save_game()
-	return true
+	return armor() == "ultimate"
 
 
 func has_flag(flag: String) -> bool:
@@ -321,49 +346,14 @@ func _valid_party(ids) -> bool:
 	return true
 
 
+## Capsule halves collected (of ArmorData.CAPSULE_CODES.size()).
 func unlocked_count() -> int:
 	return data["unlocked"].size()
 
 
-## Armors that can be equipped in `slot` (neutral + unlocked parts).
-func options_for(slot: String) -> Array:
-	var out := []
-	for armor in ArmorData.ARMORS:
-		if is_unlocked(ArmorData.part_id(armor, slot)):
-			out.append(armor)
-	return out
-
-
+## The worn set as a four-slot loadout (visuals, HUD).
 func loadout() -> Dictionary:
-	return data["loadout"]
-
-
-func set_slot(slot: String, armor: String) -> bool:
-	if not is_unlocked(ArmorData.part_id(armor, slot)):
-		return false
-	data["loadout"][slot] = armor
-	_refresh()
-	save_game()
-	return true
-
-
-func save_preset(i: int) -> void:
-	data["presets"][i] = _clean(data["loadout"])
-	save_game()
-
-
-func preset(i: int):
-	return data["presets"][i]
-
-
-func load_preset(i: int) -> bool:
-	var p = data["presets"][i]
-	if not ArmorData.is_valid_loadout(p) or not _loadout_unlocked(p):
-		return false
-	data["loadout"] = _clean(p)
-	_refresh()
-	save_game()
-	return true
+	return ArmorData.set_loadout(armor())
 
 
 # --- progress -----------------------------------------------------------------------
@@ -431,19 +421,5 @@ func clear_checkpoint() -> void:
 # --- internals ----------------------------------------------------------------------
 
 func _refresh() -> void:
-	stats = ArmorData.compute_ultimate() if is_ultimate() else ArmorData.compute(data["loadout"])
+	stats = ArmorData.compute(armor())
 	loadout_changed.emit()
-
-
-func _loadout_unlocked(lo: Dictionary) -> bool:
-	for slot in ArmorData.SLOTS:
-		if not is_unlocked(ArmorData.part_id(lo[slot], slot)):
-			return false
-	return true
-
-
-func _clean(lo: Dictionary) -> Dictionary:
-	var out := {}
-	for slot in ArmorData.SLOTS:
-		out[slot] = lo[slot]
-	return out

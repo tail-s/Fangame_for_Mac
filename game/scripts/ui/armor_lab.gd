@@ -1,7 +1,7 @@
 extends CanvasLayer
-## ARMOR LAB (GDD v0.2 §4-1, §7-2): change HEAD / BODY / ARM / LEG among
-## unlocked parts, save / load three presets, see active set bonuses.
-## Opened from stage select or at a checkpoint (safe zone).
+## ARMOR LAB (GDD v0.2 §4-1, §7-2, phase 15): pick IX's armor set among the unlocked
+## ones (기본 / 블레이브 / 부스트 / 디펜스 / 레인저 / 얼티밋). Opened from stage select
+## or at a checkpoint (safe zone). Locked armors show how many capsule halves are found.
 
 signal closed
 
@@ -12,12 +12,12 @@ const PreviewPuppet = preload("res://scripts/player/preview_puppet.gd")
 const C_TEXT := Color("d7edf3")
 const C_DIM := Color("6f8fae")
 const C_ACCENT := Color("3de0ee")
-const ROWS := ["frame", "head", "body", "arm", "leg", "preset0", "preset1", "preset2", "close"]
+const ROWS := ["neutral", "brave", "boost", "defense", "ranger", "ultimate", "close"]
 
 var selected := 0
 var _labels: Array = []
 var _info: Label
-var _sets: Label
+var _role: Label
 var _status: Label
 var _cursor: ColorRect
 var _preview: Node2D
@@ -37,7 +37,7 @@ func _ready() -> void:
 	panel.position = Vector2(10, 28)
 	panel.size = Vector2(108, 150)
 	add_child(panel)
-	_make_label("ARMOR LAB / NEUTRAL FRAME IX", 11, Vector2(10, 6), Vector2(364, 16), C_ACCENT)
+	_make_label("ARMOR LAB / IX", 11, Vector2(10, 6), Vector2(364, 16), C_ACCENT)
 
 	_puppet = PreviewPuppet.new()
 	_preview = PlayerVisual.new()
@@ -52,12 +52,12 @@ func _ready() -> void:
 	add_child(_cursor)
 	for i in ROWS.size():
 		_labels.append(_make_label("", 9, Vector2(128, 26 + i * 13), Vector2(250, 12), C_TEXT))
-	_info = _make_label("", 8, Vector2(128, 140), Vector2(250, 24), C_DIM)
+	_role = _make_label("", 9, Vector2(128, 122), Vector2(250, 12), Color("f0b84a"))
+	_info = _make_label("", 8, Vector2(128, 136), Vector2(250, 40), C_DIM)
 	_info.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	_sets = _make_label("", 8, Vector2(10, 168), Vector2(364, 28), Color("f0b84a"))
-	_sets.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_status = _make_label("", 8, Vector2(10, 202), Vector2(364, 12), C_DIM)
-	_status.text = "↑↓ 선택   ←→ 파츠 변경   Z 프리셋 불러오기   X 프리셋 저장   Esc 닫기"
+	_status.text = "↑↓ 선택   Z 장착   Esc 닫기   (전투 중 G: 다음 아머로 교체)"
+	selected = maxi(ROWS.find(Game.armor()), 0)
 	_refresh()
 
 
@@ -71,109 +71,74 @@ func _process(delta: float) -> void:
 		selected = (selected + 1) % ROWS.size()
 	elif Input.is_action_just_pressed("move_up"):
 		selected = (selected - 1 + ROWS.size()) % ROWS.size()
-	elif Input.is_action_just_pressed("move_left"):
-		_cycle(row, -1)
-	elif Input.is_action_just_pressed("move_right"):
-		_cycle(row, 1)
 	elif Input.is_action_just_pressed("confirm"):
 		if row == "close":
 			closed.emit()
 			return
-		if row.begins_with("preset"):
-			var i := int(row.substr(6))
-			_flash("프리셋 %d 불러옴" % (i + 1) if Game.load_preset(i) else "프리셋 %d 이(가) 비어 있음" % (i + 1))
-	elif Input.is_action_just_pressed("shoot") and row.begins_with("preset"):
-		var i := int(row.substr(6))
-		Game.save_preset(i)
-		_flash("프리셋 %d 에 저장" % (i + 1))
+		_equip(row)
 	elif Input.is_action_just_pressed("cancel"):
 		closed.emit()
 		return
 	_refresh()
 
 
-func _cycle(slot: String, step: int) -> void:
-	if slot == "frame":
-		if not Game.data.get("ultimate", false):
-			_flash("얼티밋 아머 IX 미획득 — 히든 보스를 찾아보세요")
-		else:
-			Game.set_frame("parts" if Game.is_ultimate() else "ultimate")
-		return
-	if not ArmorData.SLOTS.has(slot):
-		return
-	if Game.is_ultimate():
-		_flash("얼티밋 아머 IX는 파츠를 바꿀 수 없음 — FRAME 을 PARTS 로")
-		return
-	var options: Array = Game.options_for(slot)
-	if options.size() <= 1:
-		_flash("이 슬롯에 해금된 파츠가 없음 — 스테이지에서 캡슐을 찾으세요")
-		return
-	var i := options.find(Game.loadout()[slot])
-	Game.set_slot(slot, options[(i + step + options.size()) % options.size()])
+func _equip(armor: String) -> void:
+	if Game.set_armor(armor):
+		_flash("%s 장착" % ArmorData.ARMOR_NAME_KO[armor])
+	elif armor == "ultimate":
+		_flash("얼티밋 아머 미획득 — 히든 보스를 찾아보세요")
+	else:
+		_flash("%s 미완성 — 캡슐 두 개를 모두 모으세요" % ArmorData.ARMOR_NAME_KO[armor])
+
+
+## Capsule halves found for a field armor (0..2).
+func _halves(armor: String) -> int:
+	var n := 0
+	for h in [1, 2]:
+		if Game.is_unlocked("%s_%d" % [armor, h]):
+			n += 1
+	return n
 
 
 func _refresh() -> void:
-	var lo: Dictionary = Game.loadout()
-	var ult: bool = Game.is_ultimate()
-	_preview.part_armor = (ArmorData.ULTIMATE_LOADOUT if ult else lo).duplicate()
+	var worn := Game.armor()
+	var sel: String = ROWS[selected]
+	# Preview the highlighted armor if it can be worn, else the worn one.
+	var shown := sel if Game.is_armor_unlocked(sel) else worn
+	_preview.part_armor = ArmorData.set_loadout(shown)
 	for i in ROWS.size():
 		var row: String = ROWS[i]
 		var l: Label = _labels[i]
 		var on := i == selected
-		var text := ""
 		var color := C_ACCENT if on else C_TEXT
-		if row == "frame":
-			var owned: bool = Game.data.get("ultimate", false)
-			text = "FRAME  %s %s %s" % ["◀" if owned else " ", "ULTIMATE IX" if ult else "PARTS", "▶" if owned else ""]
-			if not on and ult:
-				color = ArmorData.ARMOR_COLOR["ultimate"]
-		elif ArmorData.SLOTS.has(row) and ult:
-			text = "%-5s  —" % ArmorData.SLOT_LABEL[row]
-			color = C_ACCENT if on else C_DIM
-		elif ArmorData.SLOTS.has(row):
-			var armor: String = lo[row]
-			var count: int = Game.options_for(row).size()
-			text = "%-5s  %s %s %s" % [ArmorData.SLOT_LABEL[row], "◀" if count > 1 else " ",
-					ArmorData.ARMOR_NAME[armor], "▶" if count > 1 else ""]
-			if not on:
-				color = ArmorData.ARMOR_COLOR[armor]
-		elif row.begins_with("preset"):
-			var p = Game.preset(int(row.substr(6)))
-			text = "PRESET %d   %s" % [int(row.substr(6)) + 1, _preset_text(p)]
-		else:
+		var text := ""
+		if row == "close":
 			text = "닫기"
+		else:
+			var have := Game.is_armor_unlocked(row)
+			var mark := "▶ " if row == worn else "   "
+			if have:
+				text = "%s%s" % [mark, ArmorData.ARMOR_NAME_KO[row]]
+				if not on:
+					color = ArmorData.ARMOR_COLOR[row]
+			elif row == "ultimate":
+				text = "   ???  (히든 보스 보상)"
+				color = C_ACCENT if on else C_DIM
+			else:
+				text = "   ???  (캡슐 %d / 2)" % _halves(row)
+				color = C_ACCENT if on else C_DIM
 		l.text = text
 		l.add_theme_color_override("font_color", color)
 	_cursor.position = Vector2(124, 25 + selected * 13)
-
-	var sel: String = ROWS[selected]
-	if sel == "frame":
-		_info.text = ArmorData.ULTIMATE_DESC if Game.data.get("ultimate", false) else "FRAME: 파츠 조합 / 완성형 프레임 전환 (얼티밋 아머 IX 획득 후)"
-	elif ArmorData.SLOTS.has(sel) and ult:
-		_info.text = "얼티밋 아머 IX 장착 중"
-	elif ArmorData.SLOTS.has(sel):
-		var id := ArmorData.part_id(lo[sel], sel)
-		_info.text = "%s — %s" % [ArmorData.part_name(id), ArmorData.PART_DESC[id]]
-	elif sel.begins_with("preset"):
-		_info.text = "Z: 이 프리셋을 장착   X: 현재 장착 상태를 이 프리셋에 저장"
+	if sel == "close":
+		_role.text = ""
+		_info.text = "캡슐 %d / %d 회수" % [Game.unlocked_count(), ArmorData.CAPSULE_CODES.size()]
+	elif Game.is_armor_unlocked(sel):
+		_role.text = ArmorData.ARMOR_ROLE[sel]
+		_info.text = ArmorData.ARMOR_DESC[sel]
 	else:
-		_info.text = "파츠 해금 %d / 8" % Game.unlocked_count()
-	var sets: Array = [] if ult else ArmorData.sets_for(lo)
-	if ult:
-		_sets.text = ArmorData.ULTIMATE_DESC
-	elif sets.is_empty():
-		_sets.text = "세트 효과 없음 — 같은 계열 2파츠 / 4파츠, 또는 뱅가드 2 + 에어로 2"
-	else:
-		_sets.text = "  ".join(sets.map(func(s): return ArmorData.SET_DESC[s]))
-
-
-func _preset_text(p) -> String:
-	if not ArmorData.is_valid_loadout(p):
-		return "(비어 있음)"
-	var parts := []
-	for slot in ArmorData.SLOTS:
-		parts.append(ArmorData.ARMOR_NAME[p[slot]].substr(0, 1))
-	return " ".join(parts)
+		_role.text = "미획득"
+		_info.text = ArmorData.ARMOR_ROLE[sel]
 
 
 func _flash(text: String) -> void:

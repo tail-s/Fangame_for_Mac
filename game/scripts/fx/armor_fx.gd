@@ -13,6 +13,10 @@ const ENERGY := {
 	"vanguard": [Color("86142a"), Color("ff3d8a"), Color("ffc8e4"), Color("ffffff")],
 	"aero": [Color("1f5fb8"), Color("2f8cff"), Color("c8ecff"), Color("ffffff")],
 	"ultimate": [Color("a3681a"), Color("f0b84a"), Color("fff0b0"), Color("ffffff")],
+	"brave": [Color("5a2ea0"), Color("a77bff"), Color("e0d0ff"), Color("ffffff")],
+	"boost": [Color("2a8c3a"), Color("7cf06a"), Color("d0ffc0"), Color("ffffff")],
+	"defense": [Color("a85a10"), Color("ffab3a"), Color("ffe0a0"), Color("ffffff")],
+	"ranger": [Color("1a7aa8"), Color("46dcff"), Color("c0f4ff"), Color("ffffff")],
 }
 ## Second ramp: neutral amber, vanguard crimson armor, aero white-gold, ultimate violet.
 const ACCENT := {
@@ -20,6 +24,10 @@ const ACCENT := {
 	"vanguard": [Color("4a0a16"), Color("c2283c"), Color("ec5a5a"), Color("ffb4a8")],
 	"aero": [Color("8a5a10"), Color("e8b040"), Color("fff0b0"), Color("ffffff")],
 	"ultimate": [Color("1e1430"), Color("5c4296"), Color("8a6cc8"), Color("c8b4f0")],
+	"brave": [Color("1a1450"), Color("2a48c8"), Color("6a8cf0"), Color("c8d8ff")],
+	"boost": [Color("1a1450"), Color("2a48c8"), Color("6a8cf0"), Color("c8d8ff")],
+	"defense": [Color("1a1450"), Color("2a48c8"), Color("6a8cf0"), Color("c8d8ff")],
+	"ranger": [Color("1a1450"), Color("2a48c8"), Color("6a8cf0"), Color("c8d8ff")],
 }
 ## Afterimage tint per family (the armor colour, so ghosts read as that suit).
 const GHOST := {
@@ -27,6 +35,10 @@ const GHOST := {
 	"vanguard": Color("e0304a"),
 	"aero": Color("6fb4ff"),
 	"ultimate": Color("8a63d2"),
+	"brave": Color("a77bff"),
+	"boost": Color("7cf06a"),
+	"defense": Color("ffab3a"),
+	"ranger": Color("46dcff"),
 }
 ## Gold trim ramp (Vanguard / Aero trim, Ultimate energy), for sparks and lance heads.
 const GOLD := [Color("8a5a10"), Color("e8b040"), Color("fff0b0"), Color("ffffff")]
@@ -38,12 +50,16 @@ const SABER := [
 	[Color("17869a"), Color("3de0ee"), Color("b8fbff"), Color("ffffff")],
 	[Color("8a2a10"), Color("e0582e"), Color("f8a850"), Color("fff0c8")],
 	[Color("3a2a7a"), Color("8a6cd8"), Color("d0c4ff"), Color("ffffff")],
+	[Color("4a1e90"), Color("a77bff"), Color("e8dcff"), Color("ffffff")],
 ]
 ## ECHO: green rounds, violet copy data.
 const ECHO_GREEN := [Color("2a8c60"), Color("5ad19a"), Color("b8f4d7"), Color("ffffff")]
 const ECHO_VIOLET := [Color("7a52c4"), Color("b78af3"), Color("e2d2ff"), Color("ffffff")]
 ## Which family a full-set special belongs to.
-const SPECIAL_FAMILY := {"overdrive": "vanguard", "skybreaker": "aero", "nova": "ultimate"}
+const SPECIAL_FAMILY := {"overdrive": "vanguard", "skybreaker": "aero", "nova": "ultimate",
+		"dive": "brave", "drive": "boost", "barrier": "defense", "snipe": "ranger"}
+## Families with their own baked charge / muzzle strips (others use the neutral ones).
+const BAKED := ["vanguard", "aero", "ultimate"]
 
 
 static func energy(family: String) -> Array:
@@ -70,7 +86,7 @@ static func charge_color(family: String, level: int) -> Color:
 
 ## Name of the baked charge aura strip (art/fx) for a family and level.
 static func charge_strip(family: String, level: int) -> String:
-	if family == "neutral" or family == "":
+	if not BAKED.has(family):
 		return "charge_gold" if level >= 2 else "charge"
 	return "charge_%s%d" % [family, mini(level, 2)]
 
@@ -79,7 +95,7 @@ static func charge_strip(family: String, level: int) -> String:
 static func muzzle_strip(family: String, level: int) -> String:
 	if level < 2:
 		return "muzzle"
-	if family == "neutral" or family == "":
+	if not BAKED.has(family):
 		return "muzzle_gold"
 	return "muzzle_" + family
 

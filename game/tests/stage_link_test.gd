@@ -262,7 +262,7 @@ func test_gravity_hatches() -> void:
 	for after in [false, true]:
 		var lv = _load("gravity_albatross", after)
 		var p = await _put(lv, under)
-		p.apply_loadout({"head": "neutral", "body": "neutral", "arm": "neutral", "leg": "aero"})
+		p.apply_armor("boost")
 		p.set_core(100.0)
 		p.in_jump = true
 		await _frames(20)
@@ -329,7 +329,7 @@ func test_pulse_capsule() -> void:
 			"pulse: neutral charge shot leaves the panel, the niche stays shut (x=%.0f)" % p.position.x)
 	_teleport(p, Vector2(143.5 * T, 20 * T))
 	await _settle(p)
-	p.apply_loadout({"head": "neutral", "body": "neutral", "arm": "vanguard", "leg": "neutral"})
+	p.apply_armor("defense")
 	p.in_dir = -1
 	await _frames(2)
 	p.in_dir = 0
@@ -371,7 +371,7 @@ func test_cryo_ledge() -> void:
 			"cryo: jumps, dash jumps and ECHO hover cannot reach the ledge (best head %.0f, ledge underside %.0f)" % [head, 2 * T])
 	# Aero LEG: fly up beside the ledge, slide over its edge, walk to the HP-up.
 	var p = await _put(a, Vector2(61.9 * T - 2.0, 8 * T))
-	p.apply_loadout({"head": "neutral", "body": "neutral", "arm": "neutral", "leg": "aero"})
+	p.apply_armor("boost")
 	p.set_core(100.0)
 	p.in_jump = true
 	await _frames(20)

@@ -6,6 +6,7 @@ const ArmorData = preload("res://scripts/armor/armor_data.gd")
 const PixelArt = preload("res://scripts/fx/pixel_art.gd")
 const WeaponShot = preload("res://scripts/combat/weapon_shot.gd")
 const InputSetup = preload("res://scripts/core/input_setup.gd")
+const SpriteVisual = preload("res://scripts/player/sprite_visual.gd")
 
 const C_BG := Color("0a1326")
 const C_FRAME := Color("497593")
@@ -54,6 +55,8 @@ var boss_hp := -1
 var boss_max := 1
 var boss_name := ""
 var loadout := ArmorData.neutral_loadout()
+## IX's worn armor set (ArmorData.ARMORS).
+var armor := "neutral"
 var player
 
 var _gauges: Control
@@ -104,8 +107,9 @@ func set_core(value: float, _maximum: float) -> void:
 	_gauges.queue_redraw()
 
 
-func set_loadout(lo: Dictionary) -> void:
-	loadout = lo.duplicate()
+func set_armor(armor_id: String) -> void:
+	armor = armor_id
+	loadout = ArmorData.set_loadout(armor_id)
 	_gauges.queue_redraw()
 
 
@@ -244,13 +248,17 @@ func _draw_gauges() -> void:
 			_gauges.draw_rect(Rect2(right - tw - 1, 16, tw + 6, 1), C_INK)
 
 
-## Equipped armor part chips: H B A L (IX only).
+## Worn armor chip (IX only): one armor-colour tile with the armor's initial.
+const ARMOR_LETTER := {"neutral": "N", "brave": "B", "boost": "S", "defense": "D", "ranger": "R", "ultimate": "U"}
+
+
 func _draw_chips(origin: Vector2, y0: float) -> void:
-	for i in ArmorData.SLOTS.size():
-		var slot: String = ArmorData.SLOTS[i]
-		var c: Color = ArmorData.ARMOR_COLOR[loadout.get(slot, "neutral")]
-		_chip(Rect2(origin.x + (i % 2) * 10, y0 + (i / 2) * 10, 9, 9), c,
-				ArmorData.SLOT_LABEL[slot].substr(0, 1))
+	var c: Color = ArmorData.ARMOR_COLOR.get(armor, Color.WHITE)
+	_chip(Rect2(origin.x, y0, 9, 9), c, ARMOR_LETTER.get(armor, "?"))
+	# Thin armor-colour bar beside the chip (reads as the set's colour at a glance).
+	_gauges.draw_rect(Rect2(origin.x + 10, y0 + 1, 8, 7), C_INK)
+	_gauges.draw_rect(Rect2(origin.x + 11, y0 + 2, 6, 5), c.darkened(0.2))
+	_gauges.draw_rect(Rect2(origin.x + 11, y0 + 2, 6, 1), c.lightened(0.4))
 
 
 ## Bevelled armor-colour tile with a 3x5 pixel letter.
@@ -321,7 +329,7 @@ func _draw_head(at: Vector2) -> void:
 		return
 	var row := 0
 	if id == "ix":
-		row = maxi(HEAD_ROWS.find(loadout.get("head", "neutral")), 0)
+		row = maxi(HEAD_ROWS.find(SpriteVisual._sheet_row(loadout.get("head", "neutral"), HEAD_ROWS)), 0)
 	var src := Rect2(Vector2(HEAD_CROP.get(id, Vector2i(24, 14))) + Vector2(0, row * SHEET_CELL_H), Vector2(ICON))
 	_gauges.draw_texture_rect_region(tex, Rect2(at, Vector2(ICON)), src)
 

@@ -8,7 +8,7 @@ extends CharacterBody2D
 ## takes over; the run fails only when both are down (or on pits / spikes).
 ##
 ## Movement: run, variable jump, dash, dash jump, wall slide, wall kick.
-## Armor parts change IX's `stats` through apply_loadout() (armor_data.gd).
+## IX's worn armor set changes `stats` through apply_armor() (armor_data.gd).
 ## Units are pixels and seconds at 60 Hz; the origin is at the feet.
 
 const Autoloads = preload("res://scripts/core/autoloads.gd")
@@ -95,10 +95,15 @@ var core := 50.0
 var kill_y := INF
 ## The stage (level.gd) for tile zones: water, low gravity, lifts, ice. Optional.
 var env = null
-var loadout := ArmorData.neutral_loadout()
-## IX armor frame: "parts" (mixed parts) or "ultimate" (Ultimate Armor IX).
-var frame := "parts"
-var stats := ArmorData.compute(ArmorData.neutral_loadout())
+## IX's armor set (ArmorData.ARMORS); SABLE / ECHO always use the neutral stats.
+var armor := "neutral"
+var stats := ArmorData.compute("neutral")
+## Brave armor: IX's beam saber (a SaberAttack in IX mode), made on first use.
+var _blade = null
+## Defense armor HEX BARRIER: seconds left (blocks all damage and enemy shots).
+var barrier_timer := 0.0
+## Boost armor rapid fire clock.
+var _rapid_t := 0.0
 
 # Party ------------------------------------------------------------------------
 var party: Array = []  # [{"id": String, "hp": int, "max_hp": int}]
@@ -333,7 +338,7 @@ func _visual_for(id: String) -> Node2D:
 
 func _module_for(id: String):
 	if id == "ix":
-		return null
+		return _ix_attack()
 	if not _modules.has(id):
 		_modules[id] = SaberAttack.new(self) if id == "sable" else EchoAttack.new(self)
 	return _modules[id]
@@ -352,33 +357,36 @@ func _regen_partner(delta: float) -> void:
 
 # --- public API -------------------------------------------------------------------
 
-## Equips an armor loadout (IX only; see ArmorData) and applies its stats.
-func apply_loadout(new_loadout: Dictionary) -> void:
-	loadout = new_loadout.duplicate()
+## Equips an armor set (IX only; see ArmorData) and applies its stats.
+func apply_armor(id: String) -> void:
+	if armor == "brave" and id != "brave" and _blade != null and attack == _blade:
+		_blade.deactivate()
+		attack = null
+	armor = id
 	_recompute_stats()
 	_sync_ix_visual()
+	if character == "ix":
+		attack = _ix_attack()
 
 
-## "parts" or "ultimate" (IX only).
-func set_frame(new_frame: String) -> void:
-	frame = new_frame
-	_recompute_stats()
-	_sync_ix_visual()
-
-
-## Armor family worn in `slot` ("head" / "body" / "arm" / "leg") for effect colours:
-## "ultimate" in the Ultimate frame, "neutral" for SABLE / ECHO.
-func armor_family(slot: String) -> String:
-	if character != "ix":
-		return "neutral"
-	if frame == "ultimate":
-		return "ultimate"
-	return loadout.get(slot, "neutral")
+## Armor family for effect colours: IX's armor, "neutral" for SABLE / ECHO.
+func armor_family(_slot := "") -> String:
+	return armor if character == "ix" else "neutral"
 
 
 func _sync_ix_visual() -> void:
 	if _visuals.has("ix"):
-		_visuals["ix"].part_armor = (ArmorData.ULTIMATE_LOADOUT if frame == "ultimate" else loadout).duplicate()
+		_visuals["ix"].part_armor = ArmorData.set_loadout(armor)
+
+
+## IX's attack module: the beam saber in the Brave armor, otherwise none (buster).
+func _ix_attack():
+	if armor != "brave":
+		return null
+	if _blade == null:
+		_blade = SaberAttack.new(self)
+		_blade.ix_mode = true
+	return _blade
 
 
 func set_core(value: float) -> void:
@@ -389,7 +397,7 @@ func set_core(value: float) -> void:
 
 
 func take_damage(amount: int, from_x: float) -> void:
-	if god_mode or invuln_timer > 0.0 or state in [State.DEAD, State.FROZEN, State.SPECIAL]:
+	if god_mode or invuln_timer > 0.0 or barrier_timer > 0.0 or state in [State.DEAD, State.FROZEN, State.SPECIAL]:
 		return
 	if attack != null and attack.try_parry():
 		register_hit()
@@ -399,7 +407,7 @@ func take_damage(amount: int, from_x: float) -> void:
 		scaled *= stats.dash_damage_mult
 	if not is_on_floor():
 		scaled *= stats.air_damage_mult
-	scaled *= damage_taken_mult
+	scaled *= damage_taken_mult * stats.damage_taken
 	hp = maxi(hp - maxi(1, ceili(scaled)), 0)
 	get_tree().call_group("shaker", "hitstop", 0.07)
 	hp_changed.emit(hp, max_hp)
@@ -411,7 +419,7 @@ func take_damage(amount: int, from_x: float) -> void:
 	flying = false
 	hovering = false
 	if not stats.knockback:
-		return  # Vanguard BODY: keep control, no knockback
+		return  # Defense armor: keep control, no knockback
 	state = State.HURT
 	air_dashing = false
 	hurt_timer = hurt_time
@@ -610,6 +618,7 @@ func _tick_timers(delta: float) -> void:
 	jump_buffer_timer = maxf(jump_buffer_timer - delta, 0.0)
 	wall_lock_timer = maxf(wall_lock_timer - delta, 0.0)
 	invuln_timer = maxf(invuln_timer - delta, 0.0)
+	barrier_timer = maxf(barrier_timer - delta, 0.0)
 	shoot_pose_timer = maxf(shoot_pose_timer - delta, 0.0)
 	if jump_pressed:
 		jump_buffer_timer = jump_buffer_time
@@ -747,7 +756,7 @@ func _process_hurt(delta: float) -> void:
 
 
 func _process_attack(delta: float) -> void:
-	if attack != null:
+	if attack != null and character != "ix":
 		if wprev_pressed:
 			attack.cycle(-1)
 		elif wnext_pressed:
@@ -767,8 +776,16 @@ func _process_attack(delta: float) -> void:
 		if shoot_pressed:
 			_fire_weapon(w)
 		return
+	if stats.weapon == "rapid":
+		_process_rapid(delta)
+		return
+	var blade: bool = stats.weapon == "saber" and attack != null
+	if blade:
+		# Brave armor: tap = beam saber combo, hold = charge a crescent slash.
+		attack.update(delta)
 	if shoot_pressed:
-		_fire(0)
+		if not blade:
+			_fire(0)
 		charging = true
 		charge_time = 0.0
 	elif charging and in_shoot:
@@ -786,6 +803,18 @@ func _process_attack(delta: float) -> void:
 		elif charge_time >= charge_lv1_time:
 			_fire(1)
 		charge_time = 0.0
+
+
+## Boost armor: holding the button streams small green rounds (no charge).
+func _process_rapid(delta: float) -> void:
+	charging = false
+	if in_shoot:
+		_rapid_t -= delta
+		if _rapid_t <= 0.0:
+			_fire(0)
+			_rapid_t = 0.09
+	else:
+		_rapid_t = 0.0
 
 
 func _regen_core(delta: float) -> void:
@@ -806,6 +835,11 @@ func _check_damage() -> void:
 				_hits[body] = true
 				body.take_damage(stats.dash_attack, "dash")
 				register_hit()
+	if barrier_timer > 0.0:
+		# HEX BARRIER: enemy shots touching the dome burst on it.
+		for area in hurtbox.get_overlapping_areas():
+			if area.is_in_group("enemy_shot"):
+				area.hit()
 	if invuln_timer > 0.0:
 		return
 	for area in hurtbox.get_overlapping_areas():
@@ -816,6 +850,10 @@ func _check_damage() -> void:
 			take_damage(area.damage, global_position.x + signf(velocity.x) * 8.0)
 			return
 		if area.is_in_group("enemy_shot"):
+			if shield_blocks(area.global_position.x):
+				area.hit()
+				_shield_spark(area.global_position)
+				continue
 			take_damage(area.damage, area.global_position.x)
 			area.hit()
 			return
@@ -826,11 +864,50 @@ func _check_damage() -> void:
 			return
 
 
-# --- specials (full armor sets, tag combo) --------------------------------------------------
+## Defense armor: the front shield stops an enemy shot coming from the side IX faces,
+## unless IX is shooting, charging, dashing or hurt.
+func shield_blocks(from_x: float) -> bool:
+	if character != "ix" or not stats.shield or charging or shoot_pose_timer > 0.0:
+		return false
+	if state != State.NORMAL:
+		return false
+	return signf(from_x - global_position.x) == float(visual_facing())
+
+
+func _shield_spark(at: Vector2) -> void:
+	Autoloads.sfx("parry")
+	var fx := Explosion.new()
+	fx.size = 6.0
+	fx.duration = 0.18
+	fx.tint = ArmorFx.energy("defense")[2]
+	get_parent().add_child(fx)
+	fx.global_position = at
+
+
+# --- specials (armor sets, tag combo) --------------------------------------------------------
 
 func _start_special(kind: String) -> void:
 	Autoloads.sfx("special")
 	get_tree().call_group("shaker", "shake", 2.0, 0.25)
+	if kind == "barrier":
+		# Defense armor: HEX BARRIER, keep moving inside a dome that stops everything.
+		set_core(0.0)
+		barrier_timer = 2.5
+		notice.emit("HEX BARRIER")
+		return
+	if kind == "snipe":
+		# Ranger armor: LOCK-ON SNIPE, one huge piercing beam across the screen.
+		set_core(0.0)
+		var shot := PlayerShot.new()
+		shot.setup(2, visual_facing())
+		shot.family = "ranger"
+		shot.make_rifle(3)
+		shot.source = self
+		shot.position = position + Vector2(MUZZLE.x * visual_facing(), MUZZLE.y)
+		get_parent().add_child(shot)
+		shoot_pose_timer = 0.4
+		notice.emit("LOCK-ON SNIPE")
+		return
 	state = State.SPECIAL
 	special_kind = kind
 	special_phase = 0
@@ -842,10 +919,10 @@ func _start_special(kind: String) -> void:
 	hovering = false
 	air_dashing = false
 	match kind:
-		"overdrive", "tag_strike", "nova":
+		"overdrive", "drive", "tag_strike", "nova":
 			if kind != "tag_strike":
 				set_core(0.0)
-			special_timer = {"overdrive": overdrive_time, "nova": 0.6, "tag_strike": 0.25}[kind]
+			special_timer = {"overdrive": overdrive_time, "drive": overdrive_time, "nova": 0.6, "tag_strike": 0.25}[kind]
 			dash_dir = in_dir if in_dir != 0 else facing
 			facing = dash_dir
 		_:
@@ -856,8 +933,9 @@ func _start_special(kind: String) -> void:
 
 func _process_special(delta: float) -> void:
 	special_timer -= delta
-	if special_kind in ["overdrive", "tag_strike", "nova"]:
-		var speed: float = {"overdrive": overdrive_speed, "nova": 460.0, "tag_strike": 380.0}[special_kind]
+	if special_kind in ["overdrive", "drive", "tag_strike", "nova"]:
+		var speed: float = {"overdrive": overdrive_speed, "drive": overdrive_speed * 1.15, "nova": 460.0,
+				"tag_strike": 380.0}[special_kind]
 		velocity = Vector2(dash_dir * speed, 0.0)
 		if special_timer <= 0.0:
 			_end_special()
@@ -880,9 +958,9 @@ func _process_special(delta: float) -> void:
 
 
 func _special_after_move() -> void:
-	if special_kind in ["overdrive", "tag_strike", "nova"] and is_on_wall():
+	if special_kind in ["overdrive", "drive", "tag_strike", "nova"] and is_on_wall():
 		_end_special()
-	elif special_kind == "skybreaker" and special_phase == 1 and is_on_floor():
+	elif special_kind in ["skybreaker", "dive"] and special_phase == 1 and is_on_floor():
 		special_phase = 2
 		special_timer = 0.2
 		for d in [-1, 1]:
@@ -934,12 +1012,7 @@ func _hover_time() -> float:
 
 
 func _recompute_stats() -> void:
-	if character != "ix":
-		stats = ArmorData.compute(ArmorData.neutral_loadout())
-	elif frame == "ultimate":
-		stats = ArmorData.compute_ultimate()
-	else:
-		stats = ArmorData.compute(loadout)
+	stats = ArmorData.compute(armor if character == "ix" else "neutral")
 	var def: Dictionary = CHARACTERS[character]
 	walk_speed = stats.walk_speed * def.walk
 	dash_speed = stats.dash_speed * def.dash
@@ -1007,7 +1080,7 @@ func _wall_kick() -> void:
 
 
 func _fire(level: int) -> void:
-	if level == 0 and get_tree().get_nodes_in_group("player_shot_small").size() >= max_small_shots:
+	if level == 0 and get_tree().get_nodes_in_group("player_shot_small").size() >= int(stats.get("max_small_shots", max_small_shots)):
 		return
 	var dir := visual_facing()
 	var origin := position + Vector2(MUZZLE.x * dir, MUZZLE.y)
@@ -1023,6 +1096,8 @@ func _fire(level: int) -> void:
 		shot.pierce_all = stats.pierce_all and level == 2
 		shot.plasma = stats.plasma and level == 2
 		shot.family = armor_family("arm")
+		if stats.weapon == "rifle":
+			shot.make_rifle(level)
 		shot.position = origin
 		get_parent().add_child(shot)
 	Autoloads.sfx(["shoot", "shoot_mid", "shoot_full"][level])

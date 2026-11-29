@@ -1,12 +1,11 @@
 extends Node
 ## Debug helper: scripted tour of every screen and system, saving screenshots
-## (3x nearest-neighbour) to `out_dir`, then quits. Runs on an in-memory save
+## (2x nearest-neighbour of the 768x432 view) to `out_dir`, then quits. Runs on an in-memory save
 ## (main turns saving off), so the player's save file is never touched.
 ## Run: godot --path game -- --autoshot=/absolute/output/dir
 
+const ArmorData = preload("res://scripts/armor/armor_data.gd")
 const N := "neutral"
-const V := "vanguard"
-const A := "aero"
 
 var out_dir := ""
 var main: Node
@@ -16,8 +15,8 @@ var gallery := false
 ## cropped 80x56 around it over its own stage background, mirrored to face right.
 ## These become art/portraits/<id>.png (stage select, boss cut-in).
 var portraits := false
-## --moves=<dir>: armor move look-dev. For each armor family (neutral, vanguard, aero,
-## ultimate) captures charge, charged shot, special (two moments) and a movement move,
+## --moves=<dir>: armor move look-dev. For each armor set (ArmorData.ARMORS) captures
+## charge, charged shot, special (two moments) and a movement move,
 ## cropped around IX, into moves_<family>_<move>.png and one moves.png sheet.
 var moves := false
 
@@ -126,15 +125,11 @@ func _moves() -> void:
 	main.start_stage("training")
 	await _frames(30)
 	main.hud.visible = false
-	var sheet := Image.create(MOVE_CELL.x * MOVE_COLS.size(), MOVE_CELL.y * 4, false, Image.FORMAT_RGBA8)
+	var sheet := Image.create(MOVE_CELL.x * MOVE_COLS.size(), MOVE_CELL.y * ArmorData.ARMORS.size(), false, Image.FORMAT_RGBA8)
 	sheet.fill(Color("101b36"))
 	var row := 0
-	for fam in [N, V, A, "ultimate"]:
-		if fam == "ultimate":
-			Game.set_frame("ultimate")
-		else:
-			Game.set_frame("parts")
-			_equip(fam, fam, fam, fam)
+	for fam in ArmorData.ARMORS:
+		_wear(fam)
 		await _frames(2)
 		var cells := {}
 		# Charge to level 2, then fire.
@@ -148,14 +143,14 @@ func _moves() -> void:
 		await _frames(7)
 		cells["shot"] = _move_crop(40.0)
 		await _frames(40)
-		# Special: two moments (Sky Breaker: wings on the rise, then the dive).
+		# Special: two moments (Brave Dive: the rise, then the dive).
 		if fam != N:
-			await _teleport(Vector2(1500, 96) if fam == A else Vector2(1660, 270))
+			await _teleport(Vector2(1500, 96) if fam == "brave" else Vector2(1660, 270))
 			p = _p()
 			p.facing = 1
 			p.set_core(100.0)
 			p.in_special = true
-			if fam == A:
+			if fam == "brave":
 				await _frames(9)
 				p.in_special = false
 				cells["special"] = _move_crop(0.0)
@@ -173,20 +168,20 @@ func _moves() -> void:
 				cells["special2"] = _move_crop(10.0)
 			_release()
 			await _frames(50)
-		# Movement: Vanguard dash attack, Aero flight, Ultimate air dash, neutral dash.
+		# Movement: Boost flight, Brave / Ultimate air dash, others ground dash.
 		await _teleport(Vector2(600, 270))
 		p = _p()
 		p.facing = 1
 		p.set_core(100.0)
 		p.in_dir = 1
-		if fam == A:
+		if fam == "boost":
 			p.in_jump = true
 			await _frames(20)
 			p.in_jump = false
 			await _frames(2)
 			p.in_jump = true
 			await _frames(16)
-		elif fam == "ultimate":
+		elif fam in ["ultimate", "brave"]:
 			p.in_jump = true
 			await _frames(10)
 			p.in_dash = true
@@ -210,7 +205,7 @@ func _moves() -> void:
 		row += 1
 	sheet.resize(sheet.get_width() * 2, sheet.get_height() * 2, Image.INTERPOLATE_NEAREST)
 	sheet.save_png(out_dir.path_join("moves.png"))
-	Game.set_frame("parts")
+	_wear("neutral")
 	await _moves_chars()
 	get_tree().quit()
 
@@ -376,9 +371,8 @@ func _teleport(pos: Vector2) -> void:
 	await _frames(3)
 
 
-func _equip(h: String, b: String, a: String, l: String) -> void:
-	for pair in [["head", h], ["body", b], ["arm", a], ["leg", l]]:
-		Game.set_slot(pair[0], pair[1])
+func _wear(armor: String) -> void:
+	Game.set_armor(armor)
 
 
 ## SABLE 3-hit combo: press during the second half of each swing.
@@ -416,16 +410,17 @@ func _tour() -> void:
 	await _frames(40)
 	await _shot("03_capsule_pickup")
 
-	# Armor lab with everything unlocked, hybrid loadout.
+	# Armor lab with everything unlocked, Brave armor worn.
 	Game.unlock_all()
-	_equip(V, A, V, A)
+	_wear("brave")
 	main.open_lab()
 	await _frames(20)
 	await _shot("04_armor_lab")
 	main._close_lab()
 	await _frames(5)
 
-	# Hybrid: dash jump + air dash, then flight.
+	# Boost armor: dash jump + air dash, then flight.
+	_wear("boost")
 	await _teleport(Vector2(560, 270))
 	var p = _p()
 	p.set_core(100.0)
@@ -437,7 +432,7 @@ func _tour() -> void:
 	await _frames(1)
 	p.in_dash = true
 	await _frames(4)
-	await _shot("05_hybrid_air_dash")
+	await _shot("05_boost_air_dash")
 	_release()
 	await _frames(30)
 	p.in_jump = true
@@ -446,42 +441,43 @@ func _tour() -> void:
 	await _frames(2)
 	p.in_jump = true
 	await _frames(14)
-	await _shot("06_aero_leg_flight")
+	await _shot("06_boost_flight")
 	_release()
 	await _frames(40)
 
-	# Aero ARM spread charge.
-	_equip(A, A, A, N)
+	# Ranger armor: charged sniper beam.
+	_wear("ranger")
 	await _teleport(Vector2(600, 270))
 	p = _p()
 	p.in_shoot = true
 	await _frames(85)
 	p.in_shoot = false
 	await _frames(8)
-	await _shot("07_aero_spread_shot")
+	await _shot("07_ranger_snipe")
 
-	# Full Aero: Sky Breaker.
-	_equip(A, A, A, A)
+	# Brave armor: BRAVE DIVE.
+	_wear("brave")
 	await _teleport(Vector2(1500, 96))
 	p = _p()
 	p.set_core(100.0)
 	p.in_special = true
 	await _frames(20)
-	await _shot("08_sky_breaker_dive")
+	await _shot("08_brave_dive")
 	await _frames(12)
-	await _shot("09_sky_breaker_waves")
+	await _shot("09_brave_dive_waves")
 	_release()
 
-	# Full Vanguard: Overdrive Rush; then cracked wall with Vanguard ARM.
-	_equip(V, V, V, V)
+	# Boost armor: BOOST DRIVE; then a cracked wall broken by the Defense charge shot.
+	_wear("boost")
 	await _teleport(Vector2(1660, 270))
 	p = _p()
 	p.set_core(100.0)
 	p.in_special = true
 	await _frames(10)
-	await _shot("10_overdrive_rush")
+	await _shot("10_boost_drive")
 	_release()
 	await _frames(40)
+	_wear("defense")
 	await _teleport(Vector2(1760, 270))
 	p = _p()
 	p.facing = 1
@@ -598,11 +594,11 @@ func _tour() -> void:
 	await _teleport(Vector2(470, 270))
 	await _frames(100)
 	await _shot("30_laser_corridor")
-	_equip(N, N, N, N)
+	_wear("neutral")
 	await _teleport(Vector2(990, 270))
 	await _frames(10)
 	await _shot("31_fake_platforms_hidden")
-	_equip(V, N, N, N)
+	_wear("ranger")
 	await _frames(5)
 	await _shot("32_fake_platforms_revealed")
 	await _teleport(Vector2(1530, 270))
@@ -610,7 +606,7 @@ func _tour() -> void:
 	await _shot("33_hologram_platforms")
 
 	# Boss.
-	_equip(V, A, V, A)
+	_wear("defense")
 	await _teleport(Vector2(2300, 270))
 	p = _p()
 	p.in_dir = 1

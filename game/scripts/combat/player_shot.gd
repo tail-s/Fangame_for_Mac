@@ -31,7 +31,10 @@ var small := false
 ## IX's ARM armor family (scripts/fx/armor_fx.gd): sets the look of charged shots.
 ##   vanguard: crimson claw wave; aero: white-blue wind lances; ultimate: gold / violet bolt.
 var family := "neutral"
+## Ranger armor rifle: 0 bolt, 1 piercing bolt, 2 sniper beam, 3 LOCK-ON SNIPE special.
+var rifle := -1
 var life := 1.3
+var _start := Vector2.ZERO
 var source = null
 var _t := 0.0
 var _hit := {}
@@ -55,6 +58,32 @@ func setup(lv: int, d: int, angle := 0.0, spread_piece := false) -> void:
 			damage = 2 if small else 4
 			pierce = true
 	velocity = Vector2(cos(angle) * dir, sin(angle)) * speed
+
+
+## Ranger armor: turns a buster shot of `lv` into a rifle bolt / sniper beam.
+func make_rifle(lv: int) -> void:
+	rifle = lv
+	match lv:
+		0:
+			velocity *= 1.8
+			pierce = true
+			life = 0.8
+		1:
+			velocity *= 2.0
+			pierce_all = true
+			damage = 3
+			life = 0.8
+		2:
+			velocity = Vector2(dir * 1500.0, 0.0)
+			pierce_all = true
+			damage = 5
+			life = 0.4
+		_:
+			level = 2
+			velocity = Vector2(dir * 1700.0, 0.0)
+			pierce_all = true
+			damage = 10
+			life = 0.45
 
 
 ## ECHO rounds: "echo" (rapid fire) or "copy" (copy round), fired along `aim`.
@@ -92,6 +121,7 @@ func _ready() -> void:
 	cs.shape = rect
 	add_child(cs)
 	add_to_group("player_shot")
+	_start = position
 	body_entered.connect(_on_body_entered)
 
 
@@ -201,6 +231,12 @@ func _draw() -> void:
 		return
 	# "Reduce flashes": charged shots hold one colour instead of strobing.
 	var flick := int(_t * 30.0) % 2 if Autoloads.flashes() else 0
+	if rifle >= 2:
+		_draw_beam()
+		return
+	if level == 0 and family in ["boost", "ranger"]:
+		_draw_round()
+		return
 	if level > 0 and family != "neutral" and ArmorFx.ENERGY.has(family):
 		_draw_armored(flick)
 		return
@@ -374,20 +410,29 @@ func _draw_armored(flick: int) -> void:
 	var tex: Texture2D
 	var anchor: Vector2
 	match family:
-		"vanguard":
+		"vanguard", "brave":
 			if level == 1:
-				tex = PixelArt.cached("v_mid%d%d" % [int(small), flick], func() -> Image:
+				tex = PixelArt.cached("%s_mid%d%d" % [family, int(small), flick], func() -> Image:
 					return _mid_image(small, flick, tones))
 				anchor = Vector2(tex.get_width() - roundf(tex.get_height() * 0.5) - 1.0, roundf(tex.get_height() * 0.5))
 			else:
-				tex = PixelArt.cached("v_claw%d%d" % [int(small), flick], func() -> Image:
-					return _claw_image(small, tones, ArmorFx.accent("vanguard"), flick))
+				tex = PixelArt.cached("%s_claw%d%d" % [family, int(small), flick], func() -> Image:
+					return _claw_image(small, tones, ArmorFx.accent(family), flick))
 				anchor = (tex.get_size() * 0.5).floor()
-		"aero":
+		"aero", "ranger":
 			var ang := snappedf(atan2(velocity.y, absf(velocity.x)), 0.01)
-			tex = PixelArt.cached("a_lance%d%d%s" % [level, flick, str(ang)], func() -> Image:
+			tex = PixelArt.cached("%s_lance%d%d%s" % [family, level, flick, str(ang)], func() -> Image:
 				return _lance_image(level, ang, tones, ArmorFx.GOLD, flick))
 			anchor = (tex.get_size() * 0.5).floor()
+		"boost", "defense":
+			if level == 1:
+				tex = PixelArt.cached("%s_mid%d%d" % [family, int(small), flick], func() -> Image:
+					return _mid_image(small, flick, tones))
+				anchor = Vector2(tex.get_width() - roundf(tex.get_height() * 0.5) - 1.0, roundf(tex.get_height() * 0.5))
+			else:
+				tex = PixelArt.cached("%s_full%d%d" % [family, int(small), flick], func() -> Image:
+					return _full_image(small, tones if flick == 0 else ArmorFx.accent(family)))
+				anchor = (tex.get_size() * 0.5).floor()
 		_:
 			if level == 1:
 				tex = PixelArt.cached("u_mid%d%d" % [int(small), flick], func() -> Image:
@@ -414,6 +459,31 @@ func _draw_armored(flick: int) -> void:
 			var m := (Vector2.from_angle(_t * 12.0 + i * PI) * Vector2(9.0, 5.0)).round()
 			draw_rect(Rect2(m, Vector2(1, 1)), ULT_VIOLET[2])
 	draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
+
+
+## Boost rapid round (green) / Ranger rifle bolt (cyan): a short bright dart.
+func _draw_round() -> void:
+	var tones: Array = ArmorFx.energy(family)
+	var length := 9.0 if family == "ranger" else 5.0
+	draw_set_transform(Vector2.ZERO, 0.0, Vector2(dir, 1))
+	draw_rect(Rect2(-length, -1.5, length + 2.0, 3.0), Color(tones[0], 0.9))
+	draw_rect(Rect2(-length + 2.0, -1.0, length, 2.0), tones[1])
+	draw_rect(Rect2(-1.0, -1.0, 3.0, 2.0), tones[3])
+	draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
+
+
+## Ranger sniper beam: a bright line from where it was fired to its head, with a
+## glowing head; it fades as it travels.
+func _draw_beam() -> void:
+	var tones: Array = ArmorFx.energy(family)
+	var back := _start - position
+	var fade := clampf(life / 0.4, 0.0, 1.0)
+	var w := 7.0 if rifle >= 3 else 4.0
+	draw_line(back, Vector2.ZERO, Color(tones[0], 0.5 * fade), w + 4.0)
+	draw_line(back, Vector2.ZERO, Color(tones[1], 0.85 * fade), w)
+	draw_line(back, Vector2.ZERO, Color(tones[3], fade), maxf(w - 3.0, 1.0))
+	draw_circle(Vector2.ZERO, w * 0.9, tones[2])
+	draw_circle(Vector2.ZERO, w * 0.5, tones[3])
 
 
 ## Vanguard full charge: an energy crescent raking forward with three talon streaks
