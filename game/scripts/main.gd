@@ -179,6 +179,12 @@ func _physics_process(delta: float) -> void:
 
 # --- screens ----------------------------------------------------------------------
 
+## Without a stage camera the world (title backdrop, menus' parallax) is still drawn
+## at RES_SCALE with the 384x216 game area at the origin.
+func _reset_view() -> void:
+	get_viewport().canvas_transform = Transform2D(0.0, Vector2(Game.RES_SCALE, Game.RES_SCALE), 0.0, Vector2.ZERO)
+
+
 func show_title() -> void:
 	_leave_stage()
 	var items := []
@@ -198,7 +204,10 @@ func show_title() -> void:
 
 # --- options (GDD §8-2 phase 6: accessibility) --------------------------------------
 
-const OPTION_IDS := ["music", "sfx", "difficulty", "shake", "flashes", "fullscreen", "timer"]
+const OPTION_IDS := ["music", "sfx", "difficulty", "shake", "flashes", "fullscreen", "window", "timer"]
+## Window size choices (Game.WINDOW_SIZES) in the order the option cycles.
+const WINDOW_ORDER := ["1080p", "2k", "4k"]
+const WINDOW_NAME := {"1080p": "1080p (1536×864)", "2k": "2K (2304×1296)", "4k": "4K (3072×1728)"}
 
 
 func show_options(back: Callable) -> void:
@@ -230,7 +239,10 @@ func _option_row(id: String) -> Array:
 			return ["밝은 깜박임   ◀ %s ▶" % ("켜기" if s.flashes else "줄이기"),
 					"피격 섬광·번개 등 밝은 깜박임을 줄입니다"]
 		"fullscreen":
-			return ["전체 화면   ◀ %s ▶" % ("켜기" if s.fullscreen else "끄기"), "창 모드 / 전체 화면"]
+			return ["전체 화면   ◀ %s ▶" % ("켜기" if s.fullscreen else "끄기"), "창 모드 / 전체 화면 (모니터를 꽉 채움)"]
+		"window":
+			return ["창 크기   ◀ %s ▶" % WINDOW_NAME.get(s.get("window", "1080p"), "1080p"),
+					"창 모드일 때의 크기 (화면보다 크면 맞춰 줄임)"]
 		"timer":
 			return ["기록 타이머   ◀ %s ▶" % ("켜기" if s.get("timer", false) else "끄기"),
 					"스테이지 클리어 시간을 화면에 표시합니다 (도전용, 기록은 언제나 저장)"]
@@ -251,6 +263,9 @@ func _on_option_adjust(id: String, dir: int) -> void:
 		"difficulty":
 			var i := Game.DIFFICULTIES.find(s.difficulty)
 			Game.set_setting(id, Game.DIFFICULTIES[clampi(i + dir, 0, Game.DIFFICULTIES.size() - 1)])
+		"window":
+			var w := WINDOW_ORDER.find(s.get("window", "1080p"))
+			Game.set_setting(id, WINDOW_ORDER[posmod(w + dir, WINDOW_ORDER.size())])
 		"shake", "flashes", "fullscreen", "timer":
 			Game.set_setting(id, not s.get(id, false))
 			if id == "timer" and hud != null:
@@ -852,6 +867,7 @@ func load_level() -> void:
 	hud.set_loadout(ArmorData.ULTIMATE_LOADOUT if Game.is_ultimate() else Game.loadout())
 
 	_cam = Camera2D.new()
+	_cam.zoom = Vector2(Game.RES_SCALE, Game.RES_SCALE)
 	_cam.position = Vector2(0, -16)
 	_set_camera_limits(Rect2(Vector2.ZERO, level.pixel_size()))
 	_cam.drag_vertical_enabled = true
@@ -924,6 +940,7 @@ func _leave_stage() -> void:
 	if hud != null:
 		hud.queue_free()
 		hud = null
+	_reset_view()
 	player = null
 	boss = null
 	_in_boss = false

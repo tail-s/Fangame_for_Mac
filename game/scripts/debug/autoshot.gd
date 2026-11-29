@@ -78,10 +78,13 @@ func _portraits() -> void:
 			RenderingServer.force_draw(false)
 			var img := get_viewport().get_texture().get_image()
 			var sp: Vector2 = main.boss.get_global_transform_with_canvas().origin
-			var r := Rect2i(int(sp.x) - 40, int(sp.y) - 32, 80, 56)
+			var k := Game.RES_SCALE
+			var r := Rect2i(int(sp.x) - 40 * k, int(sp.y) - 32 * k, 80 * k, 56 * k)
 			r.position = r.position.clamp(Vector2i.ZERO, img.get_size() - r.size)
 			var crop := img.get_region(r)
 			crop.convert(Image.FORMAT_RGBA8)
+			# Portraits stay at game-pixel size (80x56).
+			crop.resize(80, 56, Image.INTERPOLATE_NEAREST)
 			crop.flip_x()
 			var id: String = s.id if kind == "main" else s.get("hidden_id", s.id)
 			crop.save_png(out_dir.path_join(id + ".png"))
@@ -96,7 +99,9 @@ func _portraits() -> void:
 	get_tree().quit()
 
 
-const MOVE_CELL := Vector2i(112, 80)
+const MOVE_CELL_GAME := Vector2i(112, 80)
+## Cell size in viewport pixels (the viewport is Game.RES_SCALE x the game area).
+var MOVE_CELL := MOVE_CELL_GAME * Game.RES_SCALE
 const MOVE_COLS := ["charge", "shot", "special", "special2", "move"]
 
 
@@ -107,7 +112,8 @@ func _move_crop(ahead := 8.0) -> Image:
 	img.convert(Image.FORMAT_RGBA8)
 	var p = main.player
 	var sp: Vector2 = p.get_global_transform_with_canvas().origin
-	var c := Vector2i(int(sp.x + ahead * p.visual_facing()), int(sp.y - 20.0))
+	var k := float(Game.RES_SCALE)
+	var c := Vector2i(int(sp.x + ahead * k * p.visual_facing()), int(sp.y - 20.0 * k))
 	var r := Rect2i(c - MOVE_CELL / 2, MOVE_CELL)
 	r.position = r.position.clamp(Vector2i.ZERO, img.get_size() - r.size)
 	return img.get_region(r)
@@ -198,11 +204,11 @@ func _moves() -> void:
 			var cell: Image = cells[key]
 			sheet.blit_rect(cell, Rect2i(Vector2i.ZERO, cell.get_size()), Vector2i(ci * MOVE_CELL.x, row * MOVE_CELL.y))
 			var big := cell.duplicate()
-			big.resize(cell.get_width() * 4, cell.get_height() * 4, Image.INTERPOLATE_NEAREST)
+			big.resize(cell.get_width() * 2, cell.get_height() * 2, Image.INTERPOLATE_NEAREST)
 			big.save_png(out_dir.path_join("moves_%s_%s.png" % [fam, key]))
 		print("moves: ", fam, " ", cells.keys())
 		row += 1
-	sheet.resize(sheet.get_width() * 3, sheet.get_height() * 3, Image.INTERPOLATE_NEAREST)
+	sheet.resize(sheet.get_width() * 2, sheet.get_height() * 2, Image.INTERPOLATE_NEAREST)
 	sheet.save_png(out_dir.path_join("moves.png"))
 	Game.set_frame("parts")
 	await _moves_chars()
@@ -230,10 +236,10 @@ func _moves_chars() -> void:
 			var cell: Image = rows[r][cols[ci]]
 			sheet.blit_rect(cell, Rect2i(Vector2i.ZERO, cell.get_size()), Vector2i(ci * MOVE_CELL.x, r * MOVE_CELL.y))
 			var big := cell.duplicate()
-			big.resize(cell.get_width() * 4, cell.get_height() * 4, Image.INTERPOLATE_NEAREST)
+			big.resize(cell.get_width() * 2, cell.get_height() * 2, Image.INTERPOLATE_NEAREST)
 			big.save_png(out_dir.path_join("moves_%s_%s.png" % [id, cols[ci]]))
 		print("moves: ", id, " ", rows[r].keys())
-	sheet.resize(sheet.get_width() * 3, sheet.get_height() * 3, Image.INTERPOLATE_NEAREST)
+	sheet.resize(sheet.get_width() * 2, sheet.get_height() * 2, Image.INTERPOLATE_NEAREST)
 	sheet.save_png(out_dir.path_join("moves_chars.png"))
 
 
@@ -341,7 +347,7 @@ func _shot(shot_name: String) -> void:
 	# for frame_post_draw would then hang the tour.
 	RenderingServer.force_draw(false)
 	var img := get_viewport().get_texture().get_image()
-	img.resize(img.get_width() * 3, img.get_height() * 3, Image.INTERPOLATE_NEAREST)
+	img.resize(img.get_width() * 2, img.get_height() * 2, Image.INTERPOLATE_NEAREST)
 	img.save_png(out_dir.path_join(shot_name + ".png"))
 	print("autoshot: ", shot_name)
 

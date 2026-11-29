@@ -112,7 +112,11 @@ func _check_options() -> void:
 	_check(Audio.current_track == "title", "title music starts")
 	main.show_options(main.show_title)
 	await _frames(3)
-	_check(main._menu.items.size() == 10 and main._menu._compact(), "options menu: 10 rows, compact layout")
+	_check(main._menu.items.size() == 11 and main._menu._compact(), "options menu: 11 rows, compact layout")
+	main._on_option_adjust("window", 1)
+	var w2: String = Game.settings.window
+	main._on_option_adjust("window", -1)
+	_check(w2 == "2k" and Game.settings.window == "1080p", "window size option cycles 1080p -> 2K -> 1080p")
 	main._on_option_adjust("music", -1)
 	main._on_option_adjust("difficulty", 1)
 	main._on_option_adjust("shake", 1)

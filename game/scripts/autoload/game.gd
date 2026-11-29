@@ -37,7 +37,25 @@ var settings := default_settings()
 
 func _ready() -> void:
 	InputSetup.register()
+	get_tree().node_added.connect(_on_node_added)
 	new_game()
+
+
+# --- resolution -------------------------------------------------------------------
+## The game draws at 768x432 (RES_SCALE x the 384x216 game area): the world camera
+## zooms by RES_SCALE and every CanvasLayer (HUD, menus, sky) is scaled by it, so
+## maps, physics and UI layouts keep their 384x216 units, while 2x character art
+## shows its extra detail. A CanvasLayer that draws at the full 768x432 sets the
+## "native_res" meta before it enters the tree.
+const RES_SCALE := 2
+const GAME_SIZE := Vector2i(384, 216)
+## Windowed sizes offered in OPTIONS (fullscreen fills any monitor).
+const WINDOW_SIZES := {"1080p": Vector2i(1536, 864), "2k": Vector2i(2304, 1296), "4k": Vector2i(3072, 1728)}
+
+
+func _on_node_added(n: Node) -> void:
+	if n is CanvasLayer and not n.has_meta("native_res"):
+		(n as CanvasLayer).scale = Vector2(RES_SCALE, RES_SCALE)
 
 
 # --- options ------------------------------------------------------------------
@@ -49,7 +67,7 @@ var silent := false
 func default_settings() -> Dictionary:
 	# Music starts off (it startled people at launch); raise it in OPTIONS.
 	return {"music": 0, "sfx": 8, "difficulty": "normal", "shake": true, "flashes": true,
-			"fullscreen": false, "keys": {}, "timer": false}
+			"fullscreen": false, "window": "1080p", "keys": {}, "timer": false}
 
 
 ## Loads user://settings.cfg (ignoring bad values) and applies it.
@@ -65,6 +83,8 @@ func load_settings() -> void:
 		settings.sfx = clampi(settings.sfx, 0, 10)
 		if not DIFFICULTIES.has(settings.difficulty):
 			settings.difficulty = "normal"
+		if not WINDOW_SIZES.has(settings.window):
+			settings.window = "1080p"
 		# Custom keys: only remappable actions, only key codes.
 		var keys := {}
 		for action in settings.keys:
@@ -101,7 +121,26 @@ func apply_settings() -> void:
 		var want := DisplayServer.WINDOW_MODE_FULLSCREEN if settings.fullscreen else DisplayServer.WINDOW_MODE_WINDOWED
 		if DisplayServer.window_get_mode() != want:
 			DisplayServer.window_set_mode(want)
+		# Windowed sizes are whole multiples of the game area (crisp integer scaling);
+		# fullscreen fills the monitor even when that needs a fractional scale (1080p: x2.5).
+		get_tree().root.content_scale_stretch = (Window.CONTENT_SCALE_STRETCH_FRACTIONAL if settings.fullscreen
+				else Window.CONTENT_SCALE_STRETCH_INTEGER)
+		if not settings.fullscreen:
+			_apply_window_size(WINDOW_SIZES.get(settings.window, WINDOW_SIZES["1080p"]))
 	settings_changed.emit()
+
+
+## Resizes the window (clamped to the screen it is on) and centres it.
+func _apply_window_size(size: Vector2i) -> void:
+	var screen := DisplayServer.window_get_current_screen()
+	var usable := DisplayServer.screen_get_usable_rect(screen)
+	var fit := size
+	if fit.x > usable.size.x or fit.y > usable.size.y:
+		var k := minf(float(usable.size.x) / size.x, float(usable.size.y) / size.y)
+		fit = Vector2i(Vector2(size) * k)
+	if DisplayServer.window_get_size() != fit:
+		DisplayServer.window_set_size(fit)
+		DisplayServer.window_set_position(usable.position + (usable.size - fit) / 2)
 
 
 func damage_taken_mult() -> float:
