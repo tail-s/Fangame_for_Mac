@@ -49,13 +49,15 @@ var joints := {}
 var parts := {}
 ## Accessories: name -> {layer, attach, hinge, move, amount} (see ix_cutout_model.gd).
 var accessories := {}
+## Parts cut by an exact pixel mask: no other pixel is given to them.
+var _masked := {}
 
 
 ## `polys`: ordered [[part, [Vector2 or [x, y], ...], filter?], ...]; a pixel belongs to
 ## the first outline holding it (and passing its colour filter), else to the nearest
 ## body bone (an outline named "_bone" sends its pixels to the nearest bone too, ahead
-## of later outlines: the body inside a wing fan). A Dictionary (part -> outline)
-## is read in PARTS order.
+## of later outlines: the body inside a wing fan). An outline can also be an exact
+## pixel mask (see _in_mask). A Dictionary (part -> outline) is read in PARTS order.
 func setup(source: Image, joint_table: Dictionary, polys, accessory_table := {}) -> void:
 	src = source
 	src.convert(Image.FORMAT_RGBA8)
@@ -74,10 +76,15 @@ func setup(source: Image, joint_table: Dictionary, polys, accessory_table := {})
 		order = polys
 	var outlines := []
 	for entry in order:
+		var filter: Dictionary = entry[2] if entry.size() > 2 else {}
+		if typeof(entry[1]) == TYPE_DICTIONARY:
+			outlines.append([entry[0], entry[1], filter])
+			_masked[entry[0]] = true
+			continue
 		var pts := PackedVector2Array()
 		for p in entry[1]:
 			pts.append(p if typeof(p) == TYPE_VECTOR2 else Vector2(p[0], p[1]))
-		outlines.append([entry[0], pts, entry[2] if entry.size() > 2 else {}])
+		outlines.append([entry[0], pts, filter])
 	var w := src.get_width()
 	var h := src.get_height()
 	var imgs := {}
@@ -98,7 +105,9 @@ func setup(source: Image, joint_table: Dictionary, polys, accessory_table := {})
 			var q := Vector2(x + 0.5, y + 0.5)
 			var owner := ""
 			for o in outlines:
-				if Geometry2D.is_point_in_polygon(q, o[1]) and _passes(c, o[2]):
+				var inside: bool = _in_mask(o[1], x, y) if typeof(o[1]) == TYPE_DICTIONARY \
+						else Geometry2D.is_point_in_polygon(q, o[1])
+				if inside and _passes(c, o[2]):
 					owner = o[0]
 					break
 			if owner == "" or owner == "_bone":
@@ -119,6 +128,17 @@ func setup(source: Image, joint_table: Dictionary, polys, accessory_table := {})
 			_fill(img, a.fill, Color(a.get("fill_color", "000000")))
 		parts[name] = {"img": img, "big": scale2x(scale2x(img)), "pivot": hinge, "child": hinge + Vector2(0, 10),
 				"layer": a.layer}
+
+
+## An outline given as an exact pixel mask: {"at": [x, y], "rows": ["..##.", ...]}
+## ("#" = inside), used for the head, which is drawn on its own and pasted on the body.
+static func _in_mask(m: Dictionary, x: int, y: int) -> bool:
+	var ry: int = y - int(m.at[1])
+	var rx: int = x - int(m.at[0])
+	if ry < 0 or rx < 0 or ry >= m.rows.size():
+		return false
+	var row: String = m.rows[ry]
+	return rx < row.length() and row[rx] == "#"
 
 
 ## Drops outline pixels left over from a neighbouring part (dark pixels touching none
@@ -199,6 +219,8 @@ func _nearest_bone(q: Vector2) -> String:
 	var best := "torso"
 	var bd := INF
 	for def in PARTS:
+		if _masked.has(def[0]):
+			continue
 		var a: Vector2 = joints[def[1]]
 		var b: Vector2 = joints[def[2]]
 		if def[0] == "head":

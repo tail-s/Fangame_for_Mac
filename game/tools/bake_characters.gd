@@ -120,7 +120,8 @@ func _bake(id: String, model) -> void:
 		var f0: int = data.anims.idle.frames[0]
 		for v in vjoints:
 			var nk: Vector2 = vjoints[v][f0].neck
-			meta.faces[v] = [int(round(nk.x)) - 20, int(round(nk.y)) - 25]
+			var off: Vector2 = model.face_offset(v) if model.has_method("face_offset") else Vector2(-20, -25)
+			meta.faces[v] = [int(round(nk.x + off.x)), int(round(nk.y + off.y))]
 	var sheets := {}
 	for layer in model.LAYERS:
 		var sheet := Image.create(CELL.x * frames.size(), CELL.y * variants.size(), false, Image.FORMAT_RGBA8)

@@ -81,6 +81,15 @@ static func _v2(a) -> Vector2:
 	return Vector2(a[0], a[1])
 
 
+## HUD face window (34 x 30 texels on the head layer): its top-left corner relative
+## to the neck joint. "head_at" in the drawing's JSON is the point under the chin the
+## head was pasted at (the heads are drawn on their own, see _in_mask in cutout.gd).
+func face_offset(v: String) -> Vector2:
+	var d := data(v)
+	var neck := _v2(d.joints.neck)
+	return _v2(d.get("head_at", d.joints.neck)) - neck + Vector2(-22, -25)
+
+
 ## Bone lengths and offsets measured on the drawing (rig units, i.e. texels / RIG_SCALE),
 ## plus the drawing's own standing pose for the idle frames.
 func variant_rig(v: String) -> Dictionary:
