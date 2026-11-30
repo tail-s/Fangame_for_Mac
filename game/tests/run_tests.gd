@@ -44,6 +44,8 @@ func _run_all() -> void:
 	await test_iframes()
 	await test_shot_hits_wall()
 	await test_shot_origin()
+	await test_crouch_shots()
+	await test_saber_reach()
 	await test_hazards()
 	await test_air_dash()
 	await test_flight()
@@ -131,6 +133,62 @@ func test_shot_origin() -> void:
 			"ECHO's shot leaves the pistol barrel (muzzle %s)" % str(want))
 	_check(shot != null and absf(shot.position.y + shot.reach - (p.position.y - 15.0)) < 1.5,
 			"ECHO's level shot keeps the old shot line in reach")
+	await _free(w)
+
+
+## Down on the ground crouches: no walking, a low hurtbox, and IX's / ECHO's shots
+## sweep the ground in front, so a crawler on the floor is hit (standing shots pass
+## over it).
+func test_crouch_shots() -> void:
+	for who in ["ix", "echo"]:
+		var hits := []
+		for crouch in [false, true]:
+			var w := _world([FLOOR])
+			var p = await _grounded(w)
+			if who == "echo":
+				p.setup_party(["echo"], 16)
+			var foe = Walker.new()
+			foe.max_hp = 99
+			foe.speed = 0.0
+			foe.position = Vector2(60, 100)
+			w.add_child(foe)
+			p.in_down = crouch
+			await _frames(6)
+			var x0: float = p.position.x
+			if crouch:
+				p.in_dir = 1
+				await _frames(4)
+				_check(p.crouching and absf(p.position.x - x0) < 0.5,
+						"%s crouches on Down and does not walk" % who.to_upper())
+			p.in_shoot = true
+			await _frames(2)
+			p.in_shoot = false
+			await _frames(30)
+			hits.append(foe.hp < 99)
+			await _free(w)
+		_check(hits == [false, true], "%s's crouch shot hits a crawler on the floor (standing, crouched: %s)"
+				% [who.to_upper(), str(hits)])
+
+
+## SABLE's slashes reach as far as the big saber trails are drawn, and the combo steps
+## forward.
+func test_saber_reach() -> void:
+	var w := _world([FLOOR])
+	var p = await _grounded(w)
+	p.setup_party(["sable"], 16)
+	var near = Walker.new()
+	near.max_hp = 99
+	near.speed = 0.0
+	near.position = Vector2(46, 100)
+	w.add_child(near)
+	await _frames(3)
+	var x0: float = p.position.x
+	p.in_shoot = true
+	await _frames(2)
+	p.in_shoot = false
+	await _frames(20)
+	_check(near.hp < 99, "SABLE's first slash reaches a crawler 46 px ahead (hp %d)" % near.hp)
+	_check(p.position.x > x0 + 1.5, "SABLE steps forward with the slash (%.1f px)" % (p.position.x - x0))
 	await _free(w)
 
 

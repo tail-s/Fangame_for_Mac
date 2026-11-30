@@ -105,9 +105,11 @@ func _fire() -> void:
 		var shot := PlayerShot.new()
 		shot.setup_vector("echo", dir.rotated(a), p)
 		shot.position = p.clear_point(Vector2(0, -15), muzzle(dir), 3.0)
-		# Level shots keep the old shot line (15 px up) in reach, like IX's (player_shot.gd).
+		# Level shots keep the old shot line (15 px up) in reach, like IX's (player_shot.gd);
+		# from a crouch they sweep the ground in front.
 		if absf(dir.y) < 0.01:
-			shot.reach = maxf(p.position.y - 15.0 - shot.position.y, 0.0)
+			var floor_y: float = p.position.y - (2.0 if p.crouching else 15.0)
+			shot.reach = maxf(floor_y - shot.position.y, 0.0)
 		p.get_parent().add_child(shot)
 	_fire_cd = 0.14 if form == "turret" else 0.09
 	Autoloads.sfx("shoot", 1.25)

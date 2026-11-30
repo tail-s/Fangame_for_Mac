@@ -98,6 +98,15 @@ static func build() -> Dictionary:
 				"ns": -0.3, "ne": 0.6, "fs": 0.3, "fe": 0.45}),
 	], 16.0, false)
 
+	# Crouch (Down on the ground): a deep squat, near foot forward, far heel up, chest
+	# leaning over the knees, so shots leave low enough for small enemies.
+	add.call("crouch", [
+		stand({"na": Vector2(3.8, ANKLE_Y), "fa": Vector2(-3.4, ANKLE_Y), "ff": -0.45, "root": Vector2(0, 12.0),
+				"lean": 0.32, "head": -0.2, "ns": -0.5, "ne": 1.0, "fs": 0.3, "fe": 0.9}),
+		stand({"na": Vector2(4.2, ANKLE_Y), "fa": Vector2(-3.6, ANKLE_Y), "ff": -0.6, "root": Vector2(0, 22.0),
+				"lean": 0.42, "head": -0.3, "ns": -0.6, "ne": 1.1, "fs": 0.35, "fe": 1.0}),
+	], 18.0, false)
+
 	# Ground dash: low, leaning, back leg stretched out.
 	add.call("dash", [
 		{"na": Vector2(6.5, ANKLE_Y), "fa": Vector2(-8.5, ANKLE_Y + 0.5), "ff": -0.5, "lean": 0.5,
@@ -188,7 +197,7 @@ static func build() -> Dictionary:
 	var flow := {"run_start": [0.3, 0.45], "jump": [0.1, 0.35, 0.45], "apex": [0.7], "fall": [1.7, 1.9],
 			"land": [0.5, 0.2], "dash": [1.15, 1.2], "air_dash": [1.25], "wall_slide": [1.5, 1.6], "wall_kick": [0.8],
 			"hurt": [-0.25, -0.15], "fly": [0.45, 0.55], "glide": [1.0], "rush": [1.35], "dive_rise": [-0.1],
-			"dive": [2.3], "dash_start": [0.2, 0.8], "dash_end": [0.6, 0.25], "victory": [0.1, 0.15, 0.12]}
+			"dive": [2.3], "crouch": [0.25, 0.35], "dash_start": [0.2, 0.8], "dash_end": [0.6, 0.25], "victory": [0.1, 0.15, 0.12]}
 	for name in flow:
 		var fr: Array = anims[name].frames
 		for i in fr.size():

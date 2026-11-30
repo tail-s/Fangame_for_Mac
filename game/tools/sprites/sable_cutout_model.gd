@@ -18,6 +18,9 @@ const LAYER_SLOT := {"back": "body", "far_arm": "arm", "far_leg": "leg", "body":
 const OUTLINE := Color("0b0f20")
 
 const ANGLES := 16
+## Blade length from the fist (texels); the tip lands about 44 px from the shoulder,
+## the radius of the slash crescents (sprite_visual.gd SLASH).
+const BLADE_LEN := 60.0
 const BLADE := [Color("0c3a48"), Color("1d8fa0"), Color("5fe7f0"), Color("c9fbff"), Color("ffffff")]
 const GUARD := [Color("4a1e08"), Color("a8501c"), Color("f08a3a"), Color("ffc28a"), Color("fff0dc")]
 
@@ -32,7 +35,7 @@ func extras() -> Array:
 	var angles := []
 	for i in ANGLES:
 		angles.append(snappedf(TAU * i / ANGLES, 0.0001))
-	return [{"name": "saber", "cell": Vector2i(112, 112), "origin": Vector2(56, 56), "angles": angles}]
+	return [{"name": "saber", "cell": Vector2i(196, 196), "origin": Vector2(98, 98), "angles": angles}]
 
 
 func draw_extra(r: Raster, name: String, origin: Vector2, v: String, angle: float) -> void:
@@ -50,9 +53,10 @@ func draw_extra(r: Raster, name: String, origin: Vector2, v: String, angle: floa
 	var br := Raster.new(r.w, r.h)
 	br.selout = true
 	var fist: Vector2 = ha + dir * 2.5
+	# A long saber (about 0.6 of SABLE's height), so the slash trails ride its tip.
 	var b0: Vector2 = fist + dir * 3.0
-	var b1: Vector2 = fist + dir * 40.0
-	br.poly(PackedVector2Array([b0 + nrm * 2.6, b1 + nrm * 1.4, b1 + dir * 4.0, b1 - nrm * 1.4, b0 - nrm * 2.6]),
+	var b1: Vector2 = fist + dir * BLADE_LEN
+	br.poly(PackedVector2Array([b0 + nrm * 2.8, b1 + nrm * 1.6, b1 + dir * 5.0, b1 - nrm * 1.6, b0 - nrm * 2.8]),
 			BLADE, {"shade": 2.0})
 	br.poly(PackedVector2Array([b0 + nrm * 0.8, b1 + dir * 2.0, b0 - nrm * 0.4]), [BLADE[3], BLADE[4], BLADE[4],
 			BLADE[4], BLADE[4]], {"line": false, "flat": true})

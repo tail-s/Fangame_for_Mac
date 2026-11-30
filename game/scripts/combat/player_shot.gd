@@ -13,7 +13,10 @@ const PixelArt = preload("res://scripts/fx/pixel_art.gd")
 const ArmorFx = preload("res://scripts/fx/armor_fx.gd")
 const Autoloads = preload("res://scripts/core/autoloads.gd")
 
-const SIZES := [Vector2(6, 4), Vector2(10, 8), Vector2(22, 14)]
+## Hit sizes per charge level: wider than the drawn shots so they suit the 2x
+## characters, but a tap shot stays thin, so a crawler on the floor needs a crouch
+## shot (player.gd crouching) or a charged one.
+const SIZES := [Vector2(9, 4), Vector2(14, 8), Vector2(28, 20)]
 const HOMING_RANGE := 72.0
 
 var kind := "buster"
@@ -114,7 +117,7 @@ func _ready() -> void:
 	var rect := RectangleShape2D.new()
 	match kind:
 		"echo":
-			rect.size = Vector2(5, 5)
+			rect.size = Vector2(8, 5)
 			add_to_group("echo_shot")
 		"copy":
 			rect.size = Vector2(9, 9)

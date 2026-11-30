@@ -139,6 +139,9 @@ var damage_taken_mult := 1.0
 var in_dir := 0
 var in_up := false
 var in_down := false
+## Down held on the ground: a deep squat that stops walking, shrinks the hurtbox and
+## lets IX / ECHO shoot low (their shots reach the floor, so small enemies are hit).
+var crouching := false
 var in_jump := false
 var in_shoot := false
 var in_dash := false
@@ -517,6 +520,17 @@ func freeze() -> void:
 	hovering = false
 
 
+func _set_crouch(on: bool) -> void:
+	if on == crouching:
+		return
+	crouching = on
+	if mini:
+		return
+	var size := Vector2(BODY_SIZE.x - 4, 14.0) if on else BODY_SIZE - Vector2(4, 6)
+	_hurt_shape.shape.size = size
+	_hurt_shape.position = Vector2(0, -size.y / 2.0 - 1.0)
+
+
 ## ECHO's small form: smaller body for 1-tile gaps. Returns false when there is
 ## no room to stand back up.
 func set_mini(on: bool) -> bool:
@@ -689,6 +703,8 @@ func _process_move(delta: float) -> void:
 		elif air_dashes_left > 0 and state != State.WALL_SLIDE:
 			_start_dash(true)
 
+	_set_crouch(in_down and on_floor and state == State.NORMAL and not mini and not flying and not hovering)
+
 	if state == State.DASH:
 		facing = dash_dir
 	elif in_dir != 0 and wall_lock_timer <= 0.0 and not locked:
@@ -717,6 +733,9 @@ func _process_move(delta: float) -> void:
 	if state == State.DASH:
 		velocity.x = dash_dir * dash_speed
 	elif locked and on_floor:
+		# Sword combos step forward a little on each slash (saber_attack.gd lunge()).
+		velocity.x = attack.lunge() * visual_facing() if attack.has_method("lunge") else 0.0
+	elif crouching:
 		velocity.x = 0.0
 	elif wall_lock_timer <= 0.0:
 		var target := in_dir * (dash_speed if dash_momentum else walk_speed)
@@ -1116,9 +1135,13 @@ func shot_origin(dir: int, half_h := 2.0) -> Vector2:
 ## How far below the muzzle IX's shots still hit enemies: down to the old shot line
 ## (MUZZLE), which the game's enemies and bosses were sized for.
 func shot_reach() -> float:
+	var m := MUZZLE
 	if visual != null and visual.has_method("muzzle_right"):
-		return maxf(MUZZLE.y - visual.muzzle_right().y, 0.0)
-	return 0.0
+		m = visual.muzzle_right()
+	if crouching:
+		# Crouched: the shot sweeps the ground in front, down to 2 px over the floor.
+		return maxf(-2.0 - m.y, 0.0)
+	return maxf(MUZZLE.y - m.y, 0.0)
 
 
 ## A point for a shot to start at: `to` (local), or, when the level is in the way

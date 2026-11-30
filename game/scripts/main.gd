@@ -289,6 +289,7 @@ func _show_controls(back: Callable) -> void:
 	var k := func(action: String) -> String: return InputSetup.key_label(action)
 	var rows := [
 		["이동", "%s · %s  /  스틱 · 십자키" % [k.call("move_left"), k.call("move_right")]],
+		["앉기 (앉아서 쏘면 바닥의 작은 적까지)", "%s  /  십자키 ↓" % k.call("move_down")],
 		["점프", "%s  /  A" % k.call("jump")], ["공격 (길게: 차지)", "%s  /  X" % k.call("shoot")],
 		["대시", "%s  /  B" % k.call("dash")], ["필살기", "%s  /  Y" % k.call("special")],
 		["특수무기 전환", "%s · %s  /  LB · RB" % [k.call("weapon_prev"), k.call("weapon_next")]],

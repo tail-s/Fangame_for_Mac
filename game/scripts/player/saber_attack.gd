@@ -24,17 +24,21 @@ const BASE_LEN := {
 	Swing.COMBO1: 0.22, Swing.COMBO2: 0.22, Swing.COMBO3: 0.32, Swing.AIR: 0.28,
 	Swing.DASH: 0.26, Swing.WALL: 0.24, Swing.COUNTER: 0.3,
 }
-## [hitbox size, offset in facing-right space]: the reach of the slash crescents
-## (sprite_visual.gd SLASH), down to the feet so short enemies are hit too.
+## [hitbox size, offset in facing-right space]: the slash crescents
+## (sprite_visual.gd SLASH) are drawn at the scale of the big X5/X6-era saber trails —
+## an arc about as tall as the swordsman, from over the head round to the ground in
+## front — and the boxes cover them, down to the floor so small enemies are hit.
 const BOX := {
-	Swing.COMBO1: [Vector2(40, 34), Vector2(22, -18)],
-	Swing.COMBO2: [Vector2(40, 34), Vector2(22, -18)],
-	Swing.COMBO3: [Vector2(48, 42), Vector2(25, -21)],
-	Swing.AIR: [Vector2(54, 54), Vector2(4, -22)],
-	Swing.DASH: [Vector2(50, 26), Vector2(28, -14)],
-	Swing.WALL: [Vector2(40, 34), Vector2(22, -20)],
-	Swing.COUNTER: [Vector2(60, 42), Vector2(24, -21)],
+	Swing.COMBO1: [Vector2(58, 62), Vector2(26, -31)],
+	Swing.COMBO2: [Vector2(56, 58), Vector2(25, -29)],
+	Swing.COMBO3: [Vector2(66, 74), Vector2(29, -37)],
+	Swing.AIR: [Vector2(92, 92), Vector2(0, -28)],
+	Swing.DASH: [Vector2(70, 32), Vector2(38, -17)],
+	Swing.WALL: [Vector2(54, 54), Vector2(24, -28)],
+	Swing.COUNTER: [Vector2(74, 68), Vector2(27, -34)],
 }
+## Forward step during the first part of a ground slash (px/s), so combos drive in.
+const LUNGE := {Swing.COMBO1: 70.0, Swing.COMBO2: 60.0, Swing.COMBO3: 130.0, Swing.COUNTER: 90.0}
 
 var p
 var style := 0
@@ -83,6 +87,24 @@ func cycle(step: int) -> void:
 
 func locks_movement() -> bool:
 	return swing in [Swing.COMBO1, Swing.COMBO2, Swing.COMBO3, Swing.COUNTER] and p.is_on_floor()
+
+
+## Forward speed of the swordsman during a ground slash (player.gd applies facing);
+## none once an enemy is right in front, so the step never walks into it.
+func lunge() -> float:
+	if not LUNGE.has(swing) or swing_len <= 0.0:
+		return 0.0
+	var k := swing_t / swing_len
+	if k >= 0.4:
+		return 0.0
+	var f: int = p.visual_facing()
+	for e in p.get_tree().get_nodes_in_group("enemy"):
+		if not (e is Node2D):
+			continue
+		var d: Vector2 = (e as Node2D).global_position - p.global_position
+		if d.x * f > -4.0 and absf(d.x) < 30.0 and absf(d.y) < 40.0:
+			return 0.0
+	return LUNGE[swing] * (1.0 - k / 0.4)
 
 
 func deactivate() -> void:
@@ -176,6 +198,8 @@ func _apply_hits() -> void:
 			_hits[b] = true
 			b.take_damage(damage(), "saber")
 			p.register_hit()
+			if swing in [Swing.COMBO3, Swing.COUNTER, Swing.AIR]:
+				p.get_tree().call_group("shaker", "shake", 1.5, 0.12)
 			_spark(ArmorFx.saber(style)[1], 7.0)
 			if style == 1:
 				_spark(ArmorFx.saber(style)[2], 5.0, Vector2(0, -6))

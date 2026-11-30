@@ -104,16 +104,18 @@ var MOVE_CELL := MOVE_CELL_GAME * Game.RES_SCALE
 const MOVE_COLS := ["charge", "shot", "special", "special2", "move"]
 
 
-## Crop around the player (offset forward by `ahead` px) into a cell image.
-func _move_crop(ahead := 8.0) -> Image:
+## Crop around the player (offset forward by `ahead` px) into a cell image; `cell`
+## (game px) and `up` (px above the feet to centre on) widen it for big moves.
+func _move_crop(ahead := 8.0, cell := Vector2i.ZERO, up := 20.0) -> Image:
 	RenderingServer.force_draw(false)
 	var img := get_viewport().get_texture().get_image()
 	img.convert(Image.FORMAT_RGBA8)
 	var p = main.player
 	var sp: Vector2 = p.get_global_transform_with_canvas().origin
 	var k := float(Game.RES_SCALE)
-	var c := Vector2i(int(sp.x + ahead * k * p.visual_facing()), int(sp.y - 20.0 * k))
-	var r := Rect2i(c - MOVE_CELL / 2, MOVE_CELL)
+	var size: Vector2i = MOVE_CELL if cell == Vector2i.ZERO else cell * Game.RES_SCALE
+	var c := Vector2i(int(sp.x + ahead * k * p.visual_facing()), int(sp.y - up * k))
+	var r := Rect2i(c - size / 2, size)
 	r.position = r.position.clamp(Vector2i.ZERO, img.get_size() - r.size)
 	return img.get_region(r)
 
@@ -207,7 +209,43 @@ func _moves() -> void:
 	sheet.save_png(out_dir.path_join("moves.png"))
 	_wear("neutral")
 	await _moves_chars()
+	await _moves_low()
 	get_tree().quit()
+
+
+## Crouch shots (IX, ECHO) and SABLE's finishing slash, as moves_low_<id>.png.
+func _moves_low() -> void:
+	for id in ["ix", "echo", "sable"]:
+		Game.set_party([id])
+		main.start_stage("training")
+		await _frames(30)
+		main.hud.visible = false
+		if id == "ix":
+			_wear(N)
+			await _frames(2)
+		await _teleport(Vector2(600, 270))
+		var p = _p()
+		p.facing = 1
+		if id == "sable":
+			# The three combo slashes, mid-swing, in a wide crop.
+			var waits := [6, 7, 10]
+			for i in 3:
+				await _tap("in_shoot")
+				await _frames(waits[i])
+				var big := _move_crop(24.0, Vector2i(150, 120), 34.0)
+				big.resize(big.get_width() * 2, big.get_height() * 2, Image.INTERPOLATE_NEAREST)
+				big.save_png(out_dir.path_join("moves_low_sable_%d.png" % (i + 1)))
+				await _frames(2)
+			await _frames(2)
+		else:
+			p.in_down = true
+			await _frames(8)
+			await _tap("in_shoot")
+			await _frames(5)
+		var cell := _move_crop(30.0)
+		p.in_down = false
+		cell.resize(cell.get_width() * 2, cell.get_height() * 2, Image.INTERPOLATE_NEAREST)
+		cell.save_png(out_dir.path_join("moves_low_%s.png" % id))
 
 
 const CHAR_COLS := {

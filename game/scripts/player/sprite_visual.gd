@@ -31,9 +31,13 @@ const SW_DASH := 5
 const SW_WALL := 6
 const SW_COUNTER := 7
 ## SABLE slash crescents per swing: [radius, width, longest sweep (rad)].
+## Scaled on the big X5/X6-era saber trails: outer radius at the tip of the long
+## saber (about 0.9 of the swordsman's height), a band about 40% of the radius, and
+## the trail keeps most of the sweep
+## (over the head round to the ground in front); the air slash is a full spin.
 const SLASH := {
-	1: [38.0, 13.0, 1.5], 2: [38.0, 13.0, 1.5], 3: [44.0, 17.0, 1.9],
-	4: [34.0, 15.0, 2.4], 6: [38.0, 13.0, 1.5], 7: [46.0, 20.0, 2.2],
+	1: [45.0, 19.0, 2.6], 2: [44.0, 18.0, 2.4], 3: [49.0, 22.0, 3.2],
+	4: [44.0, 18.0, 5.0], 6: [44.0, 18.0, 2.4], 7: [50.0, 23.0, 3.0],
 }
 ## Per sword style multipliers [radius, width, sweep]: flash thin and long,
 ## crush thick and heavy, counter even.
@@ -176,6 +180,8 @@ func _pick(p, delta: float) -> void:
 		base = "dive_rise" if p.special_phase == 0 else "dive"
 	elif p.is_wall_sliding():
 		base = "wall_slide"
+	elif on_floor and _field(p, "crouching", false) and _sheet.meta.anims.has("crouch"):
+		base = "crouch"
 	elif p.air_dashing:
 		base = "air_dash"
 	elif p.is_dashing():
@@ -894,10 +900,13 @@ func _saber_trail(atk) -> void:
 	var radius: float = arc[2]
 	var width: float = arc[3]
 	var sweep := a1 - a0
-	_crescent(c, a0, a1, radius + 3.0, width + 6.0, Color(ramp[1], 0.18 * fade))
-	_crescent(c, a0, a1, radius, width, Color(ramp[0], 0.5 * fade))
-	_crescent(c, a0 + sweep * 0.25, a1, radius - 0.5, width * 0.65, Color(ramp[1], 0.8 * fade))
-	_crescent(c, a0 + sweep * 0.45, a1, radius, 2.0, Color(ramp[2], 0.95 * fade))
+	# A solid band (outer glow, dark body, bright core) with a white-hot outer rim
+	# along most of the sweep, like the big X5/X6-era trails.
+	_crescent(c, a0, a1, radius + 4.0, width + 8.0, Color(ramp[1], 0.16 * fade))
+	_crescent(c, a0, a1, radius, width, Color(ramp[0], 0.6 * fade))
+	_crescent(c, a0 + sweep * 0.12, a1, radius - 1.0, width * 0.75, Color(ramp[1], 0.85 * fade))
+	_crescent(c, a0 + sweep * 0.3, a1, radius - 1.0, width * 0.4, Color(ramp[2], 0.9 * fade))
+	_crescent(c, a0 + sweep * 0.2, a1, radius, 3.0, Color(ramp[3], 0.95 * fade))
 	var d1 := Vector2(cos(a1) * _f, sin(a1))
 	_front.draw_line((c + d1 * (radius - width)).round(), (c + d1 * radius).round(), Color(ramp[3], fade), 1.0)
 	var tip := c + d1 * radius
@@ -941,7 +950,7 @@ static func slash_arc(swing: int, style: int, blade_angle: float) -> Array:
 static func crescent_points(c: Vector2, a0: float, a1: float, r: float, w: float, f: int) -> PackedVector2Array:
 	var pts := PackedVector2Array()
 	var inner := PackedVector2Array()
-	var n := 10
+	var n := maxi(10, int(ceil(absf(a1 - a0) / 0.2)))
 	for i in n + 1:
 		var t := float(i) / n
 		var a := lerpf(a0, a1, t)
