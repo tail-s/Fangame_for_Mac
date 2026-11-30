@@ -121,6 +121,8 @@ func _ready() -> void:
 			add_to_group("copy_shot")
 		_:
 			rect.size = SIZES[level] * (0.7 if small else 1.0)
+			if rifle >= 3:
+				rect.size = Vector2(30, 26)  # LOCK-ON SNIPE: the wide beam
 			if level == 0:
 				add_to_group("player_shot_small")
 	cs.shape = rect
@@ -495,10 +497,23 @@ func _draw_beam() -> void:
 	var tones: Array = ArmorFx.energy(family)
 	var back := _start - position
 	var fade := clampf(life / 0.4, 0.0, 1.0)
-	var w := 7.0 if rifle >= 3 else 4.0
+	var w := 13.0 if rifle >= 3 else 4.0
+	if rifle >= 3:
+		# LOCK-ON SNIPE: a wide glow, rings sliding down the beam and a burst at the head.
+		draw_line(back, Vector2.ZERO, Color(tones[1], 0.22 * fade), w + 12.0)
 	draw_line(back, Vector2.ZERO, Color(tones[0], 0.5 * fade), w + 4.0)
 	draw_line(back, Vector2.ZERO, Color(tones[1], 0.85 * fade), w)
-	draw_line(back, Vector2.ZERO, Color(tones[3], fade), maxf(w - 3.0, 1.0))
+	draw_line(back, Vector2.ZERO, Color(tones[3], fade), maxf(w - 5.0 if rifle >= 3 else w - 3.0, 1.0))
+	if rifle >= 3:
+		var along := back.length()
+		for i in 6:
+			var q := fmod(_t * 5.0 + i / 6.0, 1.0)
+			var x := -float(dir) * q * along
+			var r := w * 0.5 + 3.0 + q * 4.0
+			draw_line(Vector2(x, -r), Vector2(x, r), Color(tones[2], 0.7 * (1.0 - q) * fade), 1.0)
+		for d in [Vector2(1, 0), Vector2(0, 1), Vector2(0.7, 0.7), Vector2(0.7, -0.7)]:
+			var rr := w * 1.4 + 3.0 * sin(_t * 50.0)
+			draw_line(-d * rr, d * rr, Color(tones[3], fade), 1.0)
 	draw_circle(Vector2.ZERO, w * 0.9, tones[2])
 	draw_circle(Vector2.ZERO, w * 0.5, tones[3])
 

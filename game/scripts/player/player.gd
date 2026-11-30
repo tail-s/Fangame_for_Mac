@@ -44,6 +44,13 @@ const CORE_MAX := 100.0
 const SPREAD_ANGLE := 0.26
 const TAG_WINDOW := 0.6
 const SWAP_COOLDOWN := 1.0
+## [size, offset facing right] of the strike area per special; the effects drawn round
+## IX (sprite_visual.gd) fill about this much.
+const SPECIAL_BOX := {
+	"overdrive": [Vector2(46, 40), Vector2(10, -20)], "drive": [Vector2(46, 40), Vector2(10, -20)],
+	"tag_strike": [Vector2(40, 36), Vector2(8, -18)], "nova": [Vector2(56, 64), Vector2(4, -24)],
+	"skybreaker": [Vector2(36, 60), Vector2(0, -26)], "dive": [Vector2(36, 60), Vector2(0, -26)],
+}
 
 @export_group("Run & Jump")
 @export var walk_speed := 90.0
@@ -176,6 +183,9 @@ var special_timer := 0.0
 var special_phase := 0
 
 var hurtbox: Area2D
+## Strike area of the rush / dive / nova specials (bigger than the body, SPECIAL_BOX).
+var special_box: Area2D
+var _special_shape: CollisionShape2D
 var visual: Node2D
 
 var _visuals := {}
@@ -205,6 +215,14 @@ func _ready() -> void:
 	_hurt_shape = _rect_shape(BODY_SIZE - Vector2(4, 6), Vector2(0, -BODY_SIZE.y / 2.0 - 1.0))
 	hurtbox.add_child(_hurt_shape)
 	add_child(hurtbox)
+
+	special_box = Area2D.new()
+	special_box.collision_layer = 0
+	special_box.collision_mask = Layers.ENEMY
+	special_box.monitorable = false
+	_special_shape = _rect_shape(BODY_SIZE, Vector2(0, -BODY_SIZE.y / 2.0))
+	special_box.add_child(_special_shape)
+	add_child(special_box)
 
 	refill_weapons()
 	if party.is_empty():
@@ -912,6 +930,7 @@ func _start_special(kind: String) -> void:
 	state = State.SPECIAL
 	special_kind = kind
 	special_phase = 0
+	var box: Array = SPECIAL_BOX.get(kind, [BODY_SIZE, Vector2(0, -BODY_SIZE.y / 2.0)])
 	_hits.clear()
 	charging = false
 	charge_time = 0.0
@@ -930,6 +949,8 @@ func _start_special(kind: String) -> void:
 			set_core(0.0)
 			special_timer = 0.22
 			velocity = Vector2(0.0, -260.0 if is_on_floor() else -60.0)
+	(_special_shape.shape as RectangleShape2D).size = box[0]
+	_special_shape.position = Vector2(box[1].x * facing, box[1].y)
 
 
 func _process_special(delta: float) -> void:
@@ -951,7 +972,9 @@ func _process_special(delta: float) -> void:
 		velocity = Vector2.ZERO
 		if special_timer <= 0.0:
 			_end_special()
-	for body in hurtbox.get_overlapping_bodies():
+	var struck: Array = hurtbox.get_overlapping_bodies()
+	struck.append_array(special_box.get_overlapping_bodies())
+	for body in struck:
 		if body.is_in_group("enemy") and not _hits.has(body):
 			_hits[body] = true
 			body.take_damage(special_damage + (2 if special_kind == "nova" else 0), special_kind)

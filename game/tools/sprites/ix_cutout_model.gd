@@ -26,8 +26,9 @@ const ArmorData = preload("res://scripts/armor/armor_data.gd")
 
 const ART := "res://tools/sprites/art/"
 ## Cell in texels (2 texels per world pixel); origin = between the feet on the ground.
-const CELL := Vector2i(128, 112)
-const ORIGIN := Vector2(64, 104)
+## Room above and around the body for the enlarged wings (accessory "scale").
+const CELL := Vector2i(144, 128)
+const ORIGIN := Vector2(72, 120)
 ## Texels per world pixel (sprite_visual draws the sheet at 1 / RES).
 const RES := 2
 const RIG_SCALE := 2.0
@@ -192,9 +193,11 @@ func _layer_parts(layer: String, v: String) -> Array:
 func draw(r: Raster, j: Dictionary, layer: String, variant: String) -> void:
 	var c = _cutout(variant)
 	var d := data(variant)
+	var acc: Dictionary = d.get("accessories", {})
 	for part in _layer_parts(layer, variant):
 		var at_dir := _place(part, j, c, d)
-		c.draw_part(r.img, part, at_dir[0], at_dir[1])
+		var sc: float = float(acc[part].get("scale", 1.0)) if acc.has(part) else 1.0
+		c.draw_part(r.img, part, at_dir[0], at_dir[1], sc)
 
 
 # --- weapon arm --------------------------------------------------------------------------

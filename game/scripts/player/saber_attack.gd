@@ -24,15 +24,16 @@ const BASE_LEN := {
 	Swing.COMBO1: 0.22, Swing.COMBO2: 0.22, Swing.COMBO3: 0.32, Swing.AIR: 0.28,
 	Swing.DASH: 0.26, Swing.WALL: 0.24, Swing.COUNTER: 0.3,
 }
-## [hitbox size, offset in facing-right space]
+## [hitbox size, offset in facing-right space]: the reach of the slash crescents
+## (sprite_visual.gd SLASH), down to the feet so short enemies are hit too.
 const BOX := {
-	Swing.COMBO1: [Vector2(24, 18), Vector2(16, -14)],
-	Swing.COMBO2: [Vector2(24, 18), Vector2(16, -14)],
-	Swing.COMBO3: [Vector2(30, 24), Vector2(18, -15)],
-	Swing.AIR: [Vector2(34, 34), Vector2(2, -14)],
-	Swing.DASH: [Vector2(28, 16), Vector2(18, -12)],
-	Swing.WALL: [Vector2(24, 18), Vector2(16, -16)],
-	Swing.COUNTER: [Vector2(40, 26), Vector2(16, -14)],
+	Swing.COMBO1: [Vector2(40, 34), Vector2(22, -18)],
+	Swing.COMBO2: [Vector2(40, 34), Vector2(22, -18)],
+	Swing.COMBO3: [Vector2(48, 42), Vector2(25, -21)],
+	Swing.AIR: [Vector2(54, 54), Vector2(4, -22)],
+	Swing.DASH: [Vector2(50, 26), Vector2(28, -14)],
+	Swing.WALL: [Vector2(40, 34), Vector2(22, -20)],
+	Swing.COUNTER: [Vector2(60, 42), Vector2(24, -21)],
 }
 
 var p

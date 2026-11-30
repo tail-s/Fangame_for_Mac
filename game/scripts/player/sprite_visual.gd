@@ -32,8 +32,8 @@ const SW_WALL := 6
 const SW_COUNTER := 7
 ## SABLE slash crescents per swing: [radius, width, longest sweep (rad)].
 const SLASH := {
-	1: [26.0, 9.0, 1.5], 2: [26.0, 9.0, 1.5], 3: [30.0, 12.0, 1.9],
-	4: [23.0, 10.0, 2.4], 6: [26.0, 9.0, 1.5], 7: [32.0, 14.0, 2.2],
+	1: [38.0, 13.0, 1.5], 2: [38.0, 13.0, 1.5], 3: [44.0, 17.0, 1.9],
+	4: [34.0, 15.0, 2.4], 6: [38.0, 13.0, 1.5], 7: [46.0, 20.0, 2.2],
 }
 ## Per sword style multipliers [radius, width, sweep]: flash thin and long,
 ## crush thick and heavy, counter even.
@@ -477,6 +477,19 @@ func _shoulder() -> Vector2:
 	return Vector2(sh[0] * _f, sh[1]) / _res
 
 
+## Effect scale: IX's 2x drawings stand about 1.5x taller than the 1x characters.
+func _fx_k() -> float:
+	return 1.5 if _res > 1.0 else 1.0
+
+
+## A four-point glint (light catching an edge) centred on `p` (local).
+func _glint(ci: CanvasItem, p: Vector2, r: float, col: Color) -> void:
+	var c := p.round()
+	var rr := maxf(roundf(r), 1.0)
+	ci.draw_line(c - Vector2(rr, 0), c + Vector2(rr, 0), col, 1.0)
+	ci.draw_line(c - Vector2(0, rr), c + Vector2(0, rr), col, 1.0)
+
+
 ## Middle of the drawn body (local): effects centred on the character use it. IX's 2x
 ## drawings stand about 48 px tall, the 1x characters about 32.
 func _body_centre() -> Vector2:
@@ -535,10 +548,11 @@ func _draw() -> void:
 			c = ArmorFx.energy(ArmorFx.SPECIAL_FAMILY[special])[1]
 		elif character == "ix" and p.air_dashing and _family("leg") != "neutral":
 			c = ArmorFx.energy(_family("leg"))[1]
-		for i in 4:
-			var y := -26.0 + i * 6.0
-			var x0 := -_f * (8.0 + (i % 2) * 4.0)
-			draw_line(Vector2(x0, y), Vector2(x0 - _f * (10.0 + i * 2.0), y), Color(c, 0.55 - i * 0.1), 1.0)
+		var fk := _fx_k()
+		for i in 5:
+			var y := (-26.0 + i * 5.5) * fk
+			var x0 := -_f * (8.0 + (i % 2) * 4.0) * fk
+			draw_line(Vector2(x0, y), Vector2(x0 - _f * (14.0 + i * 3.0) * fk, y), Color(c, 0.6 - i * 0.1), 1.0)
 	if force_anim == "warp_in" and _warp_t < BEAM_TIME + 0.12:
 		var c := _char_color()
 		var k := clampf(_warp_t / BEAM_TIME, 0.0, 1.0)
@@ -550,7 +564,7 @@ func _draw() -> void:
 			draw_rect(Rect2(-8, -3, 16, 3), Color(c, 0.7))
 	match special:
 		"overdrive", "drive":
-			_draw_rush_sparks(t)
+			_draw_rush_sparks(t, ArmorFx.SPECIAL_FAMILY[special])
 		"nova":
 			_draw_nova_aura(t, strobe)
 		"skybreaker", "dive":
@@ -578,6 +592,12 @@ func _draw_barrier(t: float, left: float) -> void:
 	var cols := 7 if tall else 5
 	draw_circle(centre, r, Color(c[1], 0.12 * fade))
 	PixelArt.ring(self, centre, r - 1.0, r, Color(c[2], 0.75 * fade))
+	# A ripple running outwards and glints circling the dome.
+	var ripple := fmod(t * 1.5, 1.0)
+	PixelArt.ring(self, centre, r + ripple * 7.0, r + ripple * 7.0 + 1.0, Color(c[2], 0.5 * (1.0 - ripple) * fade))
+	for i in 4:
+		var a := t * 1.2 + i * TAU / 4.0
+		_glint(self, centre + Vector2(cos(a), sin(a)) * (r - 1.0), 2.0, Color(c[3], 0.9 * fade))
 	# Hex mesh: offset rows of small hexagons inside the dome.
 	for row in rows:
 		for col in cols:
@@ -621,73 +641,132 @@ func _blade(root: Vector2, dir: Vector2, length: float, width: float, ramp: Arra
 	draw_rect(Rect2(tip.round() - Vector2(1, 1), Vector2(2, 2)), Color(ramp[3], alpha))
 
 
-## Overdrive Rush: gold sparks scraping off the boots and a crimson heat wake.
-func _draw_rush_sparks(t: float) -> void:
-	var red: Array = ArmorFx.energy("vanguard")
-	for i in 8:
-		var k := fmod(t * 4.0 + i * 0.125, 1.0)
-		var col: Color = ArmorFx.GOLD[2] if k < 0.3 else (ArmorFx.GOLD[1] if k < 0.65 else red[0])
-		_dot(self, -4.0 - k * 28.0, -1.0 - sin(k * PI) * (3.0 + (i % 3) * 2.5),
-				Vector2(2, 1) if k < 0.4 else Vector2.ONE, col)
+## Boost Drive / Overdrive Rush: a wind cone thrown ahead, long speed streaks, sparks
+## scraping off the boots and glints peeling off behind, in the special's colours.
+func _draw_rush_sparks(t: float, fam: String) -> void:
+	var e: Array = ArmorFx.energy(fam)
+	var k := _fx_k()
+	var cy := _body_centre().y
+	var flick := Autoloads.flashes() and int(t * 30.0) % 2 == 0
+	draw_colored_polygon(PackedVector2Array([_v(4 * k, cy - 20 * k), _v(28 * k, cy), _v(4 * k, cy + 20 * k),
+			_v(13 * k, cy)]), Color(e[1], 0.22 if flick else 0.34))
+	draw_polyline(PackedVector2Array([_v(7 * k, cy - 15 * k), _v(28 * k, cy), _v(7 * k, cy + 15 * k)]),
+			Color(e[3] if flick else e[2], 0.9), 1.0)
+	draw_polyline(PackedVector2Array([_v(12 * k, cy - 8 * k), _v(22 * k, cy), _v(12 * k, cy + 8 * k)]),
+			Color(e[2], 0.7), 1.0)
+	for i in 6:
+		var y := cy + (-15.0 + i * 6.0) * k
+		var length := (18.0 + fmod(t * 90.0 + i * 7.0, 14.0)) * k
+		draw_line(_v(-6 * k, y), _v(-6 * k - length, y), Color(e[1], 0.45), 1.0)
+		draw_line(_v(-6 * k, y), _v(-6 * k - length * 0.45, y), Color(e[2], 0.75), 1.0)
+	for i in 10:
+		var q := fmod(t * 4.0 + i * 0.1, 1.0)
+		var col: Color = e[3] if q < 0.25 else (e[2] if q < 0.6 else e[0])
+		_dot(self, -4.0 - q * 34.0 * k, -1.0 - sin(q * PI) * (3.0 + (i % 3) * 3.0) * k,
+				Vector2(2, 1) if q < 0.4 else Vector2.ONE, col)
 	for i in 3:
-		var y := -24.0 + i * 8.0
-		_dot(self, -30.0, y, Vector2(22, 1), Color(red[1], 0.25))
+		var q := fmod(t * 2.2 + i / 3.0, 1.0)
+		_glint(self, _v(-10.0 * k - q * 26.0 * k, cy + (i - 1) * 10.0 * k), 3.0 * (1.0 - q) + 1.0,
+				Color(e[3], 1.0 - q))
 
 
-## Nova Strike: a gold energy shell with a violet inner ring and a comet tail.
+## Nova Strike: a gold energy shell in violet and gold rings, rotating rays, a long
+## comet tail and glints streaming off behind.
 func _draw_nova_aura(t: float, strobe: bool) -> void:
 	var gold: Array = ArmorFx.energy("ultimate")
 	var violet: Array = ArmorFx.accent("ultimate")
-	var c := Vector2(0, -18)
+	var k := _fx_k()
+	var c := _body_centre()
 	var pulse := 1.0 + (0.08 * sin(t * 40.0) if strobe else 0.0)
-	var rx := 13.0 * pulse
-	var ry := 19.0 * pulse
-	draw_colored_polygon(_ellipse_pts(c, rx, ry), Color(gold[1], 0.2))
-	_ellipse_ring(self, c, rx - 2.0, ry - 2.0, Color(violet[3], 0.55))
-	_ellipse_ring(self, c, rx, ry, Color(gold[2], 0.9))
-	for i in 3:
-		var y := -26.0 + i * 8.0
+	var rx := 15.0 * k * pulse
+	var ry := 21.0 * k * pulse
+	# Light fills (bright tones at low alpha brighten the scene instead of greying it).
+	draw_colored_polygon(_ellipse_pts(c, rx + 5.0, ry + 5.0, 28), Color(gold[2], 0.1))
+	draw_colored_polygon(_ellipse_pts(c, rx, ry, 28), Color(gold[3], 0.16))
+	draw_colored_polygon(_ellipse_pts(c, rx * 0.55, ry * 0.55, 20), Color(violet[3], 0.18))
+	_ellipse_ring(self, c, rx - 3.0, ry - 3.0, Color(violet[3], 0.65))
+	_ellipse_ring(self, c, rx, ry, Color(gold[2], 0.95))
+	_ellipse_ring(self, c, rx + 5.0, ry + 5.0, Color(gold[1], 0.45))
+	for i in 8:
+		var a := t * 3.0 + i * TAU / 8.0
+		var d := Vector2(cos(a), sin(a) * ry / rx)
+		draw_line(c + d * rx * 0.9, c + d * (rx + (7.0 if i % 2 == 0 else 3.5) * k), Color(gold[3], 0.85), 1.0)
+	for i in 5:
+		var y := c.y + (-12.0 + i * 6.0) * k
 		var pts := PackedVector2Array()
-		for k in 7:
-			pts.append(_v(-10.0 - k * 4.0, y + (i - 1) * k * 0.9))
-		draw_polyline(pts, Color(gold[1], 0.75 - i * 0.18), 1.0)
+		for q in 9:
+			pts.append(_v(-rx * 0.6 - q * 5.0 * k, y + (i - 2) * q * 0.8))
+		draw_polyline(pts, Color(gold[1] if i % 2 == 0 else violet[2], 0.85 - absf(i - 2) * 0.2), 1.0)
+	for i in 4:
+		var q := fmod(t * 2.0 + i * 0.25, 1.0)
+		_glint(self, _v(-rx - q * 30.0 * k, c.y + (i - 1.5) * 9.0 * k), 3.0 * (1.0 - q) + 0.5, Color(gold[3], 1.0 - q))
 
 
-## Sky Breaker: wings flare open on the rise, a lance of light rides the dive,
-## and a ring of air spreads from the landing.
+## Brave Dive / Sky Breaker: a raised blade of light (Brave) or wings of light (Aero)
+## on the rise, a wide column of light riding the dive, and rings, pillars of light and
+## grit spreading from the landing.
 func _draw_sky_breaker(phase: int, brave := false) -> void:
-	# Brave armor (cape, no wings): violet light and a raised blade instead of wings.
 	var blue: Array = ArmorFx.energy("brave" if brave else "aero")
+	var k := _fx_k()
+	var cy := _body_centre().y
 	match phase:
 		0:
-			var k := clampf(_sp_t / 0.2, 0.0, 1.0)
-			var ease := 1.0 - (1.0 - k) * (1.0 - k)
+			var q := clampf(_sp_t / 0.2, 0.0, 1.0)
+			var ease := 1.0 - (1.0 - q) * (1.0 - q)
+			var grow := 0.4 + 0.6 * ease
 			if brave:
-				_blade(_v(5, -22), Vector2(0.15 * _f, -1), 30.0 * (0.4 + 0.6 * ease), 3.6, blue)
-				_blade(_v(5, -22), Vector2(0.15 * _f, -1), 22.0 * (0.4 + 0.6 * ease), 1.6, blue, 1.0)
+				var root := _v(5.0 * k, cy - 2.0 * k)
+				var d := Vector2(0.15 * _f, -1).normalized()
+				_blade(root, d, 52.0 * k * grow, 10.0 * k, blue, 0.28)
+				_blade(root, d, 46.0 * k * grow, 4.6 * k, blue)
+				_blade(root, d, 36.0 * k * grow, 2.0 * k, blue, 1.0)
+				_glint(self, root + d * 46.0 * k * grow, 4.0 + 2.0 * sin(_sp_t * 40.0), blue[3])
+				for i in 8:
+					var a := _sp_t * 6.0 + i * TAU / 8.0
+					var p := root + d * 26.0 * k * ease + Vector2(cos(a) * 13.0 * k, sin(a) * 6.0 * k)
+					draw_rect(Rect2(p.round(), Vector2.ONE), Color(blue[2] if i % 2 == 0 else blue[3], 0.95))
 				return
-			# Far wing (faint, leaning forward), then the near wing's three blades fanning back.
+			var root := cy - 4.0 * k
 			for i in 2:
 				var a := 0.2 + i * 0.4
 				var d := Vector2(sin(a * ease) * _f, -cos(a * ease))
-				_blade(_v(2, -24), d, (14.0 + i * 4.0) * (0.4 + 0.6 * ease), 2.6, blue, 0.45)
+				_blade(_v(2 * k, root), d, (14.0 + i * 4.0) * k * grow, 2.6 * k, blue, 0.45)
 			for i in 3:
 				var a := (0.45 + i * 0.45) * ease
 				var d := Vector2(-sin(a) * _f, -cos(a))
-				_blade(_v(-4, -24), d, (21.0 + i * 4.0) * (0.4 + 0.6 * ease), 4.4 - i * 0.7, blue)
+				_blade(_v(-4 * k, root), d, (24.0 + i * 5.0) * k * grow, 7.0 * k, blue, 0.28)
+				_blade(_v(-4 * k, root), d, (21.0 + i * 4.0) * k * grow, (4.4 - i * 0.7) * k, blue)
 		1:
-			draw_rect(Rect2(-6, -74, 12, 50), Color(blue[1], 0.28))
-			draw_rect(Rect2(-3, -70, 6, 46), Color(blue[2], 0.55))
-			draw_rect(Rect2(-1, -66, 2, 42), Color(blue[3], 0.9))
-			for i in 4:
-				var k := fmod(_sp_t * 6.0 + i * 0.25, 1.0)
-				var x := -9.0 if i % 2 == 0 else 8.0
-				draw_rect(Rect2(x, -20.0 - k * 50.0, 1, 6), Color(blue[2], 1.0 - k))
+			var w := 12.0 * k
+			var top := -84.0 * k
+			draw_rect(Rect2(-w, top, w * 2.0, cy - top), Color(blue[0], 0.22))
+			draw_rect(Rect2(-w * 0.55, top + 4, w * 1.1, cy - top - 4), Color(blue[1], 0.38))
+			draw_rect(Rect2(-w * 0.25, top + 8, w * 0.5, cy - top - 8), Color(blue[2], 0.62))
+			draw_rect(Rect2(-1, top + 12, 2, cy - top - 12), Color(blue[3], 0.95))
+			draw_colored_polygon(PackedVector2Array([Vector2(-w, -6), Vector2(w, -6), Vector2(0, 10.0 * k)]),
+					Color(blue[2], 0.55))
+			draw_colored_polygon(PackedVector2Array([Vector2(-w * 0.45, -6), Vector2(w * 0.45, -6), Vector2(0, 6.0 * k)]),
+					Color(blue[3], 0.85))
+			for i in 8:
+				var q := fmod(_sp_t * 6.0 + i * 0.125, 1.0)
+				var x := (-w - 3.0 if i % 2 == 0 else w + 2.0) + float(i % 3 - 1) * 2.0
+				draw_rect(Rect2(x, cy - q * 70.0 * k, 1, 8), Color(blue[2], 1.0 - q))
 		_:
-			var k := clampf(_sp_t / 0.2, 0.0, 1.0)
-			var rx := 6.0 + k * 26.0
-			_ellipse_ring(self, Vector2(0, -1), rx, 2.0 + k * 4.0, Color(blue[2], 1.0 - k))
-			_ellipse_ring(self, Vector2(0, -1), rx * 0.6, 1.0 + k * 2.0, Color(blue[3], 0.8 * (1.0 - k)))
+			var q := clampf(_sp_t / 0.2, 0.0, 1.0)
+			var fade := 1.0 - q
+			var rx := (8.0 + q * 40.0) * k
+			var ry := (2.0 + q * 5.0) * k
+			draw_colored_polygon(_ellipse_pts(Vector2(0, -1), rx, ry, 24), Color(blue[1], 0.25 * fade))
+			_ellipse_ring(self, Vector2(0, -1), rx * 1.25, ry * 1.25, Color(blue[0], 0.6 * fade))
+			_ellipse_ring(self, Vector2(0, -1), rx, ry, Color(blue[2], fade))
+			_ellipse_ring(self, Vector2(0, -1), rx * 0.62, ry * 0.6, Color(blue[3], 0.9 * fade))
+			for i in 6:
+				var x := cos(i * TAU / 6.0 + 0.3) * rx * 0.9
+				var h := (12.0 + (i % 3) * 7.0) * k * fade
+				draw_rect(Rect2(x - 0.5, -1.0 - h, 1, h), Color(blue[2], 0.85 * fade))
+			for i in 8:
+				var p := Vector2((i - 3.5) * 5.0 * k * q, -2.0 - sin(q * PI) * (8.0 + (i % 3) * 4.0) * k)
+				draw_rect(Rect2(p.round(), Vector2.ONE), Color(blue[3] if i % 2 == 0 else blue[1], fade))
 
 
 ## Flight / hover jets from the boots in the LEG armor's energy colour (ECHO violet),
@@ -755,27 +834,32 @@ func _draw_front() -> void:
 ## Overdrive Rush: a magenta energy wedge thrown ahead of the claw, with talon streaks.
 func _draw_claw_ram(t: float) -> void:
 	var red: Array = ArmorFx.energy("vanguard")
+	var k := _fx_k()
 	var flick := Autoloads.flashes() and int(t * 30.0) % 2 == 0
-	var top := _v(13, -31)
-	var tip := _v(26, -16)
-	var bot := _v(13, -1)
-	_front.draw_colored_polygon(PackedVector2Array([top, tip, bot, _v(17, -16)]),
+	var top := _v(13 * k, -31 * k)
+	var tip := _v(26 * k, -16 * k)
+	var bot := _v(13 * k, -1 * k)
+	_front.draw_colored_polygon(PackedVector2Array([top, tip, bot, _v(17 * k, -16 * k)]),
 			Color(red[1], 0.35 if flick else 0.5))
-	_front.draw_colored_polygon(PackedVector2Array([_v(15, -25), _v(23, -16), _v(15, -7), _v(18, -16)]),
+	_front.draw_colored_polygon(PackedVector2Array([_v(15 * k, -25 * k), _v(23 * k, -16 * k), _v(15 * k, -7 * k), _v(18 * k, -16 * k)]),
 			Color(red[2], 0.55))
 	_front.draw_polyline(PackedVector2Array([top, tip, bot]), red[3] if flick else red[2], 1.0)
 	for i in 3:
-		var y := -22.0 + i * 6.0
-		_front.draw_line(_v(8, y), _v(20.0 - absf(i - 1) * 3.0, y + (i - 1) * 1.5), Color(red[2], 0.9), 1.0)
+		var y := (-22.0 + i * 6.0) * k
+		_front.draw_line(_v(8 * k, y), _v((20.0 - absf(i - 1) * 3.0) * k, y + (i - 1) * 1.5), Color(red[2], 0.9), 1.0)
 
 
-## Nova Strike: a gold four-point star at the chest.
+## Nova Strike: a gold eight-point star at the chest.
 func _draw_nova_core(t: float) -> void:
 	var gold: Array = ArmorFx.energy("ultimate")
-	var c := _v(9, -18).round()
-	var r := 5.0 + (fmod(t * 20.0, 2.0) if Autoloads.flashes() else 0.0)
+	var k := _fx_k()
+	var c := (_body_centre() + _v(9.0 * k, 4.0)).round()
+	var r := 7.0 * k + (fmod(t * 20.0, 3.0) if Autoloads.flashes() else 0.0)
+	_front.draw_circle(c, 3.0 * k, Color(gold[1], 0.5))
 	for d in [Vector2.RIGHT, Vector2.LEFT, Vector2.UP, Vector2.DOWN]:
 		_front.draw_line(c, c + d * r, gold[2], 1.0)
+	for d in [Vector2(1, 1), Vector2(-1, 1), Vector2(1, -1), Vector2(-1, -1)]:
+		_front.draw_line(c, c + d * r * 0.45, gold[3], 1.0)
 	_front.draw_rect(Rect2(c - Vector2(1, 1), Vector2(3, 3)), gold[3])
 
 
@@ -800,12 +884,19 @@ func _saber_trail(atk) -> void:
 	var radius: float = arc[2]
 	var width: float = arc[3]
 	var sweep := a1 - a0
+	_crescent(c, a0, a1, radius + 3.0, width + 6.0, Color(ramp[1], 0.18 * fade))
 	_crescent(c, a0, a1, radius, width, Color(ramp[0], 0.5 * fade))
 	_crescent(c, a0 + sweep * 0.25, a1, radius - 0.5, width * 0.65, Color(ramp[1], 0.8 * fade))
 	_crescent(c, a0 + sweep * 0.45, a1, radius, 2.0, Color(ramp[2], 0.95 * fade))
 	var d1 := Vector2(cos(a1) * _f, sin(a1))
 	_front.draw_line((c + d1 * (radius - width)).round(), (c + d1 * radius).round(), Color(ramp[3], fade), 1.0)
 	var tip := c + d1 * radius
+	# Sparkles riding the arc.
+	for i in 5:
+		var q := fmod(k * 2.0 + i * 0.2, 1.0)
+		var a := lerpf(a0 + sweep * 0.3, a1, q)
+		var sp := c + Vector2(cos(a) * _f, sin(a)) * (radius - width * 0.35)
+		_glint(_front, sp, 1.0 + q * 1.5, Color(ramp[3], fade * q))
 	if style == 1:
 		# Crush: embers thrown off the blade tip, falling.
 		for i in 4:
@@ -858,17 +949,20 @@ func _crescent(c: Vector2, a0: float, a1: float, r: float, w: float, col: Color)
 
 ## Dash slash: a lunging thrust of light ahead of the blade, with speed streaks.
 func _dash_thrust(c: Vector2, ramp: Array, k: float, fade: float) -> void:
-	var reach := 18.0 + 16.0 * minf(k * 3.0, 1.0)
+	var reach := 26.0 + 24.0 * minf(k * 3.0, 1.0)
 	var base := c + _v(6, 0)
 	var tip := c + _v(6.0 + reach, 0)
-	_front.draw_colored_polygon(PackedVector2Array([base + Vector2(0, -3), tip, base + Vector2(0, 3)]),
+	_front.draw_colored_polygon(PackedVector2Array([base + Vector2(0, -8), tip + _v(4, 0), base + Vector2(0, 8)]),
+			Color(ramp[1], 0.2 * fade))
+	_front.draw_colored_polygon(PackedVector2Array([base + Vector2(0, -4.5), tip, base + Vector2(0, 4.5)]),
 			Color(ramp[1], 0.6 * fade))
-	_front.draw_colored_polygon(PackedVector2Array([base + Vector2(0, -1.5), tip, base + Vector2(0, 1.5)]),
+	_front.draw_colored_polygon(PackedVector2Array([base + Vector2(0, -2), tip, base + Vector2(0, 2)]),
 			Color(ramp[2], 0.9 * fade))
 	_front.draw_line(base.round(), tip.round(), Color(ramp[3], fade), 1.0)
-	for i in 3:
-		var y := -6.0 + i * 6.0
-		_front.draw_line(c + _v(-4.0 - i * 3.0, y), c + _v(-16.0 - i * 4.0, y), Color(ramp[1], 0.5 * fade), 1.0)
+	_glint(_front, tip, 3.0, Color(ramp[3], fade))
+	for i in 4:
+		var y := -9.0 + i * 6.0
+		_front.draw_line(c + _v(-4.0 - i * 3.0, y), c + _v(-22.0 - i * 5.0, y), Color(ramp[1], 0.5 * fade), 1.0)
 
 
 ## Parry window: a guard arc in the style colour with a glint running along it.

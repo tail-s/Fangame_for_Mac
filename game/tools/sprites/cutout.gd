@@ -251,7 +251,9 @@ func leftovers() -> int:
 
 ## Draws `part` into `dst` so its pivot joint lands on `at` and its pivot -> child
 ## direction points along `dir` (cell pixels).
-func draw_part(dst: Image, part: String, at: Vector2, dir: Vector2) -> void:
+## `scale` enlarges the part about its pivot (an accessory drawn bigger than the
+## drawing, e.g. wings); a scaled part always takes the RotSprite path.
+func draw_part(dst: Image, part: String, at: Vector2, dir: Vector2, scale := 1.0) -> void:
 	var p: Dictionary = parts[part]
 	var rest: Vector2 = p.child - p.pivot
 	var delta := 0.0
@@ -259,7 +261,8 @@ func draw_part(dst: Image, part: String, at: Vector2, dir: Vector2) -> void:
 		delta = wrapf(dir.angle() - rest.angle(), -PI, PI)
 	var img: Image = p.img
 	var pivot: Vector2 = p.pivot
-	if absf(delta) < 0.035:
+	var unscaled := absf(scale - 1.0) < 0.001
+	if absf(delta) < 0.035 and unscaled:
 		# Unrotated: copy pixel for pixel (rounded placement).
 		var off := (at - pivot).round()
 		for y in img.get_height():
@@ -274,14 +277,14 @@ func draw_part(dst: Image, part: String, at: Vector2, dir: Vector2) -> void:
 	# Destination bounding box: the source box rotated about the pivot.
 	var box := Rect2(at, Vector2.ZERO)
 	for corner in [Vector2.ZERO, Vector2(img.get_width(), 0), Vector2(0, img.get_height()), Vector2(img.get_size())]:
-		box = box.expand(at + (corner - pivot).rotated(delta))
+		box = box.expand(at + (corner - pivot).rotated(delta) * scale)
 	var x0 := int(floor(box.position.x)) - 1
 	var y0 := int(floor(box.position.y)) - 1
 	var x1 := int(ceil(box.end.x)) + 1
 	var y1 := int(ceil(box.end.y)) + 1
 	for y in range(y0, y1):
 		for x in range(x0, x1):
-			var d := Vector2(x + 0.5, y + 0.5) - at
+			var d := (Vector2(x + 0.5, y + 0.5) - at) / scale
 			var s := Vector2(d.x * cs - d.y * sn, d.x * sn + d.y * cs) + pivot
 			var bx := int(floor(s.x * 4.0))
 			var by := int(floor(s.y * 4.0))

@@ -16,9 +16,9 @@ func _ready() -> void:
 	collision_mask = Layers.ENEMY
 	var cs := CollisionShape2D.new()
 	var rect := RectangleShape2D.new()
-	rect.size = Vector2(14, 18)
+	rect.size = Vector2(22, 30)
 	cs.shape = rect
-	cs.position = Vector2(0, -9)
+	cs.position = Vector2(0, -15)
 	add_child(cs)
 	body_entered.connect(_on_body_entered)
 
@@ -44,10 +44,17 @@ const MINT := [Color("1f5fb8"), Color("2f8cff"), Color("8ec8ff"), Color("eef8ff"
 const GRIT := Color("8aa7bd")
 
 
+## The wave is drawn 1.5x (3 screen pixels per unit at the game's 2x camera) to match
+## IX's 2x drawings, over a soft glow.
+const DRAW_SCALE := 1.5
+
+
 func _draw() -> void:
 	var a := 1.0 - _t / life
 	var h := roundf(18.0 * (0.6 + 0.4 * sin(_t * 40.0)))
-	draw_set_transform(Vector2.ZERO, 0.0, Vector2(dir, 1))
+	draw_set_transform(Vector2.ZERO, 0.0, Vector2(dir, 1) * DRAW_SCALE)
+	draw_colored_polygon(PackedVector2Array([Vector2(-12, -1), Vector2(-9, -h - 4), Vector2(10, -h * 0.6),
+			Vector2(12, -1)]), Color(MINT[1], 0.18 * a))
 	draw_rect(Rect2(-10, -2, 18, 1), Color(MINT[3], a))
 	draw_rect(Rect2(-9, -1, 16, 1), Color(MINT[1], a * 0.8))
 	for r in int(h):
