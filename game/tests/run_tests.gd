@@ -127,8 +127,10 @@ func test_shot_origin() -> void:
 	shot = null
 	for s in get_nodes_in_group("echo_shot"):
 		shot = s
-	_check(shot != null and absf(shot.position.y - (p.position.y + want.y)) < 1.5 and absf(want.y + 15.0) < 3.0,
+	_check(shot != null and absf(shot.position.y - (p.position.y + want.y)) < 1.5 and want.x > 10.0,
 			"ECHO's shot leaves the pistol barrel (muzzle %s)" % str(want))
+	_check(shot != null and absf(shot.position.y + shot.reach - (p.position.y - 15.0)) < 1.5,
+			"ECHO's level shot keeps the old shot line in reach")
 	await _free(w)
 
 

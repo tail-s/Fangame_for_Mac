@@ -1,0 +1,112 @@
+{
+ "accessories": {
+  "f_pad": {
+   "attach": "torso",
+   "hinge": [
+    45,
+    47
+   ],
+   "layer": "far_arm"
+  },
+  "n_pad": {
+   "attach": "torso",
+   "hinge": [
+    29,
+    46
+   ],
+   "layer": "near_arm"
+  },
+  "scarf": {
+   "amount": 1.0,
+   "attach": "torso",
+   "hinge": [
+    33,
+    43
+   ],
+   "layer": "back",
+   "move": "flow"
+  }
+ },
+ "ground": 100,
+ "head_at": [
+  37.0,
+  40.0
+ ],
+ "joints": {
+  "f_ankle": [
+   46.0,
+   92.0
+  ],
+  "f_elbow": [
+   48.0,
+   55.0
+  ],
+  "f_hand": [
+   50.0,
+   63.0
+  ],
+  "f_hip": [
+   40.0,
+   63.0
+  ],
+  "f_knee": [
+   44.0,
+   78.0
+  ],
+  "f_shoulder": [
+   45.0,
+   47.0
+  ],
+  "head": [
+   38.0,
+   30.0
+  ],
+  "n_ankle": [
+   25.0,
+   92.0
+  ],
+  "n_elbow": [
+   26.0,
+   55.0
+  ],
+  "n_hand": [
+   25.0,
+   64.0
+  ],
+  "n_hip": [
+   32.0,
+   63.0
+  ],
+  "n_knee": [
+   28.0,
+   78.0
+  ],
+  "n_shoulder": [
+   29.0,
+   46.0
+  ],
+  "neck": [
+   37.0,
+   41.0
+  ],
+  "pelvis": [
+   36.0,
+   61.0
+  ]
+ },
+ "parts": [
+  "scarf",
+  "f_fore",
+  "f_upper",
+  "f_pad",
+  "f_thigh",
+  "f_boot",
+  "torso",
+  "n_thigh",
+  "n_boot",
+  "head",
+  "n_fore",
+  "n_upper",
+  "n_pad"
+ ]
+}

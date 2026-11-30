@@ -34,7 +34,6 @@ const ICON := Vector2i(17, 15)
 ## IX's row follows the equipped helmet (sheet.json variants order).
 const HEAD_CROP := {"ix": Vector2i(24, 11), "echo": Vector2i(24, 13), "sable": Vector2i(24, 11)}
 const HEAD_ROWS := ArmorData.ARMORS
-const SHEET_CELL_H := 56
 ## IX's 2x head sheet: fallback window top-left (tools/sprites/ix_cutout_model.gd); the
 ## cell height comes from the sheet.
 const IX_HEAD_CROP := Vector2i(52, 28)
@@ -330,22 +329,22 @@ func _draw_head(at: Vector2) -> void:
 	var tex := _texture("res://art/characters/%s/head.png" % id)
 	if tex == null:
 		return
-	var row := 0
+	var meta: Dictionary = SpriteVisual.sheet(id).meta
 	var src := Rect2(Vector2(HEAD_CROP.get(id, Vector2i(24, 14))), Vector2(ICON))
-	if id == "ix":
-		# IX's sheet is 2x art (one row per armor): a 2x window, drawn at icon size
-		# (the HUD layer is itself scaled 2x, so every texel shows).
-		var armor := SpriteVisual._sheet_row(loadout.get("head", "neutral"), HEAD_ROWS)
-		row = maxi(HEAD_ROWS.find(armor), 0)
-		# Each armor drawing has its own build: the sheet records where its face is.
-		var ix_meta: Dictionary = SpriteVisual.sheet("ix").meta
-		var faces: Dictionary = ix_meta.get("faces", {})
+	var faces: Dictionary = meta.get("faces", {})
+	if not faces.is_empty():
+		# 2x sheets (one row per armor for IX): a 2x window round the face the sheet
+		# records, drawn at icon size (the HUD layer is itself scaled 2x, so every
+		# texel shows).
+		var v: String = meta.variants[0]
+		var row := 0
+		if id == "ix":
+			v = SpriteVisual._sheet_row(loadout.get("head", "neutral"), HEAD_ROWS)
+			row = maxi(HEAD_ROWS.find(v), 0)
 		var crop: Vector2 = Vector2(IX_HEAD_CROP)
-		if faces.has(armor):
-			crop = Vector2(faces[armor][0], faces[armor][1])
-		src = Rect2(crop + Vector2(0, row * float(ix_meta.cell[1])), Vector2(ICON * 2))
-	else:
-		src.position.y += row * SHEET_CELL_H
+		if faces.has(v):
+			crop = Vector2(faces[v][0], faces[v][1])
+		src = Rect2(crop + Vector2(0, row * float(meta.cell[1])), Vector2(ICON * 2))
 	_gauges.draw_texture_rect_region(tex, Rect2(at, Vector2(ICON)), src)
 
 

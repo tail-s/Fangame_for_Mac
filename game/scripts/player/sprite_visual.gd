@@ -517,6 +517,16 @@ func muzzle_right() -> Vector2:
 	return shoulder_right() + Vector2(tip[0], tip[1]) / _res
 
 
+## ECHO's pistol barrel end for an aim (facing-right space), local to the player: the
+## near shoulder plus the pistol sprite's tip turned to the aim's angle.
+func pistol_tip(aim_right: Vector2) -> Vector2:
+	var ex: Dictionary = _sheet.meta.extras.get("pistol", {})
+	var tip: Array = ex.get("tip", [])
+	if tip.size() < 2:
+		return shoulder_right() + aim_right.normalized() * 12.0
+	return shoulder_right() + Vector2(tip[0], tip[1]).rotated(aim_right.angle()) / _res
+
+
 ## The same muzzle with the facing applied.
 func muzzle() -> Vector2:
 	var m := muzzle_right()
@@ -818,7 +828,7 @@ func _draw_front() -> void:
 		elif not mini and atk.copy != "":
 			_copy_icon(t)
 		if _form_t < FORM_BURST:
-			_form_burst(Vector2(0, -6) if mini else Vector2(0, -16))
+			_form_burst(Vector2(0, -6) if mini else _body_centre())
 	match p.special_kind:
 		"overdrive":
 			_draw_claw_ram(t)
@@ -994,9 +1004,10 @@ func _counter_flash(atk) -> void:
 ## ECHO turret form: four target brackets turning around the pistol.
 func _turret_reticle(t: float) -> void:
 	var c := _shoulder()
+	var rr := 12.0 * _fx_k()
 	for i in 4:
 		var ang := t * 1.5 + i * PI * 0.5
-		var p0 := c + Vector2.from_angle(ang) * 12.0
+		var p0 := c + Vector2.from_angle(ang) * rr
 		_front.draw_line(p0, p0 + Vector2.from_angle(ang + PI * 0.5) * 3.0, ArmorFx.ECHO_VIOLET[1], 1.0)
 		_front.draw_line(p0, p0 - Vector2.from_angle(ang) * 3.0, ArmorFx.ECHO_VIOLET[1], 1.0)
 	_front.draw_rect(Rect2(c.round() - Vector2(1, 1), Vector2(2, 2)), ArmorFx.ECHO_GREEN[2])
@@ -1004,7 +1015,7 @@ func _turret_reticle(t: float) -> void:
 
 ## ECHO holding copy data: a small violet data diamond bobbing over the head.
 func _copy_icon(t: float) -> void:
-	var c := (_v(-6, -34) + Vector2(0, roundf(sin(t * 4.0)))).round()
+	var c := (_v(-6, -34 * _fx_k()) + Vector2(0, roundf(sin(t * 4.0)))).round()
 	_front.draw_colored_polygon(PackedVector2Array([c + Vector2(0, -3), c + Vector2(2, 0), c + Vector2(0, 3),
 			c + Vector2(-2, 0)]), ArmorFx.ECHO_VIOLET[1])
 	_front.draw_rect(Rect2(c, Vector2.ONE), ArmorFx.ECHO_VIOLET[3])

@@ -130,6 +130,42 @@ func setup(source: Image, joint_table: Dictionary, polys, accessory_table := {})
 				"layer": a.layer}
 
 
+## A figure drawn part by part (tools/sprites/figures/): `atlas` holds every part's
+## full drawing side by side (one canvas each, in `names` order), so a part keeps the
+## pixels the parts in front of it cover and no hole opens when they move.
+func setup_parts(atlas: Image, names: Array, joint_table: Dictionary, accessory_table := {}) -> void:
+	atlas.convert(Image.FORMAT_RGBA8)
+	var w: int = atlas.get_width() / names.size()
+	var h: int = atlas.get_height()
+	src = Image.create(w, h, false, Image.FORMAT_RGBA8)
+	src.fill(Color(0, 0, 0, 0))
+	joints = {}
+	for k in joint_table:
+		var v = joint_table[k]
+		if typeof(v) == TYPE_ARRAY and v.size() == 2:
+			joints[k] = Vector2(v[0], v[1])
+	accessories = accessory_table
+	for i in names.size():
+		var img := atlas.get_region(Rect2i(i * w, 0, w, h))
+		src.blend_rect(img, Rect2i(0, 0, w, h), Vector2i.ZERO)
+		var name: String = names[i]
+		for def in PARTS:
+			if def[0] == name:
+				parts[name] = {"img": img, "big": scale2x(scale2x(img)), "pivot": joints[def[1]],
+						"child": joints[def[2]], "layer": def[3]}
+		if accessories.has(name):
+			var a: Dictionary = accessories[name]
+			var hinge := Vector2(a.hinge[0], a.hinge[1])
+			parts[name] = {"img": img, "big": scale2x(scale2x(img)), "pivot": hinge, "child": hinge + Vector2(0, 10),
+					"layer": a.layer}
+	for def in PARTS:
+		if not parts.has(def[0]):
+			var empty := Image.create(w, h, false, Image.FORMAT_RGBA8)
+			empty.fill(Color(0, 0, 0, 0))
+			parts[def[0]] = {"img": empty, "big": empty, "pivot": joints[def[1]], "child": joints[def[2]],
+					"layer": def[3]}
+
+
 ## An outline given as an exact pixel mask: {"at": [x, y], "rows": ["..##.", ...]}
 ## ("#" = inside), used for the head, which is drawn on its own and pasted on the body.
 static func _in_mask(m: Dictionary, x: int, y: int) -> bool:

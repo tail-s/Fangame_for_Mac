@@ -30,8 +30,8 @@ func _init() -> void:
 	var t0 := Time.get_ticks_msec()
 	var models := {
 		"ix": preload("res://tools/sprites/ix_cutout_model.gd").new(),
-		"sable": preload("res://tools/sprites/sable_model.gd").new(),
-		"echo": preload("res://tools/sprites/echo_model.gd").new(),
+		"sable": preload("res://tools/sprites/sable_cutout_model.gd").new(),
+		"echo": preload("res://tools/sprites/echo_cutout_model.gd").new(),
 		"eclipse": preload("res://tools/sprites/eclipse_model.gd").new(),
 	}
 	for id in models:
