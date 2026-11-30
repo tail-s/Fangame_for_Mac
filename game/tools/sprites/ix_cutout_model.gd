@@ -1,11 +1,24 @@
 extends RefCounted
-## IX at 2x resolution (phase 15): the armor drawings in tools/sprites/art/ (a finished
-## standing pose per armor, matched to the design sheet; IX's own head) re-posed for
-## every animation frame by the cutout rig (cutout.gd).
-##   art/ix_<armor>.png      standing drawing (66x98 source pixels, ground at y 97)
-##   art/ix_joints.json       joint positions in that drawing
-## Armors without their own drawing yet are recoloured from the basic armor (blue
-## plates -> the armor's colour, cyan lights -> its energy colour).
+## IX at 2x resolution (phase 15): one finished standing drawing per armor in
+## tools/sprites/art/ (traced from the armor design sheet, with IX's own head and the
+## armor's crest pieces), re-posed for every animation frame by the cutout rig
+## (cutout.gd). Armors differ in shape, not just colour: Brave wears a cape, Boost
+## green crystal wings, Defense heavy plates and a shield, Ranger a long coat and a
+## rifle held in both hands, Ultimate a fan of crystal wings.
+##   art/ix_<armor>.png    standing drawing (texels; the soles on the `ground` row)
+##   art/ix_<armor>.json   joints     rig joint positions in the drawing
+##                         ground     sole row
+##                         polys      ordered [[part, outline], ...]; pixels no outline
+##                                    holds go to the nearest bone
+##                         rigid      parts held still against the torso in every frame
+##                                    (a shield arm, both arms on a rifle)
+##                         accessories  name -> {layer, attach, hinge, move, amount}:
+##                                    extra parts on a hinge, carried by `attach` ("torso"
+##                                    or a body part) and swung by the pose's "flow" (cape,
+##                                    coat) or "wing" (wings) times `amount` radians
+##                         muzzle     rifle muzzle in the drawing (else the fist)
+## Each armor bakes with its own bone lengths (measured from its joints), and its idle
+## frames take the drawing's own pose.
 
 const Raster = preload("res://tools/sprites/raster.gd")
 const Cutout = preload("res://tools/sprites/cutout.gd")
@@ -18,14 +31,9 @@ const ORIGIN := Vector2(64, 104)
 ## Texels per world pixel (sprite_visual draws the sheet at 1 / RES).
 const RES := 2
 const RIG_SCALE := 2.0
-## Proportions measured on the drawing (rig units = world pixels).
+## Shared stride settings (bone lengths come from each drawing, see variant_rig()).
 const RIG := {"thigh": 6.0, "shin": 11.6, "torso": 9.0, "pelvis_y": -23.0, "near_sx": -6.0, "far_sx": 3.0,
 		"shoulder_drop": 2.0, "near_hx": -2.5, "far_hx": 2.0, "stance": 2.0}
-## The standing frames use the drawing's own pose (angles measured on it).
-const POSE_OVERRIDE := {
-	"idle": {"nh": -0.5, "nk": -0.245, "fh": 0.266, "fk": 0.311, "ns": -0.46, "ne": 0.3, "fs": 0.46, "fe": -0.22,
-			"lean": 0.0, "head": 0.0},
-}
 
 const LAYERS := ["wings", "far_arm", "far_leg", "body", "near_leg", "head", "near_arm"]
 const VARIANTS := ArmorData.ARMORS
@@ -33,119 +41,228 @@ const LAYER_SLOT := {"wings": "body", "far_arm": "arm", "far_leg": "leg", "body"
 		"near_leg": "leg", "head": "head", "near_arm": "arm"}
 const OUTLINE := Color("070a1a")
 
-## Part polygons on the drawing (source pixels); see cutout.gd PARTS for the order.
-const POLYS := {
-	"head": [Vector2(10, 0), Vector2(60, 0), Vector2(60, 31), Vector2(40, 31), Vector2(40, 34), Vector2(28, 34),
-			Vector2(28, 31), Vector2(10, 31)],
-	"n_upper": [Vector2(12, 30), Vector2(30, 30), Vector2(29, 41), Vector2(24, 45), Vector2(15, 45), Vector2(12, 40)],
-	"n_fore": [Vector2(8, 42), Vector2(25, 42), Vector2(25, 62), Vector2(8, 62)],
-	"f_upper": [Vector2(38, 30), Vector2(54, 30), Vector2(54, 41), Vector2(49, 45), Vector2(41, 45), Vector2(38, 41)],
-	"f_fore": [Vector2(41, 42), Vector2(58, 42), Vector2(58, 62), Vector2(41, 62)],
-	"torso": [Vector2(24, 30), Vector2(42, 30), Vector2(42, 56), Vector2(24, 56)],
-	"n_thigh": [Vector2(22, 50), Vector2(35, 50), Vector2(35, 63), Vector2(20, 63)],
-	"f_thigh": [Vector2(35, 50), Vector2(46, 50), Vector2(46, 63), Vector2(35, 63)],
-	"n_boot": [Vector2(0, 58), Vector2(33, 58), Vector2(33, 98), Vector2(0, 98)],
-	"f_boot": [Vector2(33, 58), Vector2(66, 58), Vector2(66, 98), Vector2(33, 98)],
-}
-## Hue of the armor plates (blue in the basic drawing) and of the energy lights per armor.
-const PLATE_HUE := {"brave": 0.76, "boost": 0.31, "defense": 0.07, "ranger": 0.53, "ultimate": 0.8}
-const LIGHT_HUE := {"brave": 0.8, "boost": 0.28, "defense": 0.11, "ranger": 0.5, "ultimate": 0.13}
-## Source -> cell offset of the rest pose (source pelvis x 35 over the origin, ground 97 -> 104).
-const SRC_TO_CELL := Vector2(29, 7)
-
 var _cut := {}  # variant -> Cutout
-var _joints := {}
+var _data := {}  # variant -> json
 
 
-func has_layer(layer: String, _variant: String) -> bool:
-	return layer != "wings"
+func data(v: String) -> Dictionary:
+	if not _data.has(v):
+		var path := ART + "ix_%s.json" % v
+		if not FileAccess.file_exists(path):
+			path = ART + "ix_neutral.json"
+		_data[v] = JSON.parse_string(FileAccess.get_file_as_string(path))
+	return _data[v]
 
 
 func _cutout(v: String):
 	if _cut.has(v):
 		return _cut[v]
-	if _joints.is_empty():
-		_joints = JSON.parse_string(FileAccess.get_file_as_string(ART + "ix_joints.json"))
 	var path := ART + "ix_%s.png" % v
-	var img: Image
-	if FileAccess.file_exists(path):
-		img = Image.load_from_file(ProjectSettings.globalize_path(path))
-	else:
-		img = _recolor(Image.load_from_file(ProjectSettings.globalize_path(ART + "ix_neutral.png")), v)
+	if not FileAccess.file_exists(path):
+		path = ART + "ix_neutral.png"
+	var img := Image.load_from_file(ProjectSettings.globalize_path(path))
+	var d := data(v)
 	var c := Cutout.new()
-	var polys := {}
-	for k in POLYS:
-		polys[k] = POLYS[k]
-	c.setup(img, _joints, polys)
+	c.setup(img, d.joints, d.get("polys", []), d.get("accessories", {}))
 	_cut[v] = c
 	return c
 
 
-## Placeholder look for an armor without its own drawing: blue plates take the armor's
-## hue, cyan lights its energy hue (whites, blacks, skin stay).
-static func _recolor(img: Image, armor: String) -> Image:
-	img.convert(Image.FORMAT_RGBA8)
-	if not PLATE_HUE.has(armor):
-		return img
-	for y in img.get_height():
-		for x in img.get_width():
-			var c := img.get_pixel(x, y)
-			if c.a <= 0.0 or c.s < 0.25:
-				continue
-			if c.h > 0.57 and c.h < 0.72:
-				c.h = PLATE_HUE[armor]
-				img.set_pixel(x, y, c)
-			elif c.h > 0.46 and c.h <= 0.57:
-				c.h = LIGHT_HUE[armor]
-				img.set_pixel(x, y, c)
-	return img
+func has_layer(layer: String, v: String) -> bool:
+	if Cutout.LAYER_PARTS.has(layer):
+		return true
+	for a in data(v).get("accessories", {}).values():
+		if a.layer == layer:
+			return true
+	return false
+
+
+static func _v2(a) -> Vector2:
+	return Vector2(a[0], a[1])
+
+
+## Bone lengths and offsets measured on the drawing (rig units, i.e. texels / RIG_SCALE),
+## plus the drawing's own standing pose for the idle frames.
+func variant_rig(v: String) -> Dictionary:
+	var d := data(v)
+	var j: Dictionary = d.joints
+	var s := RIG_SCALE
+	var pelvis := _v2(j.pelvis)
+	var neck := _v2(j.neck)
+	var up := (neck - pelvis).normalized()
+	var lean := atan2(up.x, -up.y)
+	var orth := up.orthogonal()
+	var torso := neck.distance_to(pelvis) / s
+	var rig := {
+		"torso": torso,
+		"pelvis_y": (pelvis.y - float(d.ground)) / s,
+		"thigh": (_v2(j.n_knee).distance_to(_v2(j.n_hip)) + _v2(j.f_knee).distance_to(_v2(j.f_hip))) / (2.0 * s),
+		"shin": (_v2(j.n_ankle).distance_to(_v2(j.n_knee)) + _v2(j.f_ankle).distance_to(_v2(j.f_knee))) / (2.0 * s),
+		"upper": (_v2(j.n_elbow).distance_to(_v2(j.n_shoulder)) + _v2(j.f_elbow).distance_to(_v2(j.f_shoulder))) / (2.0 * s),
+		"fore": (_v2(j.n_hand).distance_to(_v2(j.n_elbow)) + _v2(j.f_hand).distance_to(_v2(j.f_elbow))) / (2.0 * s),
+		"neck": maxf(_v2(j.head).distance_to(neck) / s, 1.0),
+		"near_hx": (_v2(j.n_hip).x - pelvis.x) / s,
+		"far_hx": (_v2(j.f_hip).x - pelvis.x) / s,
+		"hip_y": ((_v2(j.n_hip).y + _v2(j.f_hip).y) * 0.5 - pelvis.y) / s,
+	}
+	var drops := []
+	for side in ["n", "f"]:
+		var o := (_v2(j[side + "_shoulder"]) - pelvis) / s
+		rig["near_sx" if side == "n" else "far_sx"] = -o.dot(orth)
+		drops.append(torso - o.dot(up))
+	rig["shoulder_drop"] = (drops[0] + drops[1]) * 0.5
+	var idle := {"lean": lean, "head": atan2(_v2(j.head).x - neck.x, neck.y - _v2(j.head).y) - lean}
+	for side in ["n", "f"]:
+		var hip := _v2(j[side + "_hip"])
+		var knee := _v2(j[side + "_knee"])
+		var ankle := _v2(j[side + "_ankle"])
+		var ha := atan2(knee.x - hip.x, knee.y - hip.y)
+		var ka := atan2(ankle.x - knee.x, ankle.y - knee.y)
+		idle[side + "h"] = ha
+		idle[side + "k"] = ha - ka
+		var sh := _v2(j[side + "_shoulder"])
+		var el := _v2(j[side + "_elbow"])
+		var hand := _v2(j[side + "_hand"])
+		var sa := atan2(el.x - sh.x, el.y - sh.y)
+		var ea := atan2(hand.x - el.x, hand.y - el.y)
+		idle[side + "s"] = sa - lean
+		idle[side + "e"] = ea - sa
+	return {"rig": rig, "idle": idle}
+
+
+## Source -> cell transform of the torso (or of a body part): [source origin, cell
+## origin, rotation].
+func _xf(owner: String, j: Dictionary, c, rigid: Array) -> Array:
+	if owner == "torso" or rigid.has(owner):
+		var sp: Vector2 = c.joints.pelvis
+		var sn: Vector2 = c.joints.neck
+		return [sp, j.pelvis, (j.neck - j.pelvis).angle() - (sn - sp).angle()]
+	for def in Cutout.PARTS:
+		if def[0] == owner:
+			var a: Vector2 = c.joints[def[1]]
+			var b: Vector2 = c.joints[def[2]]
+			return [a, j[def[1]], (j[def[2]] - j[def[1]]).angle() - (b - a).angle()]
+	return [Vector2.ZERO, Vector2.ZERO, 0.0]
+
+
+func _place(part: String, j: Dictionary, c, d: Dictionary) -> Array:
+	var p: Dictionary = c.parts[part]
+	var rigid: Array = d.get("rigid", [])
+	var acc: Dictionary = d.get("accessories", {})
+	if acc.has(part):
+		var a: Dictionary = acc[part]
+		var xf := _xf(a.attach, j, c, rigid)
+		var swing := 0.0
+		if a.get("move", "") != "":
+			swing = float(a.get("amount", 0.0)) * float(j.get(a.move, 0.0))
+		return [xf[1] + (p.pivot - xf[0]).rotated(xf[2]), (p.child - p.pivot).rotated(xf[2] + swing)]
+	if rigid.has(part):
+		var xf := _xf("torso", j, c, rigid)
+		return [xf[1] + (p.pivot - xf[0]).rotated(xf[2]), (p.child - p.pivot).rotated(xf[2])]
+	for def in Cutout.PARTS:
+		if def[0] == part:
+			return [j[def[1]], j[def[2]] - j[def[1]]]
+	return [Vector2.ZERO, Vector2.DOWN]
+
+
+## Parts of `layer` for this armor, back to front: accessories marked "behind" first,
+## then the body parts, then the other accessories.
+func _layer_parts(layer: String, v: String) -> Array:
+	var out := []
+	var acc: Dictionary = data(v).get("accessories", {})
+	for name in acc:
+		if acc[name].layer == layer and acc[name].get("behind", false):
+			out.append(name)
+	out.append_array(Cutout.LAYER_PARTS.get(layer, []))
+	for name in acc:
+		if acc[name].layer == layer and not acc[name].get("behind", false):
+			out.append(name)
+	return out
 
 
 func draw(r: Raster, j: Dictionary, layer: String, variant: String) -> void:
-	if not Cutout.LAYER_PARTS.has(layer):
-		return
 	var c = _cutout(variant)
-	for part in Cutout.LAYER_PARTS[layer]:
-		var p: Dictionary = c.parts[part]
-		var pivot_name: String = _joint_name_of(part, 0)
-		var child_name: String = _joint_name_of(part, 1)
-		var at: Vector2 = j[pivot_name]
-		var dir: Vector2 = j[child_name] - j[pivot_name]
-		if part == "head":
-			at = j.neck
-			dir = j.head - j.neck
-		c.draw_part(r.img, part, at, dir)
-
-
-static func _joint_name_of(part: String, k: int) -> String:
-	for def in Cutout.PARTS:
-		if def[0] == part:
-			return def[1 + k]
-	return "pelvis"
+	var d := data(variant)
+	for part in _layer_parts(layer, variant):
+		var at_dir := _place(part, j, c, d)
+		c.draw_part(r.img, part, at_dir[0], at_dir[1])
 
 
 # --- weapon arm --------------------------------------------------------------------------
 
-## Shoulder-relative muzzle (texels) of the buster arm.
-const MUZZLE := Vector2(30.0, 4.0)
+const EXTRA_CELL := Vector2i(96, 56)
+const EXTRA_ORIGIN := Vector2(24, 20)
 
 
 func extras() -> Array:
-	return [{"name": "buster", "cell": Vector2i(64, 48), "origin": Vector2(16, 16), "tip": [MUZZLE.x, MUZZLE.y]}]
+	var tips := {}
+	for v in VARIANTS:
+		tips[v] = _arm_tip(v)
+	return [{"name": "buster", "cell": EXTRA_CELL, "origin": EXTRA_ORIGIN, "tip": tips["neutral"], "tips": tips}]
 
 
-## Buster arm: the near arm held out forward (upper arm slightly down, forearm level),
-## with a charge light at the fist.
+## The near arm held out forward (upper arm slightly down, forearm level), or for an
+## armor holding its weapon in both hands, the arm and weapon as drawn with the torso
+## upright. Returns [[part, at, dir], ...] relative to the shoulder at `origin`, and
+## the muzzle.
+func _arm_layout(v: String, origin: Vector2) -> Dictionary:
+	var c = _cutout(v)
+	var d := data(v)
+	var rigid: Array = d.get("rigid", [])
+	var items := []
+	var tip: Vector2
+	if rigid.has("n_upper"):
+		# Torso upright, source shoulder on the origin.
+		var sp: Vector2 = c.joints.pelvis
+		var sn: Vector2 = c.joints.neck
+		var rot := Vector2.UP.angle() - (sn - sp).angle()
+		var sh: Vector2 = c.joints.n_shoulder
+		for part in ["n_fore", "n_upper"] + _arm_accessories(v):
+			var p: Dictionary = c.parts[part]
+			items.append([part, origin + (p.pivot - sh).rotated(rot), (p.child - p.pivot).rotated(rot)])
+		var m: Vector2 = _v2(d.muzzle) if d.has("muzzle") else c.joints.n_hand
+		tip = origin + (m - sh).rotated(rot)
+		return {"items": items, "tip": tip, "light": tip}
+	else:
+		var j: Dictionary = c.joints
+		var upper: float = j.n_elbow.distance_to(j.n_shoulder)
+		var fore: float = j.n_hand.distance_to(j.n_elbow)
+		var up := Vector2(sin(1.25), cos(1.25))
+		var elbow := origin + up * upper
+		items.append(["n_fore", elbow, Vector2(1, 0.05)])
+		items.append(["n_upper", origin, up])
+		var light := elbow + Vector2(1, 0.05).normalized() * (fore + 2.0)
+		# The shot leaves a little in front of the fist.
+		return {"items": items, "tip": light + Vector2(7.5, 0.0), "light": light}
+
+
+## Accessories carried by the near arm (or by a rigid near arm).
+func _arm_accessories(v: String) -> Array:
+	var out := []
+	var acc: Dictionary = data(v).get("accessories", {})
+	for name in acc:
+		if acc[name].attach in ["n_upper", "n_fore"] or (acc[name].layer == "near_arm"):
+			out.append(name)
+	return out
+
+
+func _arm_tip(v: String) -> Array:
+	var t: Vector2 = _arm_layout(v, EXTRA_ORIGIN).tip - EXTRA_ORIGIN
+	return [snappedf(t.x, 0.5), snappedf(t.y, 0.5)]
+
+
 func draw_extra(r: Raster, name: String, origin: Vector2, v: String, _angle: float) -> void:
 	if name != "buster":
 		return
 	var c = _cutout(v)
-	var up := Vector2(sin(1.25), cos(1.25))
-	var elbow := origin + up * 9.0
-	c.draw_part(r.img, "n_fore", elbow, Vector2(1, 0.05))
-	c.draw_part(r.img, "n_upper", origin, up)
+	var lay := _arm_layout(v, origin)
+	for it in lay.items:
+		c.draw_part(r.img, it[0], it[1], it[2])
+	if data(v).has("muzzle"):
+		return
+	# Charge light at the fist.
 	var e: Array = ArmorFxColors.light(v)
-	var tip := elbow + Vector2(14, 1)
+	var tip: Vector2 = lay.light
 	for k in 3:
 		var rr := 3.0 - k
 		for dy in range(-3, 4):
@@ -156,6 +273,7 @@ func draw_extra(r: Raster, name: String, origin: Vector2, v: String, _angle: flo
 
 ## Charge light colours per armor (dark rim, mid, core).
 class ArmorFxColors:
+	const LIGHT_HUE := {"neutral": 0.52, "brave": 0.76, "boost": 0.3, "defense": 0.09, "ranger": 0.52, "ultimate": 0.78}
 	static func light(v: String) -> Array:
 		var h: float = LIGHT_HUE.get(v, 0.52)
 		return [Color.from_hsv(h, 0.8, 0.7), Color.from_hsv(h, 0.6, 1.0), Color(1, 1, 1)]

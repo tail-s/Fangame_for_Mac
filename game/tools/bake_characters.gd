@@ -71,6 +71,28 @@ func _bake(id: String, model) -> void:
 	var joints := []
 	for pose in frames:
 		joints.append(rig.joints(pose, ORIGIN))
+	# Models with one drawing per armor bake each armor with its own bone lengths and
+	# its drawing's standing pose (variant_rig()).
+	var vjoints := {}
+	if model.has_method("variant_rig"):
+		for v in variants:
+			var vr: Dictionary = model.variant_rig(v)
+			var vrig := Rig.new()
+			vrig.configure(model)
+			for k in vr.rig:
+				vrig.set(k, vr.rig[k])
+			var list := []
+			for fi in frames.size():
+				var pose: Dictionary = frames[fi]
+				if fi in data.anims.idle.frames:
+					pose = pose.duplicate()
+					pose.erase("na")
+					pose.erase("fa")
+					for k in vr.idle:
+						pose[k] = vr.idle[k]
+				list.append(vrig.joints(pose, ORIGIN))
+			vjoints[v] = list
+		joints = vjoints[variants[0]]
 	var meta := {
 		"res": res,
 		"cell": [CELL.x, CELL.y],
@@ -85,6 +107,20 @@ func _bake(id: String, model) -> void:
 	for j in joints:
 		var sh: Vector2 = j.n_shoulder - ORIGIN
 		meta.shoulder.append([snappedf(sh.x, 0.1), snappedf(sh.y, 0.1)])
+	if not vjoints.is_empty():
+		meta["shoulders"] = {}
+		for v in vjoints:
+			var list := []
+			for j in vjoints[v]:
+				var sh: Vector2 = j.n_shoulder - ORIGIN
+				list.append([snappedf(sh.x, 0.1), snappedf(sh.y, 0.1)])
+			meta.shoulders[v] = list
+		# HUD face window (34 x 30 texels) round each armor's head in its first idle frame.
+		meta["faces"] = {}
+		var f0: int = data.anims.idle.frames[0]
+		for v in vjoints:
+			var nk: Vector2 = vjoints[v][f0].neck
+			meta.faces[v] = [int(round(nk.x)) - 20, int(round(nk.y)) - 25]
 	var sheets := {}
 	for layer in model.LAYERS:
 		var sheet := Image.create(CELL.x * frames.size(), CELL.y * variants.size(), false, Image.FORMAT_RGBA8)
@@ -95,7 +131,7 @@ func _bake(id: String, model) -> void:
 				continue
 			for fi in frames.size():
 				var r := Raster.new(CELL.x, CELL.y)
-				model.draw(r, joints[fi], layer, v)
+				model.draw(r, vjoints[v][fi] if vjoints.has(v) else joints[fi], layer, v)
 				r.finish(model.OUTLINE)
 				sheet.blit_rect(r.img, Rect2i(Vector2i.ZERO, CELL), Vector2i(fi * CELL.x, vi * CELL.y))
 		_retouch(sheet, dir.path_join("retouch").path_join(layer + ".png"))
@@ -119,7 +155,7 @@ func _bake(id: String, model) -> void:
 		sheet.save_png(ProjectSettings.globalize_path(dir.path_join(ex.name + ".png")))
 		extra_imgs[ex.name] = sheet
 		meta.extras[ex.name] = {"cell": [ecell.x, ecell.y], "origin": [eorigin.x, eorigin.y],
-				"angles": angles, "tip": ex.get("tip", [])}
+				"angles": angles, "tip": ex.get("tip", []), "tips": ex.get("tips", {})}
 	var f := FileAccess.open(ProjectSettings.globalize_path(dir.path_join("sheet.json")), FileAccess.WRITE)
 	f.store_string(JSON.stringify(meta, "\t"))
 	f.close()

@@ -1,8 +1,8 @@
 extends RefCounted
 ## Cutout sprite rig (phase 15): a finished standing drawing of a character (a body
-## sheet, `art/<name>.png`, with the joint positions in `art/<name>_joints.json`) is
-## cut into parts by polygons and re-posed for every animation frame by rotating each
-## part around its joint, so every frame keeps the drawing's own pixels.
+## sheet, `art/<name>.png`, with its joints and part outlines in `art/<name>.json`) is
+## cut into parts and re-posed for every animation frame by rotating each part around
+## its joint, so every frame keeps the drawing's own pixels.
 ##
 ## Rotation is RotSprite-style: the part is enlarged 4x with Scale2x twice (which
 ## rounds diagonal edges instead of blowing pixels up into blocks), then every
@@ -11,9 +11,12 @@ extends RefCounted
 ##
 ## Joint names follow rig.gd: pelvis, neck, head, {n,f}_shoulder / _elbow / _hand /
 ## _hip / _knee / _ankle ("n" = near the viewer).
+##
+## Besides the ten body parts a drawing can carry accessories (cape, wings, shield,
+## rifle, coat tails): each is a part of its own with a hinge point, drawn in one of
+## the layers and moved by its owner's transform.
 
-## part name -> {poly: PackedVector2Array (source px), pivot: joint, child: joint, layer}
-## The order is the cutting priority: a pixel belongs to the first polygon holding it.
+## Body parts: name, pivot joint, child joint, layer.
 const PARTS := [
 	["head", "neck", "head", "head"],
 	["n_upper", "n_shoulder", "n_elbow", "near_arm"],
@@ -26,7 +29,7 @@ const PARTS := [
 	["n_boot", "n_knee", "n_ankle", "near_leg"],
 	["f_boot", "f_knee", "f_ankle", "far_leg"],
 ]
-## Draw order of the parts inside each layer (back to front).
+## Draw order of the body parts inside each layer (back to front).
 const LAYER_PARTS := {
 	"far_arm": ["f_fore", "f_upper"],
 	"far_leg": ["f_thigh", "f_boot"],
@@ -35,15 +38,25 @@ const LAYER_PARTS := {
 	"head": ["head"],
 	"near_arm": ["n_fore", "n_upper"],
 }
+## Pixels no outline claims go to the nearest bone; a thick bone (torso) reaches
+## further than a thin one (forearm).
+const BONE_REACH := {"head": 1.8, "torso": 1.7, "n_upper": 1.0, "n_fore": 1.0, "f_upper": 1.0, "f_fore": 1.0,
+		"n_thigh": 1.3, "f_thigh": 1.3, "n_boot": 1.4, "f_boot": 1.4}
 
 var src: Image
 var joints := {}
-## part -> {img: Image (part pixels only, source size), big: Image (x4), pivot, child}
+## part -> {img: Image (part pixels only, source size), big: Image (x4), pivot, child, layer}
 var parts := {}
+## Accessories: name -> {layer, attach, hinge, move, amount} (see ix_cutout_model.gd).
+var accessories := {}
 
 
-## `polys`: part name -> Array of Vector2 (source pixel coordinates).
-func setup(source: Image, joint_table: Dictionary, polys: Dictionary) -> void:
+## `polys`: ordered [[part, [Vector2 or [x, y], ...], filter?], ...]; a pixel belongs to
+## the first outline holding it (and passing its colour filter), else to the nearest
+## body bone (an outline named "_bone" sends its pixels to the nearest bone too, ahead
+## of later outlines: the body inside a wing fan). A Dictionary (part -> outline)
+## is read in PARTS order.
+func setup(source: Image, joint_table: Dictionary, polys, accessory_table := {}) -> void:
 	src = source
 	src.convert(Image.FORMAT_RGBA8)
 	joints = {}
@@ -51,31 +64,153 @@ func setup(source: Image, joint_table: Dictionary, polys: Dictionary) -> void:
 		var v = joint_table[k]
 		if typeof(v) == TYPE_ARRAY and v.size() == 2:
 			joints[k] = Vector2(v[0], v[1])
-	var taken := PackedByteArray()
-	taken.resize(src.get_width() * src.get_height())
-	taken.fill(0)
+	accessories = accessory_table
+	var order := []
+	if typeof(polys) == TYPE_DICTIONARY:
+		for def in PARTS:
+			if polys.has(def[0]):
+				order.append([def[0], polys[def[0]]])
+	else:
+		order = polys
+	var outlines := []
+	for entry in order:
+		var pts := PackedVector2Array()
+		for p in entry[1]:
+			pts.append(p if typeof(p) == TYPE_VECTOR2 else Vector2(p[0], p[1]))
+		outlines.append([entry[0], pts, entry[2] if entry.size() > 2 else {}])
+	var w := src.get_width()
+	var h := src.get_height()
+	var imgs := {}
+	var names := []
 	for def in PARTS:
-		var name: String = def[0]
-		var poly := PackedVector2Array(polys.get(name, []))
-		var img := Image.create(src.get_width(), src.get_height(), false, Image.FORMAT_RGBA8)
+		names.append(def[0])
+	for name in accessories:
+		names.append(name)
+	for name in names:
+		var img := Image.create(w, h, false, Image.FORMAT_RGBA8)
 		img.fill(Color(0, 0, 0, 0))
-		if poly.size() >= 3:
-			for y in src.get_height():
-				for x in src.get_width():
-					var i := y * src.get_width() + x
-					if taken[i] == 1:
-						continue
-					var c := src.get_pixel(x, y)
-					if c.a <= 0.0:
-						continue
-					if Geometry2D.is_point_in_polygon(Vector2(x + 0.5, y + 0.5), poly):
-						img.set_pixel(x, y, c)
-						taken[i] = 1
-		parts[name] = {"img": img, "big": scale2x(scale2x(img)), "pivot": joints[def[1]], "child": joints[def[2]],
+		imgs[name] = img
+	for y in h:
+		for x in w:
+			var c := src.get_pixel(x, y)
+			if c.a <= 0.0:
+				continue
+			var q := Vector2(x + 0.5, y + 0.5)
+			var owner := ""
+			for o in outlines:
+				if Geometry2D.is_point_in_polygon(q, o[1]) and _passes(c, o[2]):
+					owner = o[0]
+					break
+			if owner == "" or owner == "_bone":
+				owner = _nearest_bone(q)
+			if imgs.has(owner):
+				imgs[owner].set_pixel(x, y, c)
+	for name in imgs:
+		_clean(imgs[name])
+	for def in PARTS:
+		var img: Image = imgs[def[0]]
+		parts[def[0]] = {"img": img, "big": scale2x(scale2x(img)), "pivot": joints[def[1]], "child": joints[def[2]],
 				"layer": def[3]}
+	for name in accessories:
+		var a: Dictionary = accessories[name]
+		var hinge := Vector2(a.hinge[0], a.hinge[1])
+		var img: Image = imgs[name]
+		if a.has("fill"):
+			_fill(img, a.fill, Color(a.get("fill_color", "000000")))
+		parts[name] = {"img": img, "big": scale2x(scale2x(img)), "pivot": hinge, "child": hinge + Vector2(0, 10),
+				"layer": a.layer}
 
 
-## Pixels of the drawing not claimed by any part polygon (to check the cut).
+## Drops outline pixels left over from a neighbouring part (dark pixels touching none
+## of this part's colour) and specks of 1-2 pixels, which would otherwise trail behind
+## a moving part.
+static func _clean(img: Image) -> void:
+	var w := img.get_width()
+	var h := img.get_height()
+	var src: Image = img.duplicate()
+	for y in h:
+		for x in w:
+			var c := src.get_pixel(x, y)
+			if c.a <= 0.0 or c.v > 0.16:
+				continue
+			var keep := false
+			for o in [Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1)]:
+				var q: Vector2i = Vector2i(x, y) + o
+				if q.x >= 0 and q.y >= 0 and q.x < w and q.y < h:
+					var n := src.get_pixelv(q)
+					if n.a > 0.0 and n.v > 0.16:
+						keep = true
+						break
+			if not keep:
+				img.set_pixel(x, y, Color(0, 0, 0, 0))
+	var seen := PackedByteArray()
+	seen.resize(w * h)
+	seen.fill(0)
+	for y in h:
+		for x in w:
+			if seen[y * w + x] == 1 or img.get_pixel(x, y).a <= 0.0:
+				continue
+			var comp: Array[Vector2i] = []
+			var stack: Array[Vector2i] = [Vector2i(x, y)]
+			seen[y * w + x] = 1
+			while not stack.is_empty():
+				var p: Vector2i = stack.pop_back()
+				comp.append(p)
+				for dy in [-1, 0, 1]:
+					for dx in [-1, 0, 1]:
+						var q := p + Vector2i(dx, dy)
+						if q.x < 0 or q.y < 0 or q.x >= w or q.y >= h or seen[q.y * w + q.x] == 1:
+							continue
+						if img.get_pixelv(q).a > 0.0:
+							seen[q.y * w + q.x] = 1
+							stack.append(q)
+			if comp.size() <= 2:
+				for p in comp:
+					img.set_pixelv(p, Color(0, 0, 0, 0))
+
+
+## The hidden part of an accessory (a cape's top behind the body): empty pixels inside
+## the `fill` outline take `col`, so the piece stays whole when it swings out.
+static func _fill(img: Image, poly: Array, col: Color) -> void:
+	var pts := PackedVector2Array()
+	for p in poly:
+		pts.append(Vector2(p[0], p[1]))
+	for y in img.get_height():
+		for x in img.get_width():
+			if img.get_pixel(x, y).a <= 0.0 and Geometry2D.is_point_in_polygon(Vector2(x + 0.5, y + 0.5), pts):
+				img.set_pixel(x, y, col)
+
+
+## Colour filter of an outline: {"hue": [lo, hi], "sat": min} keeps the pixels of that
+## hue range (a purple cape behind a blue body), {"dark": v} also keeps outline-dark ones.
+static func _passes(c: Color, f: Dictionary) -> bool:
+	if f.is_empty():
+		return true
+	if f.has("dark") and c.v <= float(f.dark):
+		return true
+	if f.has("hue"):
+		var h: Array = f.hue
+		var in_hue := c.h >= float(h[0]) and c.h <= float(h[1]) if float(h[0]) <= float(h[1]) else (c.h >= float(h[0]) or c.h <= float(h[1]))
+		return in_hue and c.s >= float(f.get("sat", 0.0)) and c.v >= float(f.get("val", 0.0))
+	return false
+
+
+func _nearest_bone(q: Vector2) -> String:
+	var best := "torso"
+	var bd := INF
+	for def in PARTS:
+		var a: Vector2 = joints[def[1]]
+		var b: Vector2 = joints[def[2]]
+		if def[0] == "head":
+			b = a + (b - a) * 2.0
+		var d: float = q.distance_to(Geometry2D.get_closest_point_to_segment(q, a, b)) / float(BONE_REACH[def[0]])
+		if d < bd:
+			bd = d
+			best = def[0]
+	return best
+
+
+## Pixels of the drawing not claimed by any part (to check the cut).
 func leftovers() -> int:
 	var n := 0
 	for y in src.get_height():

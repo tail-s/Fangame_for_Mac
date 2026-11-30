@@ -335,8 +335,14 @@ func _draw_head(at: Vector2) -> void:
 	if id == "ix":
 		# IX's sheet is 2x art (128x112 cells, one row per armor): a 2x window, drawn
 		# at icon size (the HUD layer is itself scaled 2x, so every texel shows).
-		row = maxi(HEAD_ROWS.find(SpriteVisual._sheet_row(loadout.get("head", "neutral"), HEAD_ROWS)), 0)
-		src = Rect2(Vector2(IX_HEAD_CROP) + Vector2(0, row * IX_CELL_H), Vector2(ICON * 2))
+		var armor := SpriteVisual._sheet_row(loadout.get("head", "neutral"), HEAD_ROWS)
+		row = maxi(HEAD_ROWS.find(armor), 0)
+		# Each armor drawing has its own build: the sheet records where its face is.
+		var faces: Dictionary = SpriteVisual.sheet("ix").meta.get("faces", {})
+		var crop: Vector2 = Vector2(IX_HEAD_CROP)
+		if faces.has(armor):
+			crop = Vector2(faces[armor][0], faces[armor][1])
+		src = Rect2(crop + Vector2(0, row * IX_CELL_H), Vector2(ICON * 2))
 	else:
 		src.position.y += row * SHEET_CELL_H
 	_gauges.draw_texture_rect_region(tex, Rect2(at, Vector2(ICON)), src)

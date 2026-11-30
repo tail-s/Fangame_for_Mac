@@ -184,4 +184,16 @@ static func build() -> Dictionary:
 		stand({"root": Vector2(0, 0.6), "lean": 0.04}),
 		stand({}),
 	], 12.0, false)
+	# Cape / coat swing per animation (radians backwards; falling lifts it up).
+	var flow := {"run_start": [0.3, 0.45], "jump": [0.1, 0.35, 0.45], "apex": [0.7], "fall": [1.7, 1.9],
+			"land": [0.5, 0.2], "dash": [1.15, 1.2], "air_dash": [1.25], "wall_slide": [1.5, 1.6], "wall_kick": [0.8],
+			"hurt": [-0.25, -0.15], "fly": [0.45, 0.55], "glide": [1.0], "rush": [1.35], "dive_rise": [-0.1],
+			"dive": [2.3], "dash_start": [0.2, 0.8], "dash_end": [0.6, 0.25], "victory": [0.1, 0.15, 0.12]}
+	for name in flow:
+		var fr: Array = anims[name].frames
+		for i in fr.size():
+			frames[fr[i]]["flow"] = flow[name][mini(i, flow[name].size() - 1)]
+	var rf: Array = anims.run.frames
+	for i in rf.size():
+		frames[rf[i]]["flow"] = 0.5 + 0.08 * sin(float(i) / rf.size() * TAU * 2.0)
 	return {"frames": frames, "anims": anims}

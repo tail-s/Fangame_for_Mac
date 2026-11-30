@@ -274,7 +274,7 @@ func _apply() -> void:
 			if character == "ix":
 				row = maxi(variants.find(part_armor.get("arm", "neutral")), 0)
 			_arm.region_rect = Rect2(arm_index * ex.cell[0], row * ex.cell[1], ex.cell[0], ex.cell[1])
-			var sh: Array = meta.shoulder[frame]
+			var sh: Array = _shoulder_table()[frame]
 			_arm.position = Vector2(sh[0], sh[1]) - Vector2(ex.origin[0], ex.origin[1])
 	if _mini != null:
 		_mini.visible = is_mini
@@ -461,17 +461,33 @@ func _tint(p) -> void:
 	_mat.set_shader_parameter("amount", amount)
 
 
+## Near-shoulder positions per frame (IX: of the armor worn on the arm, since every
+## armor drawing has its own build).
+func _shoulder_table() -> Array:
+	var meta: Dictionary = _sheet.meta
+	if character == "ix" and meta.has("shoulders"):
+		var v := _sheet_row(part_armor.get("arm", "neutral"), meta.variants)
+		if meta.shoulders.has(v):
+			return meta.shoulders[v]
+	return meta.shoulder
+
+
 func _shoulder() -> Vector2:
-	var sh: Array = _sheet.meta.shoulder[frame]
+	var sh: Array = _shoulder_table()[frame]
 	return Vector2(sh[0] * _f, sh[1]) / _res
 
 
-## Muzzle of IX's buster (local, facing applied).
+## Muzzle of IX's buster (local, facing applied): the fist, or Ranger's rifle muzzle.
 func muzzle() -> Vector2:
 	var meta: Dictionary = _sheet.meta
 	if not meta.extras.has("buster"):
 		return Vector2(13 * _f, -15)
-	var tip: Array = meta.extras.buster.tip
+	var ex: Dictionary = meta.extras.buster
+	var tip: Array = ex.tip
+	var tips: Dictionary = ex.get("tips", {})
+	var v := _sheet_row(part_armor.get("arm", "neutral"), meta.variants)
+	if character == "ix" and tips.has(v):
+		tip = tips[v]
 	return _shoulder() + Vector2(tip[0] * _f, tip[1]) / _res
 
 
@@ -519,7 +535,7 @@ func _draw() -> void:
 		"nova":
 			_draw_nova_aura(t, strobe)
 		"skybreaker", "dive":
-			_draw_sky_breaker(int(p.special_phase))
+			_draw_sky_breaker(int(p.special_phase), special == "dive")
 	if _field(p, "barrier_timer", 0.0) > 0.0:
 		_draw_barrier(t, float(p.barrier_timer))
 	if p.flying or _field(p, "hovering", false):
@@ -616,12 +632,17 @@ func _draw_nova_aura(t: float, strobe: bool) -> void:
 
 ## Sky Breaker: wings flare open on the rise, a lance of light rides the dive,
 ## and a ring of air spreads from the landing.
-func _draw_sky_breaker(phase: int) -> void:
-	var blue: Array = ArmorFx.energy("aero")
+func _draw_sky_breaker(phase: int, brave := false) -> void:
+	# Brave armor (cape, no wings): violet light and a raised blade instead of wings.
+	var blue: Array = ArmorFx.energy("brave" if brave else "aero")
 	match phase:
 		0:
 			var k := clampf(_sp_t / 0.2, 0.0, 1.0)
 			var ease := 1.0 - (1.0 - k) * (1.0 - k)
+			if brave:
+				_blade(_v(5, -22), Vector2(0.15 * _f, -1), 30.0 * (0.4 + 0.6 * ease), 3.6, blue)
+				_blade(_v(5, -22), Vector2(0.15 * _f, -1), 22.0 * (0.4 + 0.6 * ease), 1.6, blue, 1.0)
+				return
 			# Far wing (faint, leaning forward), then the near wing's three blades fanning back.
 			for i in 2:
 				var a := 0.2 + i * 0.4

@@ -9,6 +9,7 @@ extends RefCounted
 ##   fh fk ff   far leg
 ##   ns ne      near shoulder / elbow bend      fs fe   far arm
 ##   wing       0..1 wing spread (Aero / Ultimate body)
+##   flow       cape / coat swing backwards in radians (speed, falling)
 
 const THIGH := 5.5
 const SHIN := 5.5
@@ -38,6 +39,11 @@ var near_hx := 0.6
 var far_hx := -0.6
 ## Multiplies the x of IK ankle targets (wider stance and stride for longer legs).
 var stance := 1.0
+## Arm bones, neck and hip height below the pelvis (a drawing can bring its own).
+var upper := UPPER
+var fore := FORE
+var neck := NECK
+var hip_y := 0.5
 
 ## Heroic build: longer legs that stay a little bent when standing (pelvis lower
 ## than the full leg length), a longer torso and broad shoulders with the near
@@ -71,10 +77,10 @@ func joints(pose: Dictionary, origin: Vector2) -> Dictionary:
 	var up := Vector2(0, -1).rotated(lean)
 	j.up = up
 	j.neck = j.pelvis + up * torso * s
-	j.head = j.neck + Vector2(0, -1).rotated(j.head_angle) * NECK * s
+	j.head = j.neck + Vector2(0, -1).rotated(j.head_angle) * neck * s
 	for side in ["n", "f"]:
 		var hx := near_hx if side == "n" else far_hx
-		var hip: Vector2 = j.pelvis + Vector2(hx, 0.5) * s
+		var hip: Vector2 = j.pelvis + Vector2(hx, hip_y) * s
 		var knee: Vector2
 		var ankle: Vector2
 		var ka: float
@@ -109,12 +115,13 @@ func joints(pose: Dictionary, origin: Vector2) -> Dictionary:
 		var shoulder: Vector2 = j.pelvis + (up * (torso - shoulder_drop) + up.orthogonal() * -sx) * s
 		var sa: float = lean + pose.get(side + "s", 0.0)
 		var ea: float = sa + pose.get(side + "e", 0.0)
-		var elbow := shoulder + limb_dir(sa) * UPPER * s
-		var hand := elbow + limb_dir(ea) * FORE * s
+		var elbow := shoulder + limb_dir(sa) * upper * s
+		var hand := elbow + limb_dir(ea) * fore * s
 		j[side + "_shoulder"] = shoulder
 		j[side + "_elbow"] = elbow
 		j[side + "_hand"] = hand
 		j[side + "_fore_angle"] = ea
 	j.wing = pose.get("wing", 0.0)
+	j.flow = pose.get("flow", 0.0)
 	j.scale = s
 	return j
