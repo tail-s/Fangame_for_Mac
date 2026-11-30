@@ -903,7 +903,8 @@ func _start_special(kind: String) -> void:
 		shot.family = "ranger"
 		shot.make_rifle(3)
 		shot.source = self
-		shot.position = position + Vector2(MUZZLE.x * visual_facing(), MUZZLE.y)
+		shot.reach = shot_reach()
+		shot.position = shot_origin(visual_facing(), 3.0)
 		get_parent().add_child(shot)
 		shoot_pose_timer = 0.4
 		notice.emit("LOCK-ON SNIPE")
@@ -1079,11 +1080,48 @@ func _wall_kick() -> void:
 	hovering = false
 
 
+## Where IX's shots leave (parent space): the drawn muzzle of the frame on screen —
+## the buster fist, or Ranger's rifle — so every armor's shots line up with its arm.
+## MUZZLE is the fallback without a sprite. `half_h` is half the shot's height.
+func shot_origin(dir: int, half_h := 2.0) -> Vector2:
+	var m := MUZZLE
+	if visual != null and visual.has_method("muzzle_right"):
+		m = visual.muzzle_right()
+	return clear_point(Vector2(0, -8), Vector2(m.x * dir, m.y), half_h + 1.0)
+
+
+## How far below the muzzle IX's shots still hit enemies: down to the old shot line
+## (MUZZLE), which the game's enemies and bosses were sized for.
+func shot_reach() -> float:
+	if visual != null and visual.has_method("muzzle_right"):
+		return maxf(MUZZLE.y - visual.muzzle_right().y, 0.0)
+	return 0.0
+
+
+## A point for a shot to start at: `to` (local), or, when the level is in the way
+## between `from` (inside the body) and `to` (a low ceiling over the muzzle, a wall
+## right in front of it), the last free point before it, `margin` short of the wall.
+func clear_point(from: Vector2, to: Vector2, margin: float) -> Vector2:
+	var a := global_position + from
+	var b := global_position + to
+	var reach := (b - a).normalized() * margin
+	if is_inside_tree():
+		var query := PhysicsRayQueryParameters2D.create(a, b + reach, Layers.WORLD)
+		var hit := get_world_2d().direct_space_state.intersect_ray(query)
+		if not hit.is_empty():
+			var free: Vector2 = hit.position - reach
+			# Never behind the starting point.
+			if (free - a).dot(b - a) < 0.0:
+				free = a
+			return position + (free - global_position)
+	return position + to
+
+
 func _fire(level: int) -> void:
 	if level == 0 and get_tree().get_nodes_in_group("player_shot_small").size() >= int(stats.get("max_small_shots", max_small_shots)):
 		return
 	var dir := visual_facing()
-	var origin := position + Vector2(MUZZLE.x * dir, MUZZLE.y)
+	var origin := shot_origin(dir, PlayerShot.SIZES[level].y * 0.5)
 	var angles := [0.0]
 	if level > 0 and stats.spread:
 		angles = [0.0, -SPREAD_ANGLE, SPREAD_ANGLE]
@@ -1098,6 +1136,7 @@ func _fire(level: int) -> void:
 		shot.family = armor_family("arm")
 		if stats.weapon == "rifle":
 			shot.make_rifle(level)
+		shot.reach = shot_reach()
 		shot.position = origin
 		get_parent().add_child(shot)
 	Autoloads.sfx(["shoot", "shoot_mid", "shoot_full"][level])
@@ -1120,7 +1159,8 @@ func _fire_weapon(id: String) -> void:
 	elif id == "pulse_ring":
 		shot.position = position + Vector2(0, -14)
 	else:
-		shot.position = position + Vector2(MUZZLE.x * dir, MUZZLE.y)
+		shot.reach = shot_reach()
+		shot.position = shot_origin(dir, 5.0)
 	get_parent().add_child(shot)
 	shoot_pose_timer = 0.3
 

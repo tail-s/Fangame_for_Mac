@@ -33,6 +33,9 @@ var bounces := 2
 var radius := 4.0
 var source = null
 var _t := 0.0
+## Extra depth below the shot (px): weapons fired from IX's drawn muzzle keep the old,
+## lower shot line in reach (see player_shot.gd). Set before the shot enters the tree.
+var reach := 0.0
 var _last_hit := {}
 var _shape: CollisionShape2D
 var _done := false
@@ -81,6 +84,9 @@ func _ready() -> void:
 		"pulse_ring", "gravity_wing", "plasma":
 			var circle := CircleShape2D.new()
 			circle.radius = {"pulse_ring": 4.0, "gravity_wing": 10.0, "plasma": 12.0}[kind]
+			if kind == "gravity_wing":
+				circle.radius += reach * 0.5
+				_shape.position = Vector2(0, reach * 0.5)
 			_shape.shape = circle
 		_:
 			var rect := RectangleShape2D.new()
@@ -94,6 +100,9 @@ func _ready() -> void:
 					rect.size = Vector2(12, 10)
 				_:
 					rect.size = Vector2(8, 6)
+			if kind != "heat_mirage":
+				rect.size.y += reach
+				_shape.position = Vector2(0, reach * 0.5)
 			_shape.shape = rect
 	add_child(_shape)
 

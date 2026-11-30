@@ -43,6 +43,7 @@ func _run_all() -> void:
 	await test_charge_levels()
 	await test_iframes()
 	await test_shot_hits_wall()
+	await test_shot_origin()
 	await test_hazards()
 	await test_air_dash()
 	await test_flight()
@@ -94,6 +95,40 @@ func test_shot_hits_wall() -> void:
 	p.in_shoot = false
 	await _frames(25)
 	_check(_count_shots(0) == 0, "tap shot stops at a wall (moving Area2D vs StaticBody2D)")
+	await _free(w)
+
+
+## Shots leave the drawn weapon: IX's from the buster fist of the armor worn (well
+## above the old shot line, which stays in reach for short enemies), ECHO's from the
+## pistol barrel.
+func test_shot_origin() -> void:
+	var w := _world([FLOOR])
+	var p = await _grounded(w)
+	await _frames(3)
+	var m: Vector2 = p.visual.muzzle_right()
+	p.in_shoot = true
+	await _frames(2)
+	p.in_shoot = false
+	var shot = null
+	for s in get_nodes_in_group("player_shot"):
+		shot = s
+	_check(shot != null and absf(shot.position.y - (p.position.y + m.y)) < 1.5 and m.y < -20.0,
+			"IX's shot leaves the drawn buster (muzzle %s)" % str(m))
+	_check(shot != null and absf(shot.reach - (p.MUZZLE.y - m.y)) < 1.5, "IX's shot keeps the old shot line in reach")
+	await _free(w)
+	w = _world([FLOOR])
+	p = await _grounded(w)
+	p.setup_party(["echo"], 16)
+	await _frames(3)
+	var want: Vector2 = p.attack.muzzle(Vector2(p.visual_facing(), 0))
+	p.in_shoot = true
+	await _frames(2)
+	p.in_shoot = false
+	shot = null
+	for s in get_nodes_in_group("echo_shot"):
+		shot = s
+	_check(shot != null and absf(shot.position.y - (p.position.y + want.y)) < 1.5 and absf(want.y + 15.0) < 3.0,
+			"ECHO's shot leaves the pistol barrel (muzzle %s)" % str(want))
 	await _free(w)
 
 

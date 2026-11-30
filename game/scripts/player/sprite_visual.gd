@@ -123,7 +123,7 @@ func _ready() -> void:
 		_mini.visible = false
 	_aura = Sprite2D.new()
 	_aura.region_enabled = true
-	_aura.position = Vector2(0, -16)
+	_aura.position = _body_centre() + Vector2(0, -2)
 	_aura.visible = false
 	add_child(_aura)
 	_front = Node2D.new()
@@ -347,7 +347,7 @@ func _effects(p, delta: float, prev_anim: String) -> void:
 		var atk = _field(p, "attack", null)
 		if st > _prev_shoot + 0.01 and atk != null and not _field(p, "mini", false):
 			var aim: Vector2 = atk.aim()
-			_spawn("muzzle_echo", Vector2(0, -15) + aim * 11.0, false, 26.0)
+			_spawn("muzzle_echo", atk.muzzle(aim), false, 26.0)
 		_prev_shoot = st
 		var form: String = atk.form if atk != null else ""
 		if form != _echo_form:
@@ -477,18 +477,37 @@ func _shoulder() -> Vector2:
 	return Vector2(sh[0] * _f, sh[1]) / _res
 
 
-## Muzzle of IX's buster (local, facing applied): the fist, or Ranger's rifle muzzle.
-func muzzle() -> Vector2:
+## Middle of the drawn body (local): effects centred on the character use it. IX's 2x
+## drawings stand about 48 px tall, the 1x characters about 32.
+func _body_centre() -> Vector2:
+	return Vector2(0, -24) if _res > 1.0 else Vector2(0, -14)
+
+
+## Near shoulder of the frame on screen, facing right (local to the player).
+func shoulder_right() -> Vector2:
+	var sh: Array = _shoulder_table()[frame]
+	return Vector2(sh[0], sh[1]) / _res
+
+
+## Muzzle of IX's buster for the frame on screen, facing right (local to the player):
+## the fist, or Ranger's rifle muzzle. Shots leave from here (player.gd shot_origin()).
+func muzzle_right() -> Vector2:
 	var meta: Dictionary = _sheet.meta
 	if not meta.extras.has("buster"):
-		return Vector2(13 * _f, -15)
+		return Vector2(13, -15)
 	var ex: Dictionary = meta.extras.buster
 	var tip: Array = ex.tip
 	var tips: Dictionary = ex.get("tips", {})
 	var v := _sheet_row(part_armor.get("arm", "neutral"), meta.variants)
 	if character == "ix" and tips.has(v):
 		tip = tips[v]
-	return _shoulder() + Vector2(tip[0] * _f, tip[1]) / _res
+	return shoulder_right() + Vector2(tip[0], tip[1]) / _res
+
+
+## The same muzzle with the facing applied.
+func muzzle() -> Vector2:
+	var m := muzzle_right()
+	return Vector2(m.x * _f, m.y)
 
 
 static func _field(p, key: String, fallback):
@@ -551,14 +570,18 @@ func _draw_barrier(t: float, left: float) -> void:
 	var fade := clampf(left / 0.5, 0.0, 1.0)
 	if left < 0.5 and Autoloads.flashes() and int(t * 20.0) % 2 == 0:
 		fade *= 0.4
-	var centre := Vector2(0, -14)
-	var r := 20.0
+	# The dome encloses the drawn body (IX's 2x drawings stand taller).
+	var tall := _res > 1.0
+	var centre := _body_centre()
+	var r := 27.0 if tall else 20.0
+	var rows := 5 if tall else 3
+	var cols := 7 if tall else 5
 	draw_circle(centre, r, Color(c[1], 0.12 * fade))
 	PixelArt.ring(self, centre, r - 1.0, r, Color(c[2], 0.75 * fade))
-	# Hex mesh: two offset rows of small hexagons inside the dome.
-	for row in 3:
-		for col in 5:
-			var hc := centre + Vector2(-12.0 + col * 6.0 + (row % 2) * 3.0, -8.0 + row * 6.0)
+	# Hex mesh: offset rows of small hexagons inside the dome.
+	for row in rows:
+		for col in cols:
+			var hc := centre + Vector2(-(cols - 1) * 3.0 + col * 6.0 + (row % 2) * 3.0, -(rows - 1) * 3.0 - 2.0 + row * 6.0)
 			if hc.distance_to(centre) > r - 4.0:
 				continue
 			var pts := PackedVector2Array()

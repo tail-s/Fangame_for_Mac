@@ -34,6 +34,11 @@ var family := "neutral"
 ## Ranger armor rifle: 0 bolt, 1 piercing bolt, 2 sniper beam, 3 LOCK-ON SNIPE special.
 var rifle := -1
 var life := 1.3
+## Extra hit depth below the bullet, enemies only (px). IX is drawn taller than the
+## game's targets were sized for: its shots leave the drawn muzzle, above the old shot
+## line, and this keeps everything that line could hit in reach. The level itself only
+## stops the visible bullet. Set before the shot enters the tree.
+var reach := 0.0
 var _start := Vector2.ZERO
 var source = null
 var _t := 0.0
@@ -123,6 +128,18 @@ func _ready() -> void:
 	add_to_group("player_shot")
 	_start = position
 	body_entered.connect(_on_body_entered)
+	if reach > 0.0:
+		var low := Area2D.new()
+		low.collision_layer = 0
+		low.collision_mask = Layers.ENEMY
+		var lcs := CollisionShape2D.new()
+		var lrect := RectangleShape2D.new()
+		lrect.size = Vector2(rect.size.x, rect.size.y + reach)
+		lcs.shape = lrect
+		lcs.position = Vector2(0, reach * 0.5)
+		low.add_child(lcs)
+		add_child(low)
+		low.body_entered.connect(_on_body_entered)
 
 
 func _physics_process(delta: float) -> void:

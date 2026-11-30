@@ -84,6 +84,19 @@ func aim() -> Vector2:
 	return Vector2(f, 0)
 
 
+## Barrel tip of the pistol arm (local to the player) for an aim: the near shoulder of
+## the frame on screen, the dropped elbow, the hand and the gun along the aim — the
+## same arm tools/sprites/echo_model.gd draws, so shots leave the drawn barrel.
+func muzzle(dir: Vector2) -> Vector2:
+	var f: int = p.visual_facing()
+	var d := Vector2(dir.x * f, dir.y)
+	var sh := Vector2(-3.0, -21.0)
+	if p.visual != null and p.visual.has_method("shoulder_right"):
+		sh = p.visual.shoulder_right()
+	var m: Vector2 = sh + d.rotated(1.3) * 5.8 + d * 12.5
+	return Vector2(m.x * f, m.y)
+
+
 func _fire() -> void:
 	if p.get_tree().get_nodes_in_group("echo_shot").size() >= MAX_SHOTS:
 		return
@@ -92,7 +105,7 @@ func _fire() -> void:
 	for a in spread:
 		var shot := PlayerShot.new()
 		shot.setup_vector("echo", dir.rotated(a), p)
-		shot.position = p.position + Vector2(0, -15) + dir * 11.0
+		shot.position = p.clear_point(Vector2(0, -15), muzzle(dir), 3.0)
 		p.get_parent().add_child(shot)
 	_fire_cd = 0.14 if form == "turret" else 0.09
 	Autoloads.sfx("shoot", 1.25)
@@ -102,7 +115,7 @@ func _fire() -> void:
 func _fire_copy_round() -> void:
 	var shot := PlayerShot.new()
 	shot.setup_vector("copy", Vector2(p.visual_facing(), 0), p)
-	shot.position = p.position + Vector2(11 * p.visual_facing(), -15)
+	shot.position = p.clear_point(Vector2(0, -15), muzzle(Vector2(p.visual_facing(), 0)), 5.0)
 	p.get_parent().add_child(shot)
 	_copy_cd = 0.8
 	Autoloads.sfx("shoot_mid", 1.1)
