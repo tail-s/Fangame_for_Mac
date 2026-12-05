@@ -67,6 +67,7 @@ func _ready() -> void:
 	_build_backdrop()
 	Game.loadout_changed.connect(_on_loadout_changed)
 	Game.settings_changed.connect(_on_settings_changed)
+	Game.view_changed.connect(_on_view_changed)
 	Audio.music_finished.connect(_on_music_finished)
 	for arg in OS.get_cmdline_user_args():
 		if (arg.begins_with("--autoshot=") or arg.begins_with("--gallery=") or arg.begins_with("--portraits=")
@@ -74,6 +75,8 @@ func _ready() -> void:
 			Game.save_enabled = false
 			Game.new_game()
 			Game.silent = true  # automated runs open a window: keep them silent
+			# ... and never fullscreen: a fixed 1536x864 window, or `--view=WxH`.
+			Game.pin_window()
 			Game.apply_settings()
 			var shot := Autoshot.new()
 			shot.gallery = arg.begins_with("--gallery=")
@@ -86,6 +89,7 @@ func _ready() -> void:
 		if arg == "--flowcheck" or arg == "--perfcheck":
 			Game.save_enabled = false
 			Game.new_game()
+			Game.pin_window()
 			Game.load_settings()
 			var check := FlowCheck.new()
 			check.main = self
@@ -105,7 +109,8 @@ func _process(delta: float) -> void:
 	if _shake_time > 0.0:
 		_shake_time = maxf(_shake_time - delta, 0.0)
 		var k := _shake_strength * _shake_time / _shake_total
-		_cam.offset = Vector2(randf_range(-k, k), randf_range(-k, k)).round()
+		# Not rounded to whole units: the canvas scrolls by device pixels.
+		_cam.offset = Vector2(randf_range(-k, k), randf_range(-k, k))
 	elif _cam.offset != Vector2.ZERO:
 		_cam.offset = Vector2.ZERO
 
@@ -133,7 +138,7 @@ func _look_ahead(delta: float) -> void:
 	if not _in_boss:
 		want = player.facing * (28.0 if player.is_dashing() else (18.0 if absf(player.velocity.x) > 1.0 else 10.0))
 	_look_x = lerpf(_look_x, want, 1.0 - exp(-3.5 * delta))
-	_cam.position.x = roundf(_look_x)
+	_cam.position.x = _look_x
 
 
 ## Screen shake (off when the "shake" option is off). Called through the "shaker" group.
@@ -178,10 +183,20 @@ func _physics_process(delta: float) -> void:
 
 # --- screens ----------------------------------------------------------------------
 
-## Without a stage camera the world (title backdrop, menus' parallax) is still drawn
-## at RES_SCALE with the 384x216 game area at the origin.
+## Without a stage camera (title, menus) the world shows its 384x216 design frame
+## centred in the view, like the menu layers: world coordinates are design-frame
+## coordinates there, and Game.cover_rect() is the visible part of the world.
 func _reset_view() -> void:
-	get_viewport().canvas_transform = Transform2D(0.0, Vector2(Game.RES_SCALE, Game.RES_SCALE), 0.0, Vector2.ZERO)
+	get_viewport().canvas_transform = Transform2D(0.0, Game.frame_offset())
+
+
+## The window changed (resize, fullscreen): refit whatever was sized from the view.
+func _on_view_changed() -> void:
+	if level != null and _cam != null and is_instance_valid(_cam):
+		_fit_camera()
+		_cam.reset_smoothing()
+	else:
+		_reset_view()
 
 
 func show_title() -> void:
@@ -204,9 +219,6 @@ func show_title() -> void:
 # --- options (GDD §8-2 phase 6: accessibility) --------------------------------------
 
 const OPTION_IDS := ["music", "sfx", "difficulty", "shake", "flashes", "fullscreen", "window", "timer"]
-## Window size choices (Game.WINDOW_SIZES) in the order the option cycles.
-const WINDOW_ORDER := ["1080p", "2k", "4k"]
-const WINDOW_NAME := {"1080p": "1080p (1536×864)", "2k": "2K (2304×1296)", "4k": "4K (3072×1728)"}
 
 
 func show_options(back: Callable) -> void:
@@ -238,14 +250,22 @@ func _option_row(id: String) -> Array:
 			return ["밝은 깜박임   ◀ %s ▶" % ("켜기" if s.flashes else "줄이기"),
 					"피격 섬광·번개 등 밝은 깜박임을 줄입니다"]
 		"fullscreen":
-			return ["전체 화면   ◀ %s ▶" % ("켜기" if s.fullscreen else "끄기"), "창 모드 / 전체 화면 (모니터를 꽉 채움)"]
+			return ["전체 화면   ◀ %s ▶" % ("켜기" if s.fullscreen else "끄기"),
+					"화면 해상도 그대로 꽉 채웁니다 (끄면 창 모드)"]
 		"window":
-			return ["창 크기   ◀ %s ▶" % WINDOW_NAME.get(s.get("window", "1080p"), "1080p"),
-					"창 모드일 때의 크기 (화면보다 크면 맞춰 줄임)"]
+			return ["창 크기   ◀ %s ▶" % _window_label(s.get("window", Game.WINDOW_DEFAULT)),
+					"창 모드일 때의 크기 — 지금 화면에서 쓸 수 있는 영역 기준"]
 		"timer":
 			return ["기록 타이머   ◀ %s ▶" % ("켜기" if s.get("timer", false) else "끄기"),
 					"스테이지 클리어 시간을 화면에 표시합니다 (도전용, 기록은 언제나 저장)"]
 	return [id, ""]
+
+
+## "최대 (2940×1632)": a windowed preset (Game.WINDOW_PRESETS) and its size on this screen.
+func _window_label(id: String) -> String:
+	var label: String = Game.WINDOW_NAME.get(id, id)
+	var size: Vector2i = Game.window_preset_size(id)
+	return label if size == Vector2i.ZERO else "%s (%d×%d)" % [label, size.x, size.y]
 
 
 func _bar(v: int) -> String:
@@ -263,8 +283,8 @@ func _on_option_adjust(id: String, dir: int) -> void:
 			var i := Game.DIFFICULTIES.find(s.difficulty)
 			Game.set_setting(id, Game.DIFFICULTIES[clampi(i + dir, 0, Game.DIFFICULTIES.size() - 1)])
 		"window":
-			var w := WINDOW_ORDER.find(s.get("window", "1080p"))
-			Game.set_setting(id, WINDOW_ORDER[posmod(w + dir, WINDOW_ORDER.size())])
+			var w: int = Game.WINDOW_ORDER.find(s.get("window", Game.WINDOW_DEFAULT))
+			Game.set_setting(id, Game.WINDOW_ORDER[posmod(w + dir, Game.WINDOW_ORDER.size())])
 		"shake", "flashes", "fullscreen", "timer":
 			Game.set_setting(id, not s.get(id, false))
 			if id == "timer" and hud != null:
@@ -855,13 +875,11 @@ func load_level() -> void:
 	hud.set_core(player.core, Player.CORE_MAX)
 	hud.set_armor(Game.armor())
 
+	# Zoom 1: one canvas unit is one world unit, the window stretch does the scaling.
 	_cam = Camera2D.new()
-	_cam.zoom = Vector2(Game.RES_SCALE, Game.RES_SCALE)
 	_cam.position = Vector2(0, -16)
-	_set_camera_limits(Rect2(Vector2.ZERO, level.pixel_size()))
 	_cam.drag_vertical_enabled = true
-	_cam.drag_top_margin = 0.35
-	_cam.drag_bottom_margin = 0.1
+	_fit_camera()
 	_cam.process_callback = Camera2D.CAMERA2D_PROCESS_PHYSICS
 	player.add_child(_cam)
 	_cam.make_current()
@@ -935,6 +953,27 @@ func _leave_stage() -> void:
 	_in_boss = false
 
 
+## Vertical dead zone of the stage camera, in world units above / below the view
+## centre (0.35 and 0.1 of half the 216-unit design view).
+const CAM_DRAG_UP := 37.8
+const CAM_DRAG_DOWN := 10.8
+
+
+## Sizes the stage camera for the current view: the same dead zone in world units
+## whatever the view height, and limits = the whole map, or during a boss fight the
+## arena lock built for this view (Level.arena_camera).
+func _fit_camera() -> void:
+	if level == null or _cam == null or not is_instance_valid(_cam):
+		return
+	var view := Game.view_size()
+	_cam.drag_top_margin = minf(CAM_DRAG_UP / (view.y * 0.5), 1.0)
+	_cam.drag_bottom_margin = minf(CAM_DRAG_DOWN / (view.y * 0.5), 1.0)
+	if _in_boss and level.has_arena(_boss_kind):
+		_set_camera_limits(level.arena_camera(_boss_kind, view))
+	else:
+		_set_camera_limits(Rect2(Vector2.ZERO, level.pixel_size()))
+
+
 func _set_camera_limits(r: Rect2) -> void:
 	_cam.limit_left = int(r.position.x)
 	_cam.limit_top = int(r.position.y)
@@ -998,7 +1037,7 @@ func _on_boss_trigger(kind: String) -> void:
 	_boss_kind = kind
 	var arena: Dictionary = level.arenas[kind]
 	level.close_door(kind)
-	_set_camera_limits(arena.camera)
+	_fit_camera()
 	_cam.reset_smoothing()
 	player.control_lock = 1.6
 	boss = load(script_path).new()
@@ -1066,7 +1105,7 @@ func _on_hidden_defeated() -> void:
 	Game.mark_cleared("hidden_" + hid)
 	_in_boss = false
 	boss = null
-	_set_camera_limits(Rect2(Vector2.ZERO, level.pixel_size()))
+	_fit_camera()
 	level.open_door("hidden")
 	_reward_hidden(hid)
 	Audio.sfx("capsule")

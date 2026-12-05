@@ -67,6 +67,8 @@ var breakables: Array = []
 var lasers: Array = []
 ## kind -> {"rect": Rect2 (inner arena), "camera": Rect2, "spawn": Vector2,
 ##          "door": StaticBody2D, "door_rect": Rect2, "closed": bool}
+## "camera" is the lock rect of the 384x216 design view; the view is not always that
+## size, so the stage camera asks arena_camera(kind, view) instead.
 var arenas := {}
 var reveal := false
 var chunks: Array = []
@@ -432,13 +434,37 @@ func _compute_arena(kind: String, kx: int, ky: int) -> void:
 	while not blocked.call(kx, y1 + 1):
 		y1 += 1
 	var rect := Rect2(x0 * TILE, y0 * TILE, (x1 - x0 + 1) * TILE, (y1 - y0 + 1) * TILE)
-	var view := Vector2(384, 216)
-	var cam_pos := Vector2(rect.get_center().x - view.x / 2.0, rect.end.y + TILE * 2 - view.y)
 	var entry: Dictionary = arenas.get(kind, {"door": null, "door_rect": Rect2(), "closed": false})
 	entry["rect"] = rect
-	entry["camera"] = Rect2(cam_pos, view)
+	entry["camera"] = _arena_lock(rect, ARENA_VIEW)
 	entry["spawn"] = Vector2(kx * TILE + TILE / 2.0, ky * TILE + TILE / 2.0)
 	arenas[kind] = entry
+
+
+## The view boss rooms were designed for: a 22x11-tile arena plus its walls fills it.
+const ARENA_VIEW := Vector2(384, 216)
+
+
+## Camera lock rect for a boss arena seen through a view of `view` world units (the
+## live Game.view_size(), which is taller than the design view in fullscreen and
+## wider in a wide window). The arena keeps the framing of the design view: centred
+## sideways, its floor two tiles above the bottom edge; a taller view shows more of
+## the level above the room. The rect is kept inside the map, so a room close to the
+## map top shows the extra rows below its floor instead.
+func arena_camera(kind: String, view := ARENA_VIEW) -> Rect2:
+	if not has_arena(kind):
+		return Rect2(Vector2.ZERO, pixel_size())
+	var lock := _arena_lock(arenas[kind].rect, view)
+	var room := pixel_size() - view
+	# A view larger than the whole map (never on a 16:10 screen) is centred on it.
+	lock.position.x = clampf(lock.position.x, 0.0, room.x) if room.x >= 0.0 else room.x * 0.5
+	lock.position.y = clampf(lock.position.y, 0.0, room.y) if room.y >= 0.0 else room.y * 0.5
+	lock.position = lock.position.floor()
+	return lock
+
+
+func _arena_lock(rect: Rect2, view: Vector2) -> Rect2:
+	return Rect2(Vector2(rect.get_center().x - view.x / 2.0, rect.end.y + TILE * 2 - view.y), view)
 
 
 func _on_arena_trigger(body: Node, kind: String) -> void:

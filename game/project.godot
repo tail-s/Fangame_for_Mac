@@ -18,12 +18,13 @@ Audio="*res://scripts/audio/audio.gd"
 
 [display]
 
-window/size/viewport_width=768
-window/size/viewport_height=432
+window/size/viewport_width=384
+window/size/viewport_height=216
 window/size/window_width_override=1536
 window/size/window_height_override=864
-window/stretch/mode="viewport"
-window/stretch/scale_mode="integer"
+window/stretch/mode="canvas_items"
+window/stretch/aspect="expand"
+window/stretch/scale_mode="fractional"
 
 [layer_names]
 
@@ -49,3 +50,10 @@ renderer/rendering_method="gl_compatibility"
 renderer/rendering_method.mobile="gl_compatibility"
 environment/defaults/default_clear_color=Color(0.039, 0.075, 0.149, 1)
 viewport/transparent_background=true
+
+[shader_globals]
+
+px_per_unit={
+"type": "float",
+"value": 4.0
+}
