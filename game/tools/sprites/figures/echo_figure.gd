@@ -4,7 +4,7 @@ extends RefCounted
 ## chunky teal boots, a purple scarf trailing from the collar and a pistol in each
 ## hand (drawn in the forearm parts). The head is a three-quarter view with a face in
 ## the style of the 32-bit era hero art (FaceKit): spiky violet hair swept back, gold
-## goggles pushed up over it, a teal ear headset with a mic boom and violet eyes.
+## goggles pushed up over it, a teal ear headset and violet eyes.
 ## Coordinates are design units (2 per world unit); figure.gd renders them at density 6.
 
 const Figure = preload("res://tools/sprites/figures/figure.gd")
@@ -218,11 +218,9 @@ static func _head(f) -> void:
 	face["shadow"] = Figure._pv(at.call([[-9, -9], [9, -9], [9, -1.6], [4.6, -1.4], [3.0, -3.4], [1.3, -0.7],
 			[-0.4, -3.3], [-2.6, -1.7], [-3.6, -3.4], [-5.6, -0.4], [-9, -2.6]]))
 	FaceKit.draw(f.r, o, face)
-	# Teal headset: band over the crown, mic boom, angular ear cup with a violet light.
+	# Teal headset: band over the crown, angular ear cup with a violet light.
 	f.poly(at.call([[-8.9, -3.0], [-8.5, -6.8], [-6.0, -10.3], [-4.6, -9.6], [-6.9, -6.4], [-7.2, -3.0]]),
 			R.call(TEAL), {"bevel": 0.5})
-	f.limb(o + Vector2(-7.2, 2.2), o + Vector2(-2.9, 4.5), 0.9, 0.8, R.call(DARK), {"bevel": 0.3})
-	f.ellipse(o + Vector2(-2.6, 4.6), 0.8, 0.65, 0.4, R.call(PURPLE), {"bevel": 0.3, "line_w": 0.3})
 	f.poly(at.call([[-10.4, -3.0], [-7.2, -3.5], [-5.8, -1.4], [-6.0, 1.9], [-7.8, 3.3], [-10.4, 2.6], [-11.4, 0.0]]),
 			R.call(TEAL))
 	f.poly(at.call([[-9.8, -2.0], [-7.6, -2.4], [-6.9, -0.9], [-9.6, -0.5]]), R.call(PLATE), {"line": false, "bevel": 0.4})

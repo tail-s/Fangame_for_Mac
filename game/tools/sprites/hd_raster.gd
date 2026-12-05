@@ -35,7 +35,7 @@ var light := Vector2(0.55, -0.85).normalized()
 ## Outer outline takes a deep shade of the colour it wraps (32-bit sprite style).
 var selout := true
 ## Default widths in design units.
-var outline_w := 0.85
+var outline_w := 0.75
 var line_w := 0.5
 var bevel_w := 1.25
 

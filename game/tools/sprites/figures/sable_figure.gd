@@ -71,8 +71,8 @@ static func _back(f) -> void:
 	f.stroke([[31.5, 24.5], [27.5, 30], [25.2, 38], [23.4, 45.5]], [0.3, 0.45, 0.4, 0.2], HAIR[0], {"alpha": 0.7})
 	f.stroke([[25.5, 27.5], [23.3, 35], [21.4, 42.5]], [0.2, 0.4, 0.2], HAIR[4])
 	f.stroke([[23.6, 47.5], [22.3, 52], [21.6, 55.5]], [0.3, 0.3, 0.15], HAIR[0], {"alpha": 0.6})
-	f.poly([[27.6, 29.6], [32.8, 22.6], [34.4, 25.6], [30.2, 31.4]], R.call(ORANGE), {"shade": 2.0})
-	f.stroke([[28.6, 29.2], [32.9, 23.6]], 0.35, ORANGE[4])
+	f.poly([[23.0, 30.6], [29.9, 33.0], [29.0, 35.4], [22.2, 33.0]], R.call(ORANGE), {"shade": 2.0})
+	f.stroke([[23.4, 31.5], [29.2, 33.5]], 0.35, ORANGE[4])
 	# Coat: three tails from the back of the belt, each with a fold and a pale edge,
 	# the front one with an orange hem.
 	f.part("coat")
