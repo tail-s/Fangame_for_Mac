@@ -148,7 +148,13 @@ const HEAD_RAISED_MAX := 1.6
 const BRACE_UP := [0.85, 1.6]
 ## The far hand slides along the weapon from its grip when a stance or a kick puts the
 ## grip out of reach (_far_target()): out towards the muzzle at most this far (units).
-const GRIP_SLIDE := 2.0
+const GRIP_SLIDE := 3.5
+## A hold's far elbow bends down from the weapon (IX's buster brace: down and this much
+## back, rad, so it starts tucked behind the hand under the far shoulder) and keeps that
+## side until the hold ends: the stance ends, or the aim turns more than FAR_REAIM (rad).
+const FAR_BEND_BACK := 0.785
+const FAR_REAIM := 0.3
+const FAR_FOLD := 1.8
 ## ECHO's far arm holds its own pistol out (and fires every other shot) while the aim
 ## is within this of level; otherwise its hand grips under the near pistol.
 const LEVEL_AIM := 0.2
@@ -329,9 +335,15 @@ var _raised := false
 var _raise_shift := Vector2.ZERO
 var _raise_turn := 0.0
 ## Where the far hand holds on this frame (world units; INF: ECHO's own far pistol out)
-## and how far it slid back from the grip to stay in reach (_far_target()).
+## and how far it slid from the grip to stay in reach (_far_target()); the stretch of
+## the weapon it held (1 ahead of / -1 behind the point nearest the far shoulder, 0: no
+## hold yet) and the side its elbow bent to (_far_ik(); 0: none yet), kept from frame to
+## frame while it holds on.
 var _far_grip := Vector2(INF, INF)
 var _far_slide := 0.0
+var _far_stretch := 0
+var _far_side := 0
+var _far_aim := INF
 ## Stance frame -> the frame it is built on, per character (pistol_tip()).
 static var _base_frames := {}
 ## Set from outside: "warp_in" when a stage starts, "victory" on mission complete.
@@ -1061,6 +1073,10 @@ func _apply_rig(is_mini: bool, armed: bool) -> void:
 	if far:
 		for fp in _far_parts:
 			far_index[fp[0]] = true
+	else:
+		# The far arm let go: its next hold starts afresh.
+		_far_stretch = 0
+		_far_side = 0
 	for i in _parts.size():
 		var s := _parts[i]
 		s.visible = not is_mini and (armed or _weapon_only[i] == 0) and not (armed and _arm_hide[i] == 1)
@@ -1276,9 +1292,17 @@ func _pose_far_arm(body: Transform2D, near_sh: Vector2, near_ang: float, kick: f
 		elbow = fsh + Vector2.RIGHT.rotated(a + float(fa.get("drop", 0.45))) * upper - Vector2.RIGHT.rotated(a) * back
 		hand = elbow + Vector2.RIGHT.rotated(a) * fore
 		_far_grip = Vector2(INF, INF)
+		_far_stretch = 0
+		_far_side = 0
 	else:
+		if absf(_arm_angle - _far_aim) > FAR_REAIM:
+			# A new aim (ECHO): a new hold.
+			_far_stretch = 0
+			_far_side = 0
+		_far_aim = _arm_angle
 		_far_grip = _far_target(fsh, near_sh, near_ang, along, upper, fore)
-		var ik := two_bone(fsh, _far_grip, upper, fore, Vector2.DOWN if _raised else Vector2.DOWN.rotated(near_ang))
+		var bend := Vector2.DOWN if _raised else Vector2.DOWN.rotated(near_ang + (FAR_BEND_BACK if _arm_name == "buster" else 0.0))
+		var ik := _far_ik(fsh, _far_grip, upper, fore, bend)
 		elbow = ik[0]
 		hand = ik[1]
 	for fp in _far_parts:
@@ -1288,19 +1312,40 @@ func _pose_far_arm(body: Transform2D, near_sh: Vector2, near_ang: float, kick: f
 		_place_part(fp[0], at * _texels, (to - at).angle() - float(fp[2]), 1.0, false)
 
 
+## The far arm's two-bone IK onto `target`: [elbow, hand]. `bend` picks the elbow's side
+## of the shoulder-hand line on the first frame of a hold; the hold keeps it (_far_side),
+## so the elbow never flips over while the hand passes under or round the shoulder (a
+## kick), it swings round with the hand.
+func _far_ik(fsh: Vector2, target: Vector2, a: float, b: float, bend: Vector2) -> Array:
+	var to := target - fsh
+	var dist := clampf(to.length(), absf(a - b) + 0.01, a + b - 0.01)
+	var dir := to.normalized() if to.length() > 0.001 else Vector2.DOWN
+	var at := acos(clampf((a * a + dist * dist - b * b) / (2.0 * a * dist), -1.0, 1.0))
+	var e_pos := fsh + dir.rotated(at) * a
+	var e_neg := fsh + dir.rotated(-at) * a
+	if _far_side == 0:
+		_far_side = 1 if (e_pos - e_neg).dot(bend) >= 0.0 else -1
+	return [e_pos if _far_side > 0 else e_neg, fsh + dir * dist]
+
+
 ## Where the far hand holds on (world units, facing right), for a far arm from `fsh`
 ## with bones `upper` and `fore`: the weapon's grip (rig far_arm.grip, turned and drawn
-## out with the weapon arm), slid along the weapon (the least way, at most GRIP_SLIDE)
-## when the stance or a kick puts it out of reach: too far, or too close for the arm to
-## fold. ECHO's raised arm is braced from the front near
-## the elbow (BRACE_UP), lower down the upper arm when that is out of reach. _far_slide:
-## how far it slid.
+## out with the weapon arm), slid along the weapon when the stance or a kick puts it out
+## of reach: too far, or too close for the arm to fold. The holds in reach lie on up to
+## two stretches of the weapon, ahead of and behind the point nearest the far shoulder;
+## the hand stays on the stretch it held last frame (_far_stretch; a new hold takes the
+## grip's own, or the one ahead), at the point of it nearest the grip, so it never jumps
+## from one to the other partway through a kick. It slides out towards the muzzle at most
+## GRIP_SLIDE, back as far as the near shoulder. ECHO's raised arm is braced from the
+## front near the elbow (BRACE_UP), lower down the upper arm when that is out of reach.
+## _far_slide: how far it slid.
 func _far_target(fsh: Vector2, near_sh: Vector2, near_ang: float, along: float, upper: float, fore: float) -> Vector2:
 	var fa: Dictionary = _cur.far_arm
 	var lim := (upper + fore) * 0.97
-	var near := absf(upper - fore) + 0.1
+	var near := maxf(absf(upper - fore) + 0.1, FAR_FOLD)
 	_far_slide = 0.0
 	if _raised:
+		_far_stretch = 0
 		var e: Vector2 = _arm_parts_offset(_arm_fore) + _raise_shift + Vector2(along, 0.0)
 		var el := near_sh + e.rotated(near_ang)
 		var out := (el - near_sh).orthogonal().normalized()
@@ -1316,28 +1361,52 @@ func _far_target(fsh: Vector2, near_sh: Vector2, near_ang: float, along: float, 
 	# Along the weapon: from the shoulder to its muzzle (Ranger's rifle hangs low).
 	var dir := _tip_at.normalized().rotated(near_ang)
 	var grip: Vector2 = near_sh + (Vector2(fa.grip[0], fa.grip[1]) + Vector2(along, 0.0)).rotated(near_ang)
-	# The nearest hold along the weapon, either way, that the arm reaches: out towards the
-	# muzzle at most GRIP_SLIDE, back along it as far as the near shoulder (Ranger's rifle,
-	# held low across the body, is reached nearer its stock).
-	# None in reach: the one nearest to reach (the hand stops as close as it gets).
 	var back := maxf(GRIP_SLIDE, Vector2(fa.grip[0], fa.grip[1]).length() - 1.0)
-	var best := grip
-	var short := INF
-	for k in int(back / 0.05) + 1:
-		for way in [-1.0, 1.0]:
-			if way > 0.0 and k * 0.05 > GRIP_SLIDE:
-				continue
-			var target: Vector2 = grip + dir * (k * 0.05 * way)
-			var d := target.distance_to(fsh)
-			if d <= lim and d >= near:
-				_far_slide = k * 0.05
-				return target
-			var miss := maxf(d - lim, near - d)
-			if miss < short:
-				short = miss
-				best = target
-				_far_slide = k * 0.05
-	return best
+	var s := _far_slide_to(grip - fsh, dir, near, lim, -back, GRIP_SLIDE)
+	_far_slide = absf(s)
+	return grip + dir * s
+
+
+## The far hand's slide `s` along the weapon (units, + towards the muzzle, within
+## [lo, hi]) for a grip at `g` from the far shoulder, the weapon along `dir`: holds in
+## reach are those `near`..`lim` from the shoulder, |u| = |g.dir + s| in [r_in, r_out]
+## (u: along the weapon from the point nearest the shoulder), two stretches when the
+## weapon passes closer than `near`. Keeps the stretch held last frame (_far_stretch:
+## the side of that point), else the grip's own, else the one ahead; within it the hold
+## nearest the grip. None in reach: as near to reach as the hand gets.
+func _far_slide_to(g: Vector2, dir: Vector2, near: float, lim: float, lo: float, hi: float) -> float:
+	var p := g.dot(dir)
+	var h2 := maxf(g.length_squared() - p * p, 0.0)
+	var s := clampf(-p, lo, hi)
+	if h2 <= lim * lim:
+		var r_out := sqrt(lim * lim - h2)
+		var r_in := sqrt(maxf(near * near - h2, 0.0))
+		# The stretches as [first, last] slides: ahead of the nearest point, behind it.
+		var spans := {1: [r_in - p, r_out - p], -1: [-r_out - p, -r_in - p]}
+		var side := _far_stretch
+		if side == 0:
+			side = -1 if p < 0.0 and absf(p) >= r_in else 1
+		var found := false
+		for sd in [side, -side]:
+			var a: float = maxf(float(spans[sd][0]), lo)
+			var b: float = minf(float(spans[sd][1]), hi)
+			if a <= b:
+				s = clampf(0.0, a, b)
+				found = true
+				break
+		if not found:
+			# Out of reach both ways within the limits: the end that comes nearest.
+			var short := INF
+			for end in [hi, lo]:
+				var d := (g + dir * float(end)).length()
+				var miss := maxf(d - lim, near - d)
+				if miss < short - 0.001:
+					short = miss
+					s = end
+	var u := p + s
+	if absf(u) > 0.01:
+		_far_stretch = 1 if u > 0.0 else -1
+	return s
 
 
 ## A weapon arm part's offset from the shoulder at aim 0 (world units).
