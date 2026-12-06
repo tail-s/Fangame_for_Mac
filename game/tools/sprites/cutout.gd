@@ -4,10 +4,13 @@ extends RefCounted
 ## cut into parts and re-posed for every animation frame by rotating each part around
 ## its joint, so every frame keeps the drawing's own pixels.
 ##
-## Rotation is RotSprite-style: the part is enlarged 4x with Scale2x twice (which
-## rounds diagonal edges instead of blowing pixels up into blocks), then every
-## destination pixel samples it. An unrotated part is copied pixel for pixel, so the
-## rest pose reproduces the drawing exactly.
+## The game poses the parts at run time (tools/export_rigs.gd writes them as an atlas
+## plus per-frame transforms); this file only cuts the drawing into parts. The old
+## frame-sheet bake (draw_part) is still here for comparisons: its rotation is
+## RotSprite-style, the part enlarged 4x with Scale2x twice (which rounds diagonal
+## edges instead of blowing pixels up into blocks) and sampled per destination pixel.
+## That 4x copy is only built when draw_part asks for it (see big_image()): it costs 16x the
+## pixels in script loops, far too slow for high-density art.
 ##
 ## Joint names follow rig.gd: pelvis, neck, head, {n,f}_shoulder / _elbow / _hand /
 ## _hip / _knee / _ankle ("n" = near the viewer).
@@ -45,7 +48,8 @@ const BONE_REACH := {"head": 1.8, "torso": 1.7, "n_upper": 1.0, "n_fore": 1.0, "
 
 var src: Image
 var joints := {}
-## part -> {img: Image (part pixels only, source size), big: Image (x4), pivot, child, layer}
+## part -> {img: Image (part pixels only, source size), pivot, child, layer}
+## ("big", the 4x copy of img, is added by big_image() on first use)
 var parts := {}
 ## Accessories: name -> {layer, attach, hinge, move, amount} (see ix_cutout_model.gd).
 var accessories := {}
@@ -118,16 +122,14 @@ func setup(source: Image, joint_table: Dictionary, polys, accessory_table := {})
 		_clean(imgs[name])
 	for def in PARTS:
 		var img: Image = imgs[def[0]]
-		parts[def[0]] = {"img": img, "big": scale2x(scale2x(img)), "pivot": joints[def[1]], "child": joints[def[2]],
-				"layer": def[3]}
+		parts[def[0]] = {"img": img, "pivot": joints[def[1]], "child": joints[def[2]], "layer": def[3]}
 	for name in accessories:
 		var a: Dictionary = accessories[name]
 		var hinge := Vector2(a.hinge[0], a.hinge[1])
 		var img: Image = imgs[name]
 		if a.has("fill"):
 			_fill(img, a.fill, Color(a.get("fill_color", "000000")))
-		parts[name] = {"img": img, "big": scale2x(scale2x(img)), "pivot": hinge, "child": hinge + Vector2(0, 10),
-				"layer": a.layer}
+		parts[name] = {"img": img, "pivot": hinge, "child": hinge + Vector2(0, 10), "layer": a.layer}
 
 
 ## A figure drawn part by part (tools/sprites/figures/): `atlas` holds every part's
@@ -151,19 +153,16 @@ func setup_parts(atlas: Image, names: Array, joint_table: Dictionary, accessory_
 		var name: String = names[i]
 		for def in PARTS:
 			if def[0] == name:
-				parts[name] = {"img": img, "big": scale2x(scale2x(img)), "pivot": joints[def[1]],
-						"child": joints[def[2]], "layer": def[3]}
+				parts[name] = {"img": img, "pivot": joints[def[1]], "child": joints[def[2]], "layer": def[3]}
 		if accessories.has(name):
 			var a: Dictionary = accessories[name]
 			var hinge := Vector2(a.hinge[0], a.hinge[1])
-			parts[name] = {"img": img, "big": scale2x(scale2x(img)), "pivot": hinge, "child": hinge + Vector2(0, 10),
-					"layer": a.layer}
+			parts[name] = {"img": img, "pivot": hinge, "child": hinge + Vector2(0, 10), "layer": a.layer}
 	for def in PARTS:
 		if not parts.has(def[0]):
 			var empty := Image.create(w, h, false, Image.FORMAT_RGBA8)
 			empty.fill(Color(0, 0, 0, 0))
-			parts[def[0]] = {"img": empty, "big": empty, "pivot": joints[def[1]], "child": joints[def[2]],
-					"layer": def[3]}
+			parts[def[0]] = {"img": empty, "pivot": joints[def[1]], "child": joints[def[2]], "layer": def[3]}
 
 
 ## An outline given as an exact pixel mask: {"at": [x, y], "rows": ["..##.", ...]}
@@ -285,16 +284,32 @@ func leftovers() -> int:
 	return n
 
 
-## Draws `part` into `dst` so its pivot joint lands on `at` and its pivot -> child
-## direction points along `dir` (cell pixels).
+## The 4x Scale2x copy of a part for RotSprite sampling, built on first use (only the
+## old frame-sheet bake rotates on the CPU).
+func big_image(part: String) -> Image:
+	var p: Dictionary = parts[part]
+	if not p.has("big"):
+		p["big"] = scale2x(scale2x(p.img))
+	return p.big
+
+
+## Rotation that turns `part` from its rest direction (pivot -> child in the drawing)
+## to `dir`; 0 when either is too short to have a direction.
+func part_rotation(part: String, dir: Vector2) -> float:
+	var p: Dictionary = parts[part]
+	var rest: Vector2 = p.child - p.pivot
+	if dir.length() > 0.001 and rest.length() > 0.001:
+		return wrapf(dir.angle() - rest.angle(), -PI, PI)
+	return 0.0
+
+
+## Old frame-sheet bake: draws `part` into `dst` so its pivot joint lands on `at` and
+## its pivot -> child direction points along `dir` (cell pixels).
 ## `scale` enlarges the part about its pivot (an accessory drawn bigger than the
 ## drawing, e.g. wings); a scaled part always takes the RotSprite path.
 func draw_part(dst: Image, part: String, at: Vector2, dir: Vector2, scale := 1.0) -> void:
 	var p: Dictionary = parts[part]
-	var rest: Vector2 = p.child - p.pivot
-	var delta := 0.0
-	if dir.length() > 0.001 and rest.length() > 0.001:
-		delta = wrapf(dir.angle() - rest.angle(), -PI, PI)
+	var delta := part_rotation(part, dir)
 	var img: Image = p.img
 	var pivot: Vector2 = p.pivot
 	var unscaled := absf(scale - 1.0) < 0.001
@@ -307,7 +322,7 @@ func draw_part(dst: Image, part: String, at: Vector2, dir: Vector2, scale := 1.0
 				if c.a > 0.0:
 					_put(dst, int(x + off.x), int(y + off.y), c)
 		return
-	var big: Image = p.big
+	var big := big_image(part)
 	var cs := cos(-delta)
 	var sn := sin(-delta)
 	# Destination bounding box: the source box rotated about the pivot.

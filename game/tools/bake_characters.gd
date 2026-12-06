@@ -1,18 +1,26 @@
 extends SceneTree
-## Bakes the character sprite sheets into res://art/characters/<id>/.
+## Bakes the frame-sheet characters into res://art/characters/<id>/.
 ##   godot --headless --path game -s res://tools/bake_characters.gd
 ##   ... -- --preview=/abs/dir   also writes enlarged contact sheets for look-dev
+##   ... -- --legacy=/abs/dir    bakes the old IX / SABLE / ECHO frame sheets into that
+##                               directory instead (to compare with the rig; only for
+##                               drawings at 2 texels per unit, nothing in the game
+##                               reads them)
+##
+## Only ECLIPSE (the mirror boss, 1 texel per unit) is still a frame sheet. IX, SABLE
+## and ECHO are part rigs posed at run time: tools/export_rigs.gd writes their
+## rig.json and part atlases.
 ##
 ## Per character:
 ##   <layer>.png   one row per armor variant, one column per animation frame
-##   <extra>.png   arm sprites (buster / saber / pistol), one row per variant, one column per angle
+##   <extra>.png   arm sprites, one row per variant, one column per angle
 ##   sheet.json    cell size, origin, layer order, variants, animations and per-frame anchors
 ## The PNGs are ordinary sprite sheets: they can be retouched by hand (Aseprite etc.)
 ## as long as the cell grid stays the same.
 
 const Raster = preload("res://tools/sprites/raster.gd")
 const Rig = preload("res://tools/sprites/rig.gd")
-const Anims = preload("res://tools/sprites/anims.gd")
+const CutoutModel = preload("res://tools/sprites/cutout_model.gd")
 
 const CELL_1X := Vector2i(64, 56)
 const ORIGIN_1X := Vector2(32, 52)
@@ -24,74 +32,51 @@ var preview_dir := ""
 
 
 func _init() -> void:
+	var legacy_dir := ""
 	for a in OS.get_cmdline_user_args():
 		if a.begins_with("--preview="):
 			preview_dir = a.substr(10)
+		elif a.begins_with("--legacy="):
+			legacy_dir = a.substr(9)
 	var t0 := Time.get_ticks_msec()
-	var models := {
-		"ix": preload("res://tools/sprites/ix_cutout_model.gd").new(),
-		"sable": preload("res://tools/sprites/sable_cutout_model.gd").new(),
-		"echo": preload("res://tools/sprites/echo_cutout_model.gd").new(),
-		"eclipse": preload("res://tools/sprites/eclipse_model.gd").new(),
-	}
+	var models := {"eclipse": preload("res://tools/sprites/eclipse_model.gd").new()}
+	var out := ProjectSettings.globalize_path(OUT_DIR)
+	if legacy_dir != "":
+		out = legacy_dir
+		models = {
+			"ix": preload("res://tools/sprites/ix_cutout_model.gd").new(),
+			"sable": preload("res://tools/sprites/sable_cutout_model.gd").new(),
+			"echo": preload("res://tools/sprites/echo_cutout_model.gd").new(),
+		}
 	for id in models:
-		_bake(id, models[id])
+		_bake(id, models[id], out.path_join(id))
 	print("baked %d characters in %d ms" % [models.size(), Time.get_ticks_msec() - t0])
 	quit()
 
 
-func _bake(id: String, model) -> void:
-	var dir := OUT_DIR.path_join(id)
-	DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path(dir))
+## `dir` is an absolute directory.
+func _bake(id: String, model, dir: String) -> void:
+	DirAccess.make_dir_recursive_absolute(dir)
 	var consts: Dictionary = model.get_script().get_script_constant_map()
-	# 2x models bring their own cell / origin and draw RES texels per world pixel.
-	CELL = consts.get("CELL", CELL_1X)
-	ORIGIN = consts.get("ORIGIN", ORIGIN_1X)
-	var res: int = consts.get("RES", 1)
+	# Cutout models bring their own cell / origin and draw pose_scale() texels per world unit.
+	var cutout: bool = model.has_method("variant_joints")
+	CELL = model.cell() if cutout else consts.get("CELL", CELL_1X)
+	ORIGIN = model.origin() if cutout else consts.get("ORIGIN", ORIGIN_1X)
+	var res: int = int(model.pose_scale()) if cutout else consts.get("RES", 1)
 	var rig := Rig.new()
 	rig.configure(model)
-	var data := Anims.build()
+	var data := CutoutModel.poses(consts)
 	var frames: Array = data.frames
-	# Per-animation pose overrides (e.g. a drawing's own standing pose).
-	var override: Dictionary = consts.get("POSE_OVERRIDE", {})
-	for anim in override:
-		if not data.anims.has(anim):
-			continue
-		for fi in data.anims[anim].frames:
-			var pose: Dictionary = frames[fi].duplicate()
-			var o: Dictionary = override[anim]
-			for k in o:
-				pose[k] = o[k]
-			if o.has("nh"):
-				pose.erase("na")
-			if o.has("fh"):
-				pose.erase("fa")
-			frames[fi] = pose
 	var variants: Array = model.VARIANTS
 	var joints := []
 	for pose in frames:
 		joints.append(rig.joints(pose, ORIGIN))
 	# Models with one drawing per armor bake each armor with its own bone lengths and
-	# its drawing's standing pose (variant_rig()).
+	# its drawing's standing pose (variant_joints()).
 	var vjoints := {}
-	if model.has_method("variant_rig"):
+	if cutout:
 		for v in variants:
-			var vr: Dictionary = model.variant_rig(v)
-			var vrig := Rig.new()
-			vrig.configure(model)
-			for k in vr.rig:
-				vrig.set(k, vr.rig[k])
-			var list := []
-			for fi in frames.size():
-				var pose: Dictionary = frames[fi]
-				if fi in data.anims.idle.frames:
-					pose = pose.duplicate()
-					pose.erase("na")
-					pose.erase("fa")
-					for k in vr.idle:
-						pose[k] = vr.idle[k]
-				list.append(vrig.joints(pose, ORIGIN))
-			vjoints[v] = list
+			vjoints[v] = model.variant_joints(v, frames, data.anims.idle.frames, ORIGIN)
 		joints = vjoints[variants[0]]
 	var meta := {
 		"res": res,
@@ -115,12 +100,12 @@ func _bake(id: String, model) -> void:
 				var sh: Vector2 = j.n_shoulder - ORIGIN
 				list.append([snappedf(sh.x, 0.1), snappedf(sh.y, 0.1)])
 			meta.shoulders[v] = list
-		# HUD face window (34 x 30 texels) round each armor's head in its first idle frame.
+		# HUD face window round each armor's head in its first idle frame.
 		meta["faces"] = {}
 		var f0: int = data.anims.idle.frames[0]
 		for v in vjoints:
 			var nk: Vector2 = vjoints[v][f0].neck
-			var off: Vector2 = model.face_offset(v) if model.has_method("face_offset") else Vector2(-20, -25)
+			var off: Vector2 = model.face_offset(v)
 			meta.faces[v] = [int(round(nk.x + off.x)), int(round(nk.y + off.y))]
 	var sheets := {}
 	for layer in model.LAYERS:
@@ -136,7 +121,7 @@ func _bake(id: String, model) -> void:
 				r.finish(model.OUTLINE)
 				sheet.blit_rect(r.img, Rect2i(Vector2i.ZERO, CELL), Vector2i(fi * CELL.x, vi * CELL.y))
 		_retouch(sheet, dir.path_join("retouch").path_join(layer + ".png"))
-		sheet.save_png(ProjectSettings.globalize_path(dir.path_join(layer + ".png")))
+		sheet.save_png(dir.path_join(layer + ".png"))
 		sheets[layer] = sheet
 	# Arm sprites drawn on their own (origin = shoulder).
 	var extra_imgs := {}
@@ -153,11 +138,11 @@ func _bake(id: String, model) -> void:
 				r.finish(model.OUTLINE)
 				sheet.blit_rect(r.img, Rect2i(Vector2i.ZERO, ecell), Vector2i(ai * ecell.x, vi * ecell.y))
 		_retouch(sheet, dir.path_join("retouch").path_join(ex.name + ".png"))
-		sheet.save_png(ProjectSettings.globalize_path(dir.path_join(ex.name + ".png")))
+		sheet.save_png(dir.path_join(ex.name + ".png"))
 		extra_imgs[ex.name] = sheet
 		meta.extras[ex.name] = {"cell": [ecell.x, ecell.y], "origin": [eorigin.x, eorigin.y],
 				"angles": angles, "tip": ex.get("tip", []), "tips": ex.get("tips", {})}
-	var f := FileAccess.open(ProjectSettings.globalize_path(dir.path_join("sheet.json")), FileAccess.WRITE)
+	var f := FileAccess.open(dir.path_join("sheet.json"), FileAccess.WRITE)
 	f.store_string(JSON.stringify(meta, "\t"))
 	f.close()
 	print("%s: %d frames x %d variants, %d layers" % [id, frames.size(), variants.size(), model.LAYERS.size()])
@@ -169,8 +154,8 @@ func _bake(id: String, model) -> void:
 ## art/characters/<id>/retouch/<sheet>.png replaces the baked one, pure magenta
 ## (#ff00ff) erases it, transparent keeps the baked pixel. The retouch folder has a
 ## .gdignore so Godot never imports or ships it; rebakes keep the artist's work.
-func _retouch(sheet: Image, path: String) -> void:
-	var abs_path := ProjectSettings.globalize_path(path)
+## `abs_path` is absolute.
+func _retouch(sheet: Image, abs_path: String) -> void:
 	if not FileAccess.file_exists(abs_path):
 		return
 	var t := Image.load_from_file(abs_path)
@@ -186,7 +171,7 @@ func _retouch(sheet: Image, path: String) -> void:
 			else:
 				sheet.set_pixel(x, y, Color(c, 1.0))
 			n += 1
-	print("  retouch %s: %d px" % [path.get_file(), n])
+	print("  retouch %s: %d px" % [abs_path.get_file(), n])
 
 
 ## Contact sheets for look-dev: one image per variant, 9 frames per row, enlarged 3x.
