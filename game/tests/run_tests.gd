@@ -17,6 +17,7 @@ const SpriteFx = preload("res://scripts/fx/sprite_fx.gd")
 const SpriteVisual = preload("res://scripts/player/sprite_visual.gd")
 const Explosion = preload("res://scripts/fx/explosion.gd")
 const ArmorData = preload("res://scripts/armor/armor_data.gd")
+const PreviewPuppet = preload("res://scripts/player/preview_puppet.gd")
 
 const FLOOR := Rect2(-400, 100, 1200, 32)
 const N := "neutral"
@@ -43,6 +44,7 @@ func _run_all() -> void:
 	await test_charge_levels()
 	await test_iframes()
 	await test_shot_hits_wall()
+	await test_rigs()
 	await test_shot_origin()
 	await test_crouch_shots()
 	await test_saber_reach()
@@ -98,6 +100,181 @@ func test_shot_hits_wall() -> void:
 	await _frames(25)
 	_check(_count_shots(0) == 0, "tap shot stops at a wall (moving Area2D vs StaticBody2D)")
 	await _free(w)
+
+
+## IX, SABLE and ECHO are part rigs posed at run time (art/characters/<id>/rig.json,
+## tools/export_rigs.gd). Every variant must load and pose every frame, with the weapon
+## arm put away and held out, as one composed picture; the frame-sheet path stays for
+## characters without a rig (ECLIPSE's sheet).
+func test_rigs() -> void:
+	var cast := {"ix": ArmorData.ARMORS, "sable": ["default"], "echo": ["default"]}
+	for id in cast:
+		var rig: Dictionary = SpriteVisual.rig(id)
+		var frames: int = int(rig.get("frame_count", 0))
+		_check(not rig.is_empty() and frames == 55 and rig.variants == cast[id] and rig.anims.size() == 22,
+				"%s has a part rig (%d variants, %d frames)" % [id.to_upper(), rig.get("variants", []).size(), frames])
+		var bad := []
+		var posed := 0
+		for v in cast[id]:
+			var entry: Dictionary = rig.rigs[v]
+			var parts: Array = entry.parts
+			var arm = entry.arm
+			# Tables: one row per frame, one transform per part, anchors per frame.
+			if entry.frames.size() != frames or entry.shoulder.size() != frames or entry.muzzle.size() != frames:
+				bad.append([v, "tables"])
+				continue
+			var puppet := PreviewPuppet.new()
+			puppet.shoot_pose_timer = 0.0
+			var vis = SpriteVisual.new()
+			vis.player = puppet
+			vis.character = id
+			if id == "ix":
+				vis.part_armor = ArmorData.set_loadout(v)
+			root.add_child(vis)
+			await process_frame
+			var group = vis._rig
+			if not (group is CanvasGroup) or not (group.material is ShaderMaterial):
+				bad.append([v, "not composed as one image"])
+			# What must show: everything but weapon-only parts; with the arm out, the arm's
+			# own parts instead of the rest of the near arm.
+			var plain := 0
+			var armed := 0
+			var arm_names := []
+			var keep := []
+			if arm != null:
+				keep = arm.keep
+				for ap in arm.parts:
+					arm_names.append(ap.name)
+			for part in parts:
+				if part.layer != "weapon":
+					plain += 1
+				if arm == null:
+					armed = plain
+				elif arm_names.has(part.name) or (part.layer != "weapon" and (part.layer != "near_arm" or keep.has(part.name))):
+					armed += 1
+			var atlas: Texture2D = SpriteVisual.rig_atlas(id, v)
+			for fi in frames:
+				if entry.frames[fi].size() != parts.size():
+					bad.append([v, fi, "row"])
+					continue
+				for out in [false, true]:
+					var shown: int = vis.pose_frame(fi, out, 0.7)
+					var want := armed if out else plain
+					var ok: bool = shown == want and vis.frame == fi
+					for s in group.get_children():
+						if not (s is Sprite2D) or not s.visible:
+							continue
+						# Every part shows the shipped hero colours (Afterimage.part_material()).
+						ok = ok and s.texture != null and s.position.is_finite() and is_finite(s.rotation) \
+								and s.scale.x > 0.0 and s.scale.is_finite() and s.material == Afterimage.part_material()
+						if s.texture == atlas:
+							ok = ok and Rect2(Vector2.ZERO, atlas.get_size()).encloses(s.region_rect)
+					var sh: Vector2 = vis.shoulder_right()
+					var mz: Vector2 = vis.muzzle_right()
+					ok = ok and sh.is_finite() and mz.is_finite() and sh.length() < 80.0 and mz.length() < 80.0
+					if arm != null:
+						# The muzzle table is the shoulder plus the weapon arm's tip.
+						var tip := Vector2(entry.shoulder[fi][0] + arm.tip[0], entry.shoulder[fi][1] + arm.tip[1])
+						ok = ok and tip.distance_to(Vector2(entry.muzzle[fi][0], entry.muzzle[fi][1])) < 0.01
+					if ok:
+						posed += 1
+					else:
+						bad.append([v, fi, out, shown, want])
+			vis.queue_free()
+			await process_frame
+		_check(bad.is_empty() and posed == cast[id].size() * frames * 2,
+				"%s rig poses every frame of every variant, arm in and out (%d poses, bad %s)"
+				% [id.to_upper(), posed, str(bad.slice(0, 3))])
+	# Every IX armor holds out a weapon arm while shooting. Ranger's arms are rigid with
+	# the torso (rifle in both hands): its weapon arm is the near arm and rifle as drawn,
+	# torso upright, like the old buster sprite, so shots leave the drawn barrel.
+	var armless := []
+	for v in ArmorData.ARMORS:
+		if SpriteVisual.rig("ix").rigs[v].arm == null:
+			armless.append(v)
+	var rifle_arm := []
+	for ap in SpriteVisual.rig("ix").rigs["ranger"].arm.parts:
+		rifle_arm.append(ap.name)
+	_check(armless.is_empty() and rifle_arm == ["n_fore", "n_upper", "rifle"],
+			"every IX armor has a weapon arm, Ranger's carries the rifle (%s, %s)" % [str(armless), str(rifle_arm)])
+	# The HUD face crop lies inside the atlas.
+	var faces_ok := true
+	for id in cast:
+		for v in cast[id]:
+			var head: Dictionary = SpriteVisual.rig(id).rigs[v].head
+			var r: Array = head.get("rect", [0, 0, 0, 0])
+			var size: Vector2 = SpriteVisual.rig_atlas(id, v).get_size()
+			faces_ok = faces_ok and r[2] > 0 and r[3] > 0 and r[0] >= 0 and r[1] >= 0 \
+					and r[0] + r[2] <= size.x and r[1] + r[3] <= size.y
+	_check(faces_ok, "every rig variant has a HUD face crop inside its atlas")
+	# Every part's rect keeps at least two clear texels round its opaque pixels, so
+	# filtering a turned part never picks up a neighbour in the atlas (the PNG is read
+	# from disk: imported textures have no pixels in headless runs).
+	var padded := 0
+	var tight := []
+	for id in cast:
+		for v in cast[id]:
+			var entry: Dictionary = SpriteVisual.rig(id).rigs[v]
+			var img := Image.load_from_file(ProjectSettings.globalize_path("res://art/characters/%s/%s" % [id, entry.atlas]))
+			for part in entry.parts:
+				var r := Rect2i(part.rect[0], part.rect[1], part.rect[2], part.rect[3])
+				var clear := true
+				for y in r.size.y:
+					for x in r.size.x:
+						if (x < 2 or y < 2 or x >= r.size.x - 2 or y >= r.size.y - 2) \
+								and img.get_pixel(r.position.x + x, r.position.y + y).a > 0.0:
+							clear = false
+				if clear:
+					padded += 1
+				else:
+					tight.append("%s/%s/%s" % [id, v, part.name])
+	_check(tight.is_empty() and padded > 0, "every atlas part has two clear texels of padding (%d parts, tight %s)"
+			% [padded, str(tight.slice(0, 3))])
+	# Pixel art (2 texels per unit) is sampled nearest, denser art linearly.
+	var filters_ok := true
+	for id in cast:
+		var probe = SpriteVisual.new()
+		probe.player = PreviewPuppet.new()
+		probe.character = id
+		root.add_child(probe)
+		await process_frame
+		var density: float = float(SpriteVisual.rig(id).rigs[probe._variant].density)
+		filters_ok = filters_ok and probe._rig.texture_filter == SpriteVisual.texel_filter(density)
+		probe.queue_free()
+	_check(filters_ok and SpriteVisual.texel_filter(2.0) == CanvasItem.TEXTURE_FILTER_NEAREST
+			and SpriteVisual.texel_filter(6.0) == CanvasItem.TEXTURE_FILTER_LINEAR,
+			"rig parts are filtered by their art density (nearest for pixel art, linear above)")
+	# An armor swap switches atlas and tables together, and the anchors follow at once.
+	var puppet := PreviewPuppet.new()
+	var vis = SpriteVisual.new()
+	vis.player = puppet
+	root.add_child(vis)
+	await process_frame
+	var neutral_parts: int = vis._parts.size()
+	var neutral_muzzle: Vector2 = vis.muzzle_right()
+	vis.part_armor = ArmorData.set_loadout("ranger")
+	var ranger_muzzle: Vector2 = vis.muzzle_right()
+	await process_frame
+	await process_frame
+	var ranger_rig: Dictionary = SpriteVisual.rig("ix").rigs["ranger"]
+	_check(vis._variant == "ranger" and vis._parts.size() == ranger_rig.parts.size() and vis._parts.size() != neutral_parts
+			and vis._parts[0].texture == SpriteVisual.rig_atlas("ix", "ranger") and ranger_muzzle.x > neutral_muzzle.x + 1.0,
+			"armor swap changes the rig's atlas, parts and muzzle together (%d -> %d parts)"
+			% [neutral_parts, vis._parts.size()])
+	vis.queue_free()
+	# Frame sheets still work for characters without a rig.
+	var sheet: Dictionary = SpriteVisual.sheet("eclipse")
+	var old = SpriteVisual.new()
+	old.player = PreviewPuppet.new()
+	old.character = "eclipse"
+	root.add_child(old)
+	await process_frame
+	await process_frame
+	_check(SpriteVisual.rig("eclipse").is_empty() and sheet.meta.layers.size() == 2 and old._rig.get_child_count() >= 2
+			and old.shoulder_right().is_finite() and old.pose_frame(3) == 0,
+			"characters without a rig (ECLIPSE) still load and draw their frame sheets")
+	old.queue_free()
+	await process_frame
 
 
 ## Shots leave the drawn weapon: IX's from the buster fist of the armor worn (well
@@ -528,6 +705,16 @@ func test_afterimages() -> void:
 	for g in ghosts:
 		behind = behind and g.get_index() < p.get_index() and g.get_child_count() > 0
 	_check(ghosts.size() >= 2 and behind, "BOOST DRIVE leaves afterimages behind IX (%d)" % ghosts.size())
+	# A ghost is the whole figure (every part showing when it was made), composed and
+	# faded as one image.
+	var whole := not ghosts.is_empty()
+	var fewest := 99
+	for g in ghosts:
+		fewest = mini(fewest, g.get_child_count())
+		whole = whole and g is CanvasGroup and g.material is ShaderMaterial and g.get_child_count() >= 10
+		for c in g.get_children():
+			whole = whole and c is Sprite2D and c.texture != null and c.material == Afterimage.part_material()
+	_check(whole, "an afterimage copies every part of the rig into one composed image (%d parts at least)" % fewest)
 	await _frames(60)
 	_check(_ghosts(w).is_empty(), "afterimages fade and free themselves")
 	await _free(w)
@@ -700,6 +887,10 @@ func test_slash_crescents() -> void:
 						if Geometry2D.triangulate_polygon(pts).is_empty():
 							bad.append([swing, style, f, i])
 	_check(bad.is_empty() and drawn > 200, "SABLE slash crescents triangulate (%d arcs, bad %s)" % [drawn, str(bad.slice(0, 3))])
+	# The trail's leading edge is the blade's own angle (the saber turns continuously).
+	var between: Array = SpriteVisual.slash_arc(1, 0, 0.3)
+	_check(not between.is_empty() and is_equal_approx(between[1], 0.3),
+			"the slash trail's leading edge follows the blade between sprite angles")
 	var thin: Array = SpriteVisual.slash_arc(1, 0, SpriteVisual._swing_angle_at(1, 1.0))
 	var heavy: Array = SpriteVisual.slash_arc(1, 1, SpriteVisual._swing_angle_at(1, 1.0))
 	_check(heavy[3] > thin[3] * 1.5, "crush style slashes are heavier than flash (%.1f vs %.1f px)" % [heavy[3], thin[3]])
@@ -806,6 +997,14 @@ func test_echo_copy_mini() -> void:
 	p.in_dir = 1
 	await _frames(60)
 	_check(p.position.x > 80.0, "mini form fits under an 18 px ceiling (x=%.0f)" % p.position.x)
+	# The visual shows the crawler strip alone (no rig part of the standing figure).
+	var vis = p.visual
+	var parts_shown := 0
+	for s in vis._parts:
+		if s.visible:
+			parts_shown += 1
+	_check(vis.character == "echo" and vis._mini != null and vis._mini.visible and vis._mini.texture != null
+			and parts_shown == 0, "ECHO's visual shows only the crawler in the mini form (%d parts showing)" % parts_shown)
 	p.in_dir = 0
 	p.in_special = true
 	await _frames(2)

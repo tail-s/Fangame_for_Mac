@@ -30,13 +30,11 @@ const R_READY := [Color("8ccfe4"), Color("e6f8ff"), Color("ffffff")]
 const R_BOSS := [Color("6c48b4"), Color("b78af3"), Color("e8d9ff")]
 ## Badge window (character head / boss emblem), in pixels.
 const ICON := Vector2i(17, 15)
-## Character badge: top-left of the ICON window on head.png, idle frame 0.
-## IX's row follows the equipped helmet (sheet.json variants order).
-const HEAD_CROP := {"ix": Vector2i(24, 11), "echo": Vector2i(24, 13), "sable": Vector2i(24, 11)}
-const HEAD_ROWS := ArmorData.ARMORS
-## IX's 2x head sheet: fallback window top-left (tools/sprites/ix_cutout_model.gd); the
-## cell height comes from the sheet.
-const IX_HEAD_CROP := Vector2i(52, 28)
+## Character badge: the head crop of the character's part rig (rig.json "head.rect",
+## an ICON-sized window at the atlas density). Atlas path -> CanvasTexture filtered
+## like the figure (SpriteVisual.texel_filter: nearest for pixel art, linear for
+## denser art; the HUD itself draws nearest).
+static var _head_atlases := {}
 ## Boss emblem: [top-left of the ICON window on art/portraits/<id>.png, mirror].
 ## Mirrored crops face left, toward the player.
 const BOSS_CROP := {
@@ -326,26 +324,30 @@ func _draw_head(at: Vector2) -> void:
 	var id := "ix"
 	if player != null and is_instance_valid(player):
 		id = player.character
-	var tex := _texture("res://art/characters/%s/head.png" % id)
+	var rig: Dictionary = SpriteVisual.rig(id)
+	if rig.is_empty():
+		return
+	# The variant the figure on screen wears (IX: the armor set; others have one).
+	var v := String(rig.variants[0])
+	if id == "ix":
+		v = SpriteVisual.rig_variant(rig, loadout.get("body", "neutral"))
+	var head: Dictionary = rig.rigs[v].get("head", {})
+	if not head.has("rect"):
+		return
+	var path := "res://art/characters/%s/%s" % [id, rig.rigs[v].atlas]
+	if not _head_atlases.has(path):
+		var atlas := _texture(path)
+		var badge: CanvasTexture = null
+		if atlas != null:
+			badge = CanvasTexture.new()
+			badge.diffuse_texture = atlas
+			badge.texture_filter = SpriteVisual.texel_filter(float(rig.rigs[v].density))
+		_head_atlases[path] = badge
+	var tex: CanvasTexture = _head_atlases[path]
 	if tex == null:
 		return
-	var meta: Dictionary = SpriteVisual.sheet(id).meta
-	var src := Rect2(Vector2(HEAD_CROP.get(id, Vector2i(24, 14))), Vector2(ICON))
-	var faces: Dictionary = meta.get("faces", {})
-	if not faces.is_empty():
-		# 2x sheets (one row per armor for IX): a 2x window round the face the sheet
-		# records, drawn at icon size (the HUD layer is itself scaled 2x, so every
-		# texel shows).
-		var v: String = meta.variants[0]
-		var row := 0
-		if id == "ix":
-			v = SpriteVisual._sheet_row(loadout.get("head", "neutral"), HEAD_ROWS)
-			row = maxi(HEAD_ROWS.find(v), 0)
-		var crop: Vector2 = Vector2(IX_HEAD_CROP)
-		if faces.has(v):
-			crop = Vector2(faces[v][0], faces[v][1])
-		src = Rect2(crop + Vector2(0, row * float(meta.cell[1])), Vector2(ICON * 2))
-	_gauges.draw_texture_rect_region(tex, Rect2(at, Vector2(ICON)), src)
+	var r: Array = head.rect
+	_gauges.draw_texture_rect_region(tex, Rect2(at, Vector2(ICON)), Rect2(r[0], r[1], r[2], r[3]))
 
 
 func _draw_boss_emblem(at: Vector2) -> void:
