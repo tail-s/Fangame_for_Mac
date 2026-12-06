@@ -40,7 +40,11 @@ extends SceneTree
 ##                     the opaque box plus a clear rim of RIM texels (soft edges when
 ##                     turned and filtered). attach: the bone that carries the part (a
 ##                     body part's own name, an accessory's owner, "weapon").
-##                     Layer "weapon" parts only show with the weapon arm.
+##                     Layer "weapon" parts only show with the weapon arm. Limb parts
+##                     (BONE_TIPS) also carry tip [x, y]: the joint at the bone's other
+##                     end (elbow, hand, knee, ankle), in the same rect texels as the
+##                     pivot, for run-time poses that place a limb by its ends (the legs
+##                     stepping during a recovery).
 ##     frames          per frame, per part (same order): [x, y, rot, scale], the pivot's
 ##                     position in world units from the feet origin (facing right, y
 ##                     down), rotation in radians, scale factor
@@ -65,6 +69,9 @@ extends SceneTree
 ##   extras.<name>     {file, cell, origin, frames, density}: frame strips
 
 const CutoutModel = preload("res://tools/sprites/cutout_model.gd")
+
+## Limb parts whose far joint goes into rig.json as "tip".
+const BONE_TIPS := ["n_upper", "n_fore", "f_upper", "f_fore", "n_thigh", "f_thigh", "n_boot", "f_boot"]
 
 const OUT_DIR := "res://art/characters"
 ## Clear texels kept round every part's opaque box inside its rect, and between the
@@ -194,7 +201,8 @@ func _export_variant(model, v: String, frames: Array, idle_frames: Array) -> Dic
 	var entries := []
 	for pl in model.rig_parts(v):
 		var p: Dictionary = c.parts[pl[0]]
-		entries.append({"name": pl[0], "layer": pl[1], "img": p.img, "pivot": p.pivot, "weapon": false})
+		entries.append({"name": pl[0], "layer": pl[1], "img": p.img, "pivot": p.pivot, "weapon": false,
+				"child": p.get("child") if BONE_TIPS.has(pl[0]) else null})
 	var has_weapon_parts := false
 	for ex in model.extra_parts(v):
 		entries.append({"name": ex.name, "layer": "weapon", "img": ex.img, "pivot": ex.pivot, "weapon": true})
@@ -229,8 +237,12 @@ func _export_variant(model, v: String, frames: Array, idle_frames: Array) -> Dic
 			attach = "weapon"
 		elif accessories.has(e.name):
 			attach = String(accessories[e.name].attach)
-		parts.append({"name": e.name, "layer": e.layer, "rect": [rect_at.x, rect_at.y, e.box.size.x, e.box.size.y],
-				"pivot": [snappedf(pivot.x, 0.001), snappedf(pivot.y, 0.001)], "attach": attach})
+		var part := {"name": e.name, "layer": e.layer, "rect": [rect_at.x, rect_at.y, e.box.size.x, e.box.size.y],
+				"pivot": [snappedf(pivot.x, 0.001), snappedf(pivot.y, 0.001)], "attach": attach}
+		if e.get("child") != null:
+			var tip: Vector2 = e.child - Vector2(e.box.position)
+			part["tip"] = [snappedf(tip.x, 0.001), snappedf(tip.y, 0.001)]
+		parts.append(part)
 		if e.name == "head":
 			var face_at: Vector2i = at + (face.position - e.cell.position)
 			head = {"rect": [face_at.x, face_at.y, face.size.x, face.size.y]}

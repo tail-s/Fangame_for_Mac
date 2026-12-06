@@ -378,7 +378,10 @@ const SLASH_FPS := 24.0
 const SHOOT_BASES := ["idle", "run_start", "run", "jump", "apex", "fall", "land", "crouch", "dash", "dash_start",
 		"dash_end", "air_dash", "wall_slide", "wall_kick", "fly", "glide"]
 ## Torso lean the stance pulls towards while shooting (radians, + forward): a little
-## into the shot standing, the chest raised to aim when dashing or crouched.
+## into the shot standing and running. Only ever forward of the base frame's own lean
+## (shoot_pose()): a stance never straightens a leaning body, so the near shoulder, and
+## with it every shot anchor, never moves back from where the base frame has it (a
+## shot from a crouch or a dash still hits what it hit before).
 const SHOOT_LEAN := {"idle": 0.14, "run_start": 0.2, "run": 0.22, "jump": 0.1, "apex": 0.08, "fall": 0.08,
 		"land": 0.16, "crouch": 0.3, "dash": 0.36, "dash_start": 0.3, "dash_end": 0.0, "air_dash": 0.32,
 		"wall_slide": 0.08, "wall_kick": 0.12, "fly": 0.12, "glide": 0.26}
@@ -394,7 +397,7 @@ static func shoot_pose(p: Dictionary, base: String, idle: bool) -> Dictionary:
 	var q := p.duplicate()
 	var lean: float = p.get("lean", 0.0)
 	var target: float = SHOOT_LEAN.get(base, lean)
-	var stance: float = lean + (target - lean) * SHOOT_PULL
+	var stance: float = maxf(lean, lean + (target - lean) * SHOOT_PULL)
 	q["dlean"] = stance - lean
 	# Eyes level on the target, whatever the torso does (a drawing's own head tilt kept).
 	q["head_aim"] = 0.0
