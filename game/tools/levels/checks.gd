@@ -586,7 +586,17 @@ func check_softlock() -> void:
 					for cc in cells:
 						if pres.dist.has(pl.nid_stand(0, pl.idx(cc.x, cc.y))):
 							bad[cc].append("reached by " + pc.label())
+			# A route declared exit=lethal may be left by dying: its room is exempt.
+			var lethal_ok := {}
+			for r in map.routes:
+				if r.ok and r.exit == "lethal":
+					for tc in target_cells(r.target, pl.lay):
+						for rc in _room(pl, tc, false):
+							lethal_ok[rc] = r.name
 			for c in cells:
+				if lethal_ok.has(c):
+					_add(5, "exit and soft-lock", "warn", "stand cell %s is left only by dying, allowed by @route %s exit=lethal" % [cell_txt(c), lethal_ok[c]])
+					continue
 				found += 1
 				if found <= 12:
 					_add(5, "exit and soft-lock", "fail", "%s%s: stand cell %s has no exit without dying (no new breaker, no crawl, one character) for %s" % ["AFTER" if not met.is_empty() else "BEFORE", " persist open" if persist else "", cell_txt(c), "; ".join(bad[c])])

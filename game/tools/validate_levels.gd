@@ -86,7 +86,7 @@ func _run() -> void:
 		var ms := Time.get_ticks_msec() - t0
 		var summary := summarize(ck)
 		summary["ms"] = ms
-		out[ck.id] = {"path": path, "summary": summary, "results": ck.results, "report": _jsonable(ck.report)}
+		out[ck.id] = {"path": path, "summary": summary, "results": _jsonable(ck.results), "report": _jsonable(ck.report)}
 		if not quiet:
 			print(format_report(ck, path, ms))
 		lines.append("%-18s %s" % [ck.id, _summary_line(summary)])

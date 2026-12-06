@@ -16,7 +16,7 @@ const Glyphs = preload("res://tools/levels/glyphs.gd")
 const Validator = preload("res://tools/validate_levels.gd")
 const InputSetup = preload("res://scripts/core/input_setup.gd")
 const DIR := "res://tests/level_fixtures/"
-const EXPECTED_CHECKS := 46
+const EXPECTED_CHECKS := 47
 
 var _pass := 0
 var _fail := 0
@@ -156,6 +156,11 @@ func test_trapdoor_softlock() -> void:
 	var sl := _results(ck, 5)
 	_check(_any(sl, "fail") and sl[0].msg.contains("(10,13)") or sl.any(func(r): return r.msg.contains("(9,13)") or r.msg.contains("(10,13)")), "trapdoor: the sealed pit under the crumble is a soft-lock")
 	_check(_all(_results(ck, 1), "pass"), "trapdoor: the required route itself is fine")
+	var ck2 = _checks("trapdoor_lethal.txt")
+	ck2.check_required()
+	ck2.check_softlock()
+	var sl2 := _results(ck2, 5)
+	_check(not _any(sl2, "fail") and _any(sl2, "warn"), "trapdoor_lethal: a route declared exit=lethal may be left by dying (%s)" % str(_statuses(sl2)))
 
 
 func test_cross_stage() -> void:
