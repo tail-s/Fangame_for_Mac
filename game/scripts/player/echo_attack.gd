@@ -95,9 +95,9 @@ func aim() -> Vector2:
 	return Vector2(f, 0)
 
 
-## Barrel end of the pistol arm (local to the player) for an aim: the pistol sprite's
-## tip (sheet.json) turned to the aim from the near shoulder of the frame on screen,
-## so shots leave the drawn barrel.
+## Barrel end of the pistol arm (local to the player) for an aim: the pistol arm's
+## tip (rig.json, sprite_visual.gd pistol_tip()) turned to the aim from the near
+## shoulder of the frame on screen, so shots leave the drawn barrel.
 func muzzle(dir: Vector2) -> Vector2:
 	var f: int = p.visual_facing()
 	var d := Vector2(dir.x * f, dir.y)
