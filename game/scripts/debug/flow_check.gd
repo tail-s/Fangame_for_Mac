@@ -35,6 +35,7 @@ func _run() -> void:
 		await _check_gallery()
 		await _check_records()
 		await _check_feel()
+		await _check_display()
 	print("%d passed, %d failed" % [_pass, _fail])
 	get_tree().quit(1 if _fail > 0 else 0)
 
@@ -42,6 +43,12 @@ func _run() -> void:
 func _frames(n: int) -> void:
 	for i in n:
 		await get_tree().physics_frame
+
+
+## Waits `n` drawn (process) frames: for checks of things read in _process.
+func _drawn_frames(n: int) -> void:
+	for i in n:
+		await get_tree().process_frame
 
 
 func _check(ok: bool, label: String) -> void:
@@ -116,7 +123,7 @@ func _check_options() -> void:
 	main._on_option_adjust("window", 1)
 	var w2: String = Game.settings.window
 	main._on_option_adjust("window", -1)
-	_check(w2 == "2k" and Game.settings.window == "1080p", "window size option cycles 1080p -> 2K -> 1080p")
+	_check(w2 == "large" and Game.settings.window == "fit", "window size option cycles fit -> large -> fit")
 	main._on_option_adjust("music", -1)
 	main._on_option_adjust("difficulty", 1)
 	main._on_option_adjust("shake", 1)
@@ -130,18 +137,22 @@ func _check_options() -> void:
 	_check(Game.settings.music == 0, "volume clamps at 0")
 	main._on_option_adjust("difficulty", 1)
 	_check(Game.settings.difficulty == "hard", "difficulty clamps at hard")
-	# Real key input on the menu: ↓ moves the cursor, → adjusts the selected row.
+	# Real key input on the menu: ↓ moves the cursor, → adjusts the selected row. The
+	# menu reads keys in _process, so these steps count drawn frames: a windowed run
+	# without --fixed-fps can fit several physics frames into one drawn frame (seen at
+	# start-up), and the menu also ignores its first frames.
 	main._menu.selected = 0
+	await _drawn_frames(main._menu._guard + 1)
 	Input.action_press("move_down")
-	await _frames(2)
+	await _drawn_frames(2)
 	Input.action_release("move_down")
-	await _frames(2)
+	await _drawn_frames(2)
 	_check(main._menu.selected == 1, "↓ moves the options cursor")
 	var sfx_before: int = Game.settings.sfx
 	Input.action_press("move_right")
-	await _frames(2)
+	await _drawn_frames(2)
 	Input.action_release("move_right")
-	await _frames(2)
+	await _drawn_frames(2)
 	_check(Game.settings.sfx == mini(sfx_before + 1, 10), "→ raises the selected volume")
 	main._on_option_choice("controls", main.show_title)
 	await _frames(2)
@@ -423,3 +434,130 @@ func _perf_all() -> void:
 	main.show_title()
 	await _frames(2)
 	print("  worst frame over all stages: %.2f ms" % worst_all)
+
+
+# --- display (phase 17): live view, fullscreen default, boss-room camera lock -----------
+
+func _cam_limits(cam: Camera2D) -> Rect2:
+	return Rect2(cam.limit_left, cam.limit_top, cam.limit_right - cam.limit_left, cam.limit_bottom - cam.limit_top)
+
+
+func _check_display() -> void:
+	var win := get_tree().root
+	var design := Vector2(Game.GAME_SIZE)
+	if Game.view_arg == Vector2i.ZERO:
+		_check(Game.view_size() == design and Game.frame_offset() == Vector2.ZERO
+				and Game.cover_rect() == Rect2(Vector2.ZERO, design),
+				"automated runs see the 384x216 design frame")
+	else:
+		_check(Game.view_size().x >= design.x and Game.view_size().y >= design.y,
+				"--view: the view covers the 384x216 design frame")
+	_check(Game.view_extra() == Game.view_size() - design
+			and Game.cover_rect(2.0) == Rect2(-Game.frame_offset(), Game.view_size()).grow(2.0),
+			"view helpers agree with view_size()")
+
+	# Settings: fullscreen by default; a file from before this phase is migrated once.
+	var d: Dictionary = Game.default_settings()
+	_check(d.fullscreen and d.window == Game.WINDOW_DEFAULT and Game.WINDOW_PRESETS.has(d.window),
+			"fullscreen is the default, windowed preset fills the screen")
+	var path := OS.get_temp_dir().path_join("rebirth_flowcheck_%d.cfg" % OS.get_process_id())
+	var cfg := ConfigFile.new()
+	cfg.set_value("options", "fullscreen", false)
+	cfg.set_value("options", "window", "1080p")
+	cfg.set_value("options", "music", 4)
+	cfg.save(path)
+	var keep_path: String = Game.settings_path
+	Game.settings_path = path
+	Game.save_enabled = true
+	Game.load_settings()
+	var migrated: bool = Game.settings.fullscreen and Game.settings.window == Game.WINDOW_DEFAULT and Game.settings.music == 4
+	Game.set_setting("fullscreen", false)
+	Game.settings = Game.default_settings()
+	Game.load_settings()
+	_check(migrated and not Game.settings.fullscreen,
+			"old settings file switches to fullscreen once; a later choice sticks")
+	Game.save_enabled = false
+	Game.settings_path = keep_path
+	DirAccess.remove_absolute(path)
+	Game.settings = Game.default_settings()
+	Game.apply_settings()
+
+	# Title: no camera, the design frame is centred in the view at 1:1.
+	main.show_title()
+	await _frames(2)
+	var ct: Transform2D = win.canvas_transform
+	_check(ct.get_scale().is_equal_approx(Vector2.ONE) and ct.origin == Game.frame_offset(),
+			"title: world drawn 1:1, design frame centred")
+
+	# Every boss lock rect is one view, inside its map, for 16:9, 16:10 and wide views.
+	var locks_ok := true
+	for st in main.stages:
+		var lv := Level.new()
+		add_child(lv)
+		lv.load_from_file(st.path)
+		var map := Rect2(Vector2.ZERO, lv.pixel_size())
+		for kind in ["main", "hidden"]:
+			if not lv.has_arena(kind):
+				continue
+			if lv.arena_camera(kind, design) != lv.arenas[kind].camera:
+				locks_ok = false
+			for view in [design, Vector2(384, 241), Vector2(389, 216), Vector2(516, 216)]:
+				var r: Rect2 = lv.arena_camera(kind, view)
+				var room: Rect2 = lv.arenas[kind].rect
+				if (r.size != view or not map.encloses(r) or not r.grow(1.0).encloses(room)
+						or r.end.y < room.end.y + 32.0 or r.position != r.position.floor()):
+					locks_ok = false
+		lv.queue_free()
+	_check(locks_ok, "boss lock rects: one view, inside the map, the whole arena in sight, floor 2+ tiles up")
+
+	# Stage camera: zoom 1; the boss lock keeps the arena floor two tiles above the bottom.
+	Game.new_game()
+	main.start_stage("prism_gecko")
+	await _frames(5)
+	var cam: Camera2D = main._cam
+	_check(cam.zoom == Vector2.ONE and _cam_limits(cam) == Rect2(Vector2.ZERO, main.level.pixel_size()),
+			"stage camera: zoom 1, limits = the map")
+	main._on_boss_trigger("main")
+	await _frames(2)
+	var arena: Rect2 = main.level.arenas.main.rect
+	var lock := _cam_limits(cam)
+	# At least two tiles: a tall view near the map top is pushed down to stay inside the map.
+	_check(lock.size == Game.view_size() and lock.end.y >= arena.end.y + 32.0
+			and Rect2(Vector2.ZERO, main.level.pixel_size()).encloses(lock)
+			and is_equal_approx(lock.get_center().x, arena.get_center().x),
+			"boss lock: one view inside the map, arena centred, floor 2+ tiles above the bottom edge")
+	if DisplayServer.get_name() == "headless":
+		# Simulated window changes (the headless root is just a size).
+		var keep_size := win.size
+		var keep_aspect := win.content_scale_aspect
+		var start_view: Vector2 = Game.view_size()
+		var seen := [0]
+		var count := func() -> void: seen[0] += 1
+		Game.view_changed.connect(count)
+		win.content_scale_aspect = Window.CONTENT_SCALE_ASPECT_EXPAND
+		win.size = Vector2i(2940, 1846)
+		await _frames(2)
+		_check(Game.view_size() == Vector2(384, 241) and Game.frame_offset() == Vector2(0, 12)
+				and (seen[0] > 0 or start_view == Vector2(384, 241)),
+				"a 2940x1846 window shows 384x241 and emits view_changed")
+		var tall := _cam_limits(cam)
+		_check(tall.size == Vector2(384, 241) and tall.end.y >= arena.end.y + 32.0
+				and tall.end.y <= arena.end.y + 32.0 + 25.0,
+				"boss lock follows the taller view: extra rows around the room, floor 2+ tiles up")
+		win.size = Vector2i(3440, 1440)
+		await _frames(2)
+		var wide := _cam_limits(cam)
+		_check(Game.view_size() == Vector2(516, 216) and wide.size == Vector2(516, 216)
+				and Rect2(Vector2.ZERO, main.level.pixel_size()).encloses(wide),
+				"a 21:9 window widens the view; the lock stays inside the map")
+		main.show_title()
+		await _frames(2)
+		_check(win.canvas_transform.origin == Vector2(66, 0), "title re-centres the design frame in the wide view")
+		win.size = keep_size
+		win.content_scale_aspect = keep_aspect
+		await _frames(2)
+		Game.view_changed.disconnect(count)
+		_check(Game.view_size() == start_view and win.canvas_transform.origin == Game.frame_offset(),
+				"view restored with the window")
+	main.show_title()
+	await _frames(2)

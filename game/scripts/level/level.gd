@@ -17,6 +17,7 @@ const ArmorData = preload("res://scripts/armor/armor_data.gd")
 const Walker = preload("res://scripts/enemies/walker.gd")
 const Turret = preload("res://scripts/enemies/turret.gd")
 const PIXEL_SHADE = preload("res://scripts/fx/pixel_shade.gdshader")
+const Autoloads = preload("res://scripts/core/autoloads.gd")
 const Checkpoint = preload("res://scripts/level/checkpoint.gd")
 const Goal = preload("res://scripts/level/goal.gd")
 const Breakable = preload("res://scripts/level/breakable.gd")
@@ -67,6 +68,8 @@ var breakables: Array = []
 var lasers: Array = []
 ## kind -> {"rect": Rect2 (inner arena), "camera": Rect2, "spawn": Vector2,
 ##          "door": StaticBody2D, "door_rect": Rect2, "closed": bool}
+## "camera" is the lock rect of the 384x216 design view; the view is not always that
+## size, so the stage camera asks arena_camera(kind, view) instead.
 var arenas := {}
 var reveal := false
 var chunks: Array = []
@@ -432,13 +435,97 @@ func _compute_arena(kind: String, kx: int, ky: int) -> void:
 	while not blocked.call(kx, y1 + 1):
 		y1 += 1
 	var rect := Rect2(x0 * TILE, y0 * TILE, (x1 - x0 + 1) * TILE, (y1 - y0 + 1) * TILE)
-	var view := Vector2(384, 216)
-	var cam_pos := Vector2(rect.get_center().x - view.x / 2.0, rect.end.y + TILE * 2 - view.y)
 	var entry: Dictionary = arenas.get(kind, {"door": null, "door_rect": Rect2(), "closed": false})
 	entry["rect"] = rect
-	entry["camera"] = Rect2(cam_pos, view)
+	entry["camera"] = _arena_lock(rect, ARENA_VIEW)
 	entry["spawn"] = Vector2(kx * TILE + TILE / 2.0, ky * TILE + TILE / 2.0)
 	arenas[kind] = entry
+
+
+## The view boss rooms were designed for: a 22x11-tile arena plus its walls fills it.
+const ARENA_VIEW := Vector2(384, 216)
+
+
+## Camera lock rect for a boss arena seen through a view of `view` world units (the
+## live Game.view_size(), which is taller than the design view in fullscreen and
+## wider in a wide window). The arena keeps the framing of the design view: centred
+## sideways, its floor at least two tiles above the bottom edge. A taller view shows
+## more rows above the room, or below its floor where the rows above are open level
+## (a corridor with enemies walking in it): of the placements between the two, the
+## one showing the least open level outside the room wins, a tie keeps the rows
+## above. The rect is kept inside the map, so a room close to the map top shows the
+## extra rows below its floor instead.
+func arena_camera(kind: String, view := ARENA_VIEW) -> Rect2:
+	if not has_arena(kind):
+		return Rect2(Vector2.ZERO, pixel_size())
+	var lock := _arena_lock(arenas[kind].rect, view)
+	var room := pixel_size() - view
+	# A view larger than the whole map (never on a 16:10 screen) is centred on it.
+	lock.position.x = clampf(lock.position.x, 0.0, room.x) if room.x >= 0.0 else room.x * 0.5
+	lock.position = lock.position.floor()
+	if room.y < 0.0:
+		lock.position.y = floorf(room.y * 0.5)
+		return lock
+	var top := lock.position.y
+	var extra := maxf(view.y - ARENA_VIEW.y, 0.0)
+	var best := clampf(top, 0.0, room.y)
+	if extra > 0.0:
+		# The open area changes slope only where an edge of the view crosses a tile
+		# row, so those shifts (and both ends) are the only candidates.
+		var lo := best
+		var hi := clampf(top + extra, 0.0, room.y)
+		var open := _open_rows(lock.position.x, view.x, lo, hi + view.y)
+		var best_open := _open_area(open, lo, best, view.y)
+		var ys := [hi]
+		for edge: float in [0.0, view.y]:
+			var y: float = ceilf((lo + edge) / TILE) * TILE - edge
+			while y < hi:
+				ys.append(y)
+				y += TILE
+		ys.sort()
+		for y: float in ys:
+			var area := _open_area(open, lo, y, view.y)
+			if area < best_open - 0.5:
+				best = y
+				best_open = area
+	lock.position.y = floorf(best)
+	return lock
+
+
+## Open (see-through) width of each tile row from world y `y0` to `y1`, within the
+## columns from x to x + width: rows where the view would show level instead of wall.
+func _open_rows(x: float, width: float, y0: float, y1: float) -> PackedFloat32Array:
+	var out := PackedFloat32Array()
+	var row0 := floori(y0 / TILE)
+	for row in range(row0, ceili(y1 / TILE)):
+		var w := 0.0
+		for col in range(floori(x / TILE), ceili((x + width) / TILE)):
+			if not _walls_view(col, row):
+				w += minf(x + width, (col + 1) * TILE) - maxf(x, col * TILE)
+		out.append(w)
+	return out
+
+
+## Open area (world units squared) a view of height `h` at world y `y` shows, from
+## rows measured by _open_rows() starting at world y `y0`.
+func _open_area(open: PackedFloat32Array, y0: float, y: float, h: float) -> float:
+	var row0 := floori(y0 / TILE)
+	var area := 0.0
+	for i in open.size():
+		var r0 := float((row0 + i) * TILE)
+		var cover := minf(y + h, r0 + TILE) - maxf(y, r0)
+		if cover > 0.0:
+			area += cover * open[i]
+	return area
+
+
+## A tile the camera cannot see through: solid, a boss door, or off the map.
+func _walls_view(x: int, y: int) -> bool:
+	return is_solid(x, y) or cell(x, y) in ["D", "d"] or x < 0 or x >= width or y < 0 or y >= height
+
+
+func _arena_lock(rect: Rect2, view: Vector2) -> Rect2:
+	return Rect2(Vector2(rect.get_center().x - view.x / 2.0, rect.end.y + TILE * 2 - view.y), view)
 
 
 func _on_arena_trigger(body: Node, kind: String) -> void:
@@ -532,8 +619,25 @@ func _make_actors() -> void:
 	var mat := ShaderMaterial.new()
 	mat.shader = PIXEL_SHADE
 	actors.material = mat
-	actors.fit_margin = 4.0
 	add_child(actors)
+	_fit_actors()
+	Autoloads.on_view_changed(_fit_actors)
+
+
+## pixel_shade's outline (ACTOR_LINE world units) and bevel reach.
+const ACTOR_LINE := 0.5
+
+
+## The actor group is drawn into a buffer as big as its children's bounds plus
+## fit_margin DEVICE pixels, and the outline reaches ACTOR_LINE world units past the
+## shapes: on a dense screen a fixed margin would cut the outline's outer pixels where
+## it touches those bounds (measured: 4 of 6 px left at 12 px per unit).
+func _fit_actors() -> void:
+	if actors == null or not is_instance_valid(actors):
+		return
+	var game := Autoloads.node("Game")
+	var ppu: float = game.px_per_unit() if game != null else 4.0
+	actors.fit_margin = maxf(4.0, ceilf(ACTOR_LINE * ppu) + 1.0)
 
 
 func _rect_shape(rect: Rect2) -> CollisionShape2D:

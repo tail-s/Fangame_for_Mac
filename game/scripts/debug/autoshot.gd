@@ -1,8 +1,14 @@
 extends Node
-## Debug helper: scripted tour of every screen and system, saving screenshots
-## (2x nearest-neighbour of the 768x432 view) to `out_dir`, then quits. Runs on an in-memory save
-## (main turns saving off), so the player's save file is never touched.
+## Debug helper: scripted tour of every screen and system, saving screenshots to
+## `out_dir`, then quits. Runs on an in-memory save (main turns saving off), so the
+## player's save file is never touched.
 ## Run: godot --path game -- --autoshot=/absolute/output/dir
+##
+## Shots are the window as rendered. main pins the window to 1536x864 (16:9: the
+## 384x216 design view at 4 px per unit) and never goes fullscreen; add
+## `--view=2940x1846` to capture the taller view of the fullscreen MacBook Air 13".
+## The canvas is stretched to the window, so image pixels = canvas coordinates x the
+## viewport's stretch transform: every crop goes through _to_px() / _px_size().
 
 const ArmorData = preload("res://scripts/armor/armor_data.gd")
 const N := "neutral"
@@ -74,12 +80,15 @@ func _portraits() -> void:
 				continue
 			main.hud.visible = false
 			main.player.visible = false
+			# The boss cut-in band may still be sliding out over the room.
+			for c in main.get_children():
+				if c.get_script() == main.BossCutin:
+					c.visible = false
 			RenderingServer.force_draw(false)
 			var img := get_viewport().get_texture().get_image()
+			# 80x56 world units, the boss 40 from the left and 32 from the top.
 			var sp: Vector2 = main.boss.get_global_transform_with_canvas().origin
-			var k := Game.RES_SCALE
-			var r := Rect2i(int(sp.x) - 40 * k, int(sp.y) - 32 * k, 80 * k, 56 * k)
-			r.position = r.position.clamp(Vector2i.ZERO, img.get_size() - r.size)
+			var r := _px_rect(sp - Vector2(40, 32), Vector2(80, 56), img)
 			var crop := img.get_region(r)
 			crop.convert(Image.FORMAT_RGBA8)
 			# Portraits stay at game-pixel size (80x56).
@@ -98,26 +107,45 @@ func _portraits() -> void:
 	get_tree().quit()
 
 
+# --- canvas -> image ------------------------------------------------------------------
+
+## Image (window) pixel of a canvas position: what get_global_transform_with_canvas()
+## returns still lacks the window stretch.
+func _to_px(canvas_pos: Vector2) -> Vector2:
+	return get_viewport().get_stretch_transform() * canvas_pos
+
+
+## Image pixels covered by `units` world units (whole pixels).
+func _px_size(units: Vector2) -> Vector2i:
+	return Vector2i((get_viewport().get_stretch_transform().get_scale() * units).round())
+
+
+## Image rect of the canvas rect at `canvas_pos` (top-left) x `units`, moved (not
+## shrunk) to stay inside the image when it can.
+func _px_rect(canvas_pos: Vector2, units: Vector2, img: Image) -> Rect2i:
+	var size := _px_size(units).min(img.get_size())
+	var pos := Vector2i(_to_px(canvas_pos).round()).clamp(Vector2i.ZERO, img.get_size() - size)
+	return Rect2i(pos, size)
+
+
+## Move cell in world units, and in image pixels (set when a moves run starts: 448x320
+## in the 1536x864 capture window).
 const MOVE_CELL_GAME := Vector2i(112, 80)
-## Cell size in viewport pixels (the viewport is Game.RES_SCALE x the game area).
-var MOVE_CELL := MOVE_CELL_GAME * Game.RES_SCALE
+var MOVE_CELL := Vector2i.ZERO
 const MOVE_COLS := ["charge", "shot", "special", "special2", "move"]
 
 
-## Crop around the player (offset forward by `ahead` px) into a cell image; `cell`
-## (game px) and `up` (px above the feet to centre on) widen it for big moves.
+## Crop around the player (offset forward by `ahead` units) into a cell image; `cell`
+## (world units) and `up` (units above the feet to centre on) widen it for big moves.
 func _move_crop(ahead := 8.0, cell := Vector2i.ZERO, up := 20.0) -> Image:
 	RenderingServer.force_draw(false)
 	var img := get_viewport().get_texture().get_image()
 	img.convert(Image.FORMAT_RGBA8)
 	var p = main.player
 	var sp: Vector2 = p.get_global_transform_with_canvas().origin
-	var k := float(Game.RES_SCALE)
-	var size: Vector2i = MOVE_CELL if cell == Vector2i.ZERO else cell * Game.RES_SCALE
-	var c := Vector2i(int(sp.x + ahead * k * p.visual_facing()), int(sp.y - up * k))
-	var r := Rect2i(c - size / 2, size)
-	r.position = r.position.clamp(Vector2i.ZERO, img.get_size() - r.size)
-	return img.get_region(r)
+	var units := Vector2(MOVE_CELL_GAME if cell == Vector2i.ZERO else cell)
+	var centre := sp + Vector2(ahead * p.visual_facing(), -up)
+	return img.get_region(_px_rect(centre - units * 0.5, units, img))
 
 
 func _moves() -> void:
@@ -127,6 +155,7 @@ func _moves() -> void:
 	main.start_stage("training")
 	await _frames(30)
 	main.hud.visible = false
+	MOVE_CELL = _px_size(Vector2(MOVE_CELL_GAME))
 	var sheet := Image.create(MOVE_CELL.x * MOVE_COLS.size(), MOVE_CELL.y * ArmorData.ARMORS.size(), false, Image.FORMAT_RGBA8)
 	sheet.fill(Color("101b36"))
 	var row := 0
@@ -200,12 +229,9 @@ func _moves() -> void:
 				continue
 			var cell: Image = cells[key]
 			sheet.blit_rect(cell, Rect2i(Vector2i.ZERO, cell.get_size()), Vector2i(ci * MOVE_CELL.x, row * MOVE_CELL.y))
-			var big := cell.duplicate()
-			big.resize(cell.get_width() * 2, cell.get_height() * 2, Image.INTERPOLATE_NEAREST)
-			big.save_png(out_dir.path_join("moves_%s_%s.png" % [fam, key]))
+			cell.save_png(out_dir.path_join("moves_%s_%s.png" % [fam, key]))
 		print("moves: ", fam, " ", cells.keys())
 		row += 1
-	sheet.resize(sheet.get_width() * 2, sheet.get_height() * 2, Image.INTERPOLATE_NEAREST)
 	sheet.save_png(out_dir.path_join("moves.png"))
 	_wear("neutral")
 	await _moves_chars()
@@ -233,7 +259,6 @@ func _moves_low() -> void:
 				await _tap("in_shoot")
 				await _frames(waits[i])
 				var big := _move_crop(24.0, Vector2i(150, 120), 34.0)
-				big.resize(big.get_width() * 2, big.get_height() * 2, Image.INTERPOLATE_NEAREST)
 				big.save_png(out_dir.path_join("moves_low_sable_%d.png" % (i + 1)))
 				await _frames(2)
 			await _frames(2)
@@ -244,7 +269,6 @@ func _moves_low() -> void:
 			await _frames(5)
 		var cell := _move_crop(30.0)
 		p.in_down = false
-		cell.resize(cell.get_width() * 2, cell.get_height() * 2, Image.INTERPOLATE_NEAREST)
 		cell.save_png(out_dir.path_join("moves_low_%s.png" % id))
 
 
@@ -268,11 +292,8 @@ func _moves_chars() -> void:
 				continue
 			var cell: Image = rows[r][cols[ci]]
 			sheet.blit_rect(cell, Rect2i(Vector2i.ZERO, cell.get_size()), Vector2i(ci * MOVE_CELL.x, r * MOVE_CELL.y))
-			var big := cell.duplicate()
-			big.resize(cell.get_width() * 2, cell.get_height() * 2, Image.INTERPOLATE_NEAREST)
-			big.save_png(out_dir.path_join("moves_%s_%s.png" % [id, cols[ci]]))
+			cell.save_png(out_dir.path_join("moves_%s_%s.png" % [id, cols[ci]]))
 		print("moves: ", id, " ", rows[r].keys())
-	sheet.resize(sheet.get_width() * 2, sheet.get_height() * 2, Image.INTERPOLATE_NEAREST)
 	sheet.save_png(out_dir.path_join("moves_chars.png"))
 
 
@@ -380,7 +401,6 @@ func _shot(shot_name: String) -> void:
 	# for frame_post_draw would then hang the tour.
 	RenderingServer.force_draw(false)
 	var img := get_viewport().get_texture().get_image()
-	img.resize(img.get_width() * 2, img.get_height() * 2, Image.INTERPOLATE_NEAREST)
 	img.save_png(out_dir.path_join(shot_name + ".png"))
 	print("autoshot: ", shot_name)
 
