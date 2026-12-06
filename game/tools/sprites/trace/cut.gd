@@ -665,7 +665,12 @@ static func _extend(out: PackedByteArray, px: PackedByteArray, mine: PackedByteA
 ## else the last one), "shade" (0..1, default 0.45), "depth" (px, default 40), "absorb"
 ## (px: the accessory's own pixels darker than "dark", default 0.25, this close to the
 ## hidden area are regrown over too; default 0), "crumb" (px: smaller detached pieces
-## go; default 40)}.
+## go; default 40), "within" (polygon) and "near" (px): with either, only the hidden
+## pixels inside that polygon or that close to the accessory are regrown (a cape's or
+## coat's root behind the body, from its hinge: the cloth continues to where it hangs
+## from, darker the deeper it lies, instead of a flat painted patch), "solid" (bool:
+## cloth, not glow: a regrown pixel is opaque or clear, and the regrown edge is drawn
+## in the outline colour)}.
 ## Hidden pixels are those of the parts drawn in front (at any alpha: a soft front
 ## edge shows the regrown wing through, as the sheet showed the glow behind it) and of
 ## the removed head. Returns the mask of the added pixels.
@@ -691,11 +696,31 @@ static func _regrow(out: PackedByteArray, px: PackedByteArray, mine: PackedByteA
 					take.append(i)
 		for i in take:
 			hidden[i] = 1
+	# The pixels regrown: all hidden ones, or with a limit only those inside `within` or
+	# `near` the accessory. (Rays still march through the whole hidden area, so a root
+	# behind the torso takes the cloth seen where the ray leaves the body.)
+	var paint := hidden
+	if rg.has("within") or rg.has("near"):
+		paint = hidden.duplicate()
+		var keep := PackedByteArray()
+		keep.resize(n)
+		keep.fill(0)
+		if rg.has("within"):
+			keep = Grid.polygon(rg.within, w, h)
+		if rg.has("near"):
+			var to_part := Grid.distance(Grid.nearest(mine, w, h), w)
+			for i in n:
+				if to_part[i] <= float(rg.near):
+					keep[i] = 1
+		for i in n:
+			if keep[i] == 0:
+				paint[i] = 0
 	var centers := []
 	for c in rg.centers:
 		centers.append([Vector2(c[0], c[1]), Grid.polygon(c[2], w, h) if c.size() > 2 else PackedByteArray()])
 	var shade := float(rg.get("shade", 0.45))
 	var depth_px := float(rg.get("depth", 40.0))
+	var solid: bool = rg.get("solid", false)
 	# Premultiplied colour and alpha per regrown pixel (float, 0..1).
 	var acc := PackedFloat32Array()
 	acc.resize(n * 4)
@@ -705,7 +730,7 @@ static func _regrow(out: PackedByteArray, px: PackedByteArray, mine: PackedByteA
 	depth.fill(0.0)
 	var list := PackedInt32Array()
 	for i in n:
-		if hidden[i] == 0:
+		if paint[i] == 0:
 			continue
 		var p := Vector2(i % w + 0.5, i / w + 0.5)
 		var c: Vector2 = centers[-1][0]
@@ -745,7 +770,7 @@ static func _regrow(out: PackedByteArray, px: PackedByteArray, mine: PackedByteA
 					if qx < 0 or qy < 0 or qx >= w or qy >= h:
 						continue
 					var q := qy * w + qx
-					if hidden[q] != 0:
+					if paint[q] != 0:
 						for ch in 4:
 							sum[ch] += prev[q * 4 + ch]
 						cnt += 1
@@ -774,7 +799,41 @@ static func _regrow(out: PackedByteArray, px: PackedByteArray, mine: PackedByteA
 		for ch in 3:
 			out[i * 4 + ch] = int(round(clampf(lerpf(acc[i * 4 + ch] / a, line[ch], t), 0.0, 1.0) * 255.0))
 		out[i * 4 + 3] = int(round(clampf(a, 0.0, 1.0) * 255.0))
+		if solid:
+			# Cloth: opaque where at least half covered, clear elsewhere.
+			out[i * 4 + 3] = 255 if a >= 0.5 else 0
 		added[i] = 1
+	if solid:
+		# The regrown cloth's own edge (next to clear pixels) takes the outline colour, the
+		# ring inside it half of it: a drawn edge, not a cut.
+		var clear := func(q: int) -> bool: return out[q * 4 + 3] == 0 and mine[q] == 0
+		var edge := PackedInt32Array()
+		var ring := PackedInt32Array()
+		for i in list:
+			if out[i * 4 + 3] == 0:
+				continue
+			var x := i % w
+			var near_clear := 0
+			for q in [i - 1, i + 1, i - w, i + w, i - w - 1, i - w + 1, i + w - 1, i + w + 1]:
+				if q < 0 or q >= n or absi(q % w - x) > 1 or clear.call(q):
+					near_clear += 1
+			if near_clear > 0:
+				edge.append(i)
+		var on_edge := {}
+		for i in edge:
+			on_edge[i] = true
+		for i in list:
+			if out[i * 4 + 3] == 0 or on_edge.has(i):
+				continue
+			var x := i % w
+			for q in [i - 1, i + 1, i - w, i + w]:
+				if q >= 0 and q < n and absi(q % w - x) <= 1 and on_edge.has(q):
+					ring.append(i)
+					break
+		for pair in [[edge, 0.9], [ring, 0.45]]:
+			for i in pair[0]:
+				for ch in 3:
+					out[i * 4 + ch] = int(lerpf(out[i * 4 + ch], line[ch] * 255.0, pair[1]))
 	# Faint crumbs the head's removal cut off from the rest go.
 	var any := PackedByteArray()
 	any.resize(n)

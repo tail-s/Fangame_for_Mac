@@ -78,6 +78,7 @@
   "n_thigh",
   "n_boot",
   "head",
+  "antenna",
   "n_fore",
   "n_upper",
   "rifle"
@@ -102,6 +103,16 @@
    ],
    "move": "flow",
    "amount": 0.35
+  },
+  "antenna": {
+   "layer": "head",
+   "attach": "head",
+   "hinge": [
+    101.22,
+    74.5
+   ],
+   "move": "flow",
+   "amount": -0.12
   },
   "rifle": {
    "layer": "near_arm",
