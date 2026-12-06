@@ -85,8 +85,9 @@ func planner_for(met: Dictionary):
 ## Cached planner.solve(); `cfg` is a Config, `sopts` the planner options.
 func solve(cfg, met: Dictionary, starts: Array, sopts := {}) -> Dictionary:
 	var pr: Dictionary = cfg.profile(metrics)
-	var key := "%s|%s|%s|%s|%s" % [lkey(met), Planner.sig_of(pr), str(starts), str(sopts.get("persist_open", false)),
-			str(sopts.get("forbid", {}).size()) + "/" + str(sopts.get("removed", {}).size()) + "/" + str(sopts.get("no_breakers", false)) + "/" + str(sopts.get("adj", false))]
+	var key := "%s|%s|%s|%s|%s|%s|%s" % [lkey(met), Planner.sig_of(pr), str(starts), str(sopts.get("persist_open", false)),
+			str(sopts.get("forbid", {}).keys().hash()) + "/" + str(sopts.get("removed", {}).keys().hash()) + "/" + str(sopts.get("no_breakers", false)) + "/" + str(sopts.get("adj", false)),
+			str(sopts.get("open_groups", [])), str(sopts.get("broken", {}).keys())]
 	if _solves.has(key):
 		return _solves[key]
 	var pl = planner_for(met)
@@ -495,6 +496,13 @@ func _room(pl, c: Vector2i, stop_cover: bool) -> Array:
 
 # --- check 5: exits and soft-locks ------------------------------------------------------------
 
+## One configuration with every character's abilities at once: reaches a superset of
+## what any real party reaches (used to find cells to examine; failures are then
+## attributed to the real parties that reach them).
+func _union_config(met: Dictionary, persist: bool):
+	return Config.make(["ix", "sable", "echo"], Config.ARMORS, true, met, persist)
+
+
 func _party_max_configs(met: Dictionary, persist: bool) -> Array:
 	var out := []
 	for p in [["ix", "sable"], ["ix", "echo"], ["sable", "echo"]]:
@@ -512,6 +520,7 @@ func check_softlock() -> void:
 	if not all_flags().is_empty():
 		layouts.append(met_after())
 	var found := 0
+	var checked := 0
 	for met in layouts:
 		var pl = planner_for(met)
 		var st := _start_cell(pl)
@@ -527,45 +536,71 @@ func check_softlock() -> void:
 				safe[c] = true
 			for c in _goal_cells(pl, pl.lay) + target_cells("b", pl.lay):
 				safe[c] = true
-			var cfgs := [Config.min_with([])]
-			cfgs.append_array(_party_max_configs(met, persist))
-			var exits := {}
+			var safe_nids := {}
+			for c in safe:
+				if pl.inside(c.x, c.y):
+					safe_nids[pl.nid_stand(0, pl.idx(c.x, c.y))] = true
+			var cfgs := [Config.min_with([]), _union_config(met, persist)]
+			var min_exit := {}
+			var fwd := {}
 			var bad := {}
 			for cfg in cfgs:
 				var res := solve(cfg, met, [st], {"persist_open": persist})
-				# Exits keep the cracks this configuration broke, but break nothing new (a
+				# Exits keep the cracks this configuration broke but break nothing new (a
 				# death re-seals them), never crawl, and work for each character alone (a
-				# partner can be downed inside).
+				# partner can be downed inside). BASIC_MIN is within every character, so a
+				# cell BASIC_MIN can leave is safe for all; the rest are searched forward.
 				var bkeys: Array = res.broken.keys()
 				bkeys.sort()
+				var bk := str(bkeys)
+				if not min_exit.has(bk):
+					min_exit[bk] = _exit_set(pl, met, persist, "min", res.broken, safe)
+				var can: Dictionary = min_exit[bk]
 				var chars: Array = cfg.party if cfg.base == "max" else ["min"]
-				for ch in chars:
-					var ek := "%s|%s" % [ch, str(bkeys)]
-					if not exits.has(ek):
-						exits[ek] = _exit_set(pl, met, persist, ch, res.broken, safe)
-					var can: Dictionary = exits[ek]
-					for s in pl.reached_stands(res):
-						if s[1] != 0:
-							continue
-						if not can.has(pl.nid_stand(0, pl.idx(s[0].x, s[0].y))):
-							bad[s[0]] = "%s (%s alone)" % [cfg.label(), ch.to_upper()]
-			for c in bad:
+				if cfg.base == "max":
+					chars = ["ix", "sable", "echo"]
+				for s in pl.reached_stands(res):
+					if s[1] != 0:
+						continue
+					var nid: int = pl.nid_stand(0, pl.idx(s[0].x, s[0].y))
+					checked += 1
+					if can.has(nid):
+						continue
+					var sid: int = pl.seg_of[0][pl.idx(s[0].x, s[0].y)] if pl.seg_of[0].size() > 0 else -1
+					for ch in chars:
+						var fk := "%s|%s|%s" % [ch, bk, str(s[0]) if sid < 0 else "seg%d" % sid]
+						if not fwd.has(fk):
+							fwd[fk] = _exits_forward(pl, met, persist, ch, res.broken, s[0], safe_nids)
+						if not fwd[fk]:
+							if not bad.has(s[0]):
+								bad[s[0]] = []
+							var who := "%s alone" % ch.to_upper() if ch != "min" else "BASIC_MIN"
+							if not bad[s[0]].has(who):
+								bad[s[0]].append(who)
+			var cells: Array = bad.keys()
+			cells.sort()
+			# Name the real parties that reach each failing cell.
+			if not cells.is_empty():
+				for pc in _party_max_configs(met, persist):
+					var pres := solve(pc, met, [st], {"persist_open": persist})
+					for cc in cells:
+						if pres.dist.has(pl.nid_stand(0, pl.idx(cc.x, cc.y))):
+							bad[cc].append("reached by " + pc.label())
+			for c in cells:
 				found += 1
 				if found <= 12:
-					_add(5, "exit and soft-lock", "fail", "%s%s: stand cell %s reached by %s has no exit without dying (no new breaker, no crawl, one character)" % ["AFTER" if not met.is_empty() else "BEFORE", " persist open" if persist else "", cell_txt(c), bad[c]])
+					_add(5, "exit and soft-lock", "fail", "%s%s: stand cell %s has no exit without dying (no new breaker, no crawl, one character) for %s" % ["AFTER" if not met.is_empty() else "BEFORE", " persist open" if persist else "", cell_txt(c), "; ".join(bad[c])])
 				report.softlock.append({"layout": lkey(met), "persist": persist, "cell": [c.x, c.y], "by": bad[c]})
 	if found == 0:
-		_add(5, "exit and soft-lock", "pass", "every reached stand cell can walk, jump or climb back to a checkpoint, the required route or a trigger")
+		_add(5, "exit and soft-lock", "pass", "all %d reached stand states can walk, jump or climb back to a checkpoint, the required route or a trigger" % checked)
 	elif found > 12:
 		_add(5, "exit and soft-lock", "fail", "%d more soft-locked cells (see the JSON report)" % (found - 12))
 	executed += 1
 
 
-## Stand nodes from which `ch` alone (or BASIC_MIN for "min") reaches a safe cell.
+## Stand nodes from which BASIC_MIN reaches a safe cell (all-start graph, searched back).
 func _exit_set(pl, met: Dictionary, persist: bool, ch: String, broken_set: Dictionary, safe: Dictionary) -> Dictionary:
-	var cfg = Config.min_with([]) if ch == "min" else Config.make([ch], Config.ARMORS if ch == "ix" else [], false, met, persist)
-	var pr: Dictionary = cfg.profile(metrics)
-	pr.crawl = false
+	var pr: Dictionary = Config.min_with([]).profile(metrics)
 	pl.broken = broken_set.duplicate()
 	pl.build_grid()
 	pl.build_segments()
@@ -576,6 +611,20 @@ func _exit_set(pl, met: Dictionary, persist: bool, ch: String, broken_set: Dicti
 				all_starts.append(Vector2i(x, y))
 	var res: Dictionary = pl.solve(pr, all_starts, {"persist_open": persist, "no_breakers": true, "broken": broken_set, "adj": true})
 	return _backward(pl, res.adj, safe)
+
+
+## Can `ch` alone (no new breaks, no crawl) get from `from` to a safe node?
+func _exits_forward(pl, met: Dictionary, persist: bool, ch: String, broken_set: Dictionary, from: Vector2i, safe_nids: Dictionary) -> bool:
+	var cfg = Config.min_with([]) if ch == "min" else Config.make([ch], Config.ARMORS if ch == "ix" else [], false, met, persist)
+	var pr: Dictionary = cfg.profile(metrics)
+	pr.crawl = false
+	var res: Dictionary = pl.solve(pr, [from], {"persist_open": persist, "no_breakers": true, "broken": broken_set, "stop": safe_nids})
+	if res.has("stopped"):
+		return true
+	for nid in safe_nids:
+		if res.dist.has(nid):
+			return true
+	return false
 
 
 ## Nodes from which a safe stand cell is reachable (reverse search over `adj`).

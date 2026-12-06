@@ -79,6 +79,7 @@ var grid_version := 0
 var _stamp := PackedInt32Array()
 var _bestA := PackedInt32Array()
 var _bestE := PackedInt32Array()
+var _cstamp := PackedInt32Array()
 var _bestEh := PackedInt32Array()
 var _src := PackedInt32Array()
 var _par := PackedInt32Array()
@@ -341,6 +342,9 @@ func build_grid() -> void:
 		for yy in range(maxi(0, c.y - rad), mini(H, c.y + rad + 1)):
 			for xx in range(maxi(0, c.x - rad), mini(W, c.x + rad + 1)):
 				strike[idx(xx, yy)] = 1
+	if _cstamp.size() != n:
+		_cstamp.resize(n)
+		_cstamp.fill(0)
 	var states := n * 2 * DUCKS * 2
 	if _stamp.size() != states:
 		_stamp.resize(states)
@@ -385,7 +389,7 @@ func ladder_kick(mode: int, x: int, y: int, sd: int, pr: Dictionary) -> Array:
 	if qtop < 0:
 		return [top, -1]
 	if pr.base == "min":
-		return [top, T * top + T]
+		return [top, mini(T * top + T, T * qtop + T + body_h - 1)]
 	var kf := maxi(ft, T * qtop + 1)
 	if kf >= T * qtop + T + body_h or kf > T * top + T:
 		return [top, -1]
@@ -437,7 +441,7 @@ func flood(l: Dictionary, pr: Dictionary, trace := false) -> Dictionary:
 	if kind == "lift" and pr.base == "min":
 		v = pr.v_walk * pr.v_scale
 	var hold: float = pr.hold - pr.t_margin
-	var bonus: float = pr.bonus
+	var bonus: float = pr.bonus + (4.0 if pr.base == "max" else 0.0)
 	var allowance: float = pr.allowance
 	var feet0: int = l.feet0
 	var own_lift: int = l.get("own_lift", -1)
@@ -481,6 +485,30 @@ func flood(l: Dictionary, pr: Dictionary, trace := false) -> Dictionary:
 	var out_contact := {}
 	var out_lift := {}
 	var touch := {}
+	var touch_list := PackedInt32Array()
+	var has_thru := not thru.is_empty()
+	if has_thru:
+		# Drop-through: the dropped floor cells are air for this launch, so the body slots
+		# under them (which count them as head rows) open too.
+		ft = ft.duplicate()
+		var body_rows := 2 if mode == NORMAL else 1
+		for ti in thru:
+			var tx: int = ti % W
+			var ty: int = ti / W
+			for yy in range(ty, mini(H, ty + 3)):
+				var ok := true
+				for k in body_rows:
+					var cy := yy - k
+					if cy < 0 or (not thru.has(idx(tx, cy)) and not _free(tx, cy)):
+						ok = false
+				if not ok:
+					continue
+				var above := yy - body_rows
+				var free_above := above >= 0 and (thru.has(idx(tx, above)) or _free(tx, above))
+				if mode == NORMAL:
+					ft[idx(tx, yy)] = T * yy if free_above else T * yy + 10
+				else:
+					ft[idx(tx, yy)] = T * yy if free_above else T * yy + 12
 	var trace_par := {}
 	var n := W * H
 	var src_cells := {}
@@ -508,6 +536,7 @@ func flood(l: Dictionary, pr: Dictionary, trace := false) -> Dictionary:
 			var k0: int = bucket[bi]
 			var ae: int = bucket[bi + 1]
 			bi += 2
+			pops += 1
 			var key := k0 >> 8
 			var srcid := k0 & 255
 			var A := ae >> 22
@@ -523,9 +552,12 @@ func flood(l: Dictionary, pr: Dictionary, trace := false) -> Dictionary:
 			var ci := rest >> 1
 			var x := ci % W
 			var y := ci / W
-			touch[ci] = true
-			if mode == NORMAL and y >= 1:
-				touch[ci - W] = true
+			var first_visit := _cstamp[ci] != fid
+			if first_visit:
+				_cstamp[ci] = fid
+				touch_list.append(ci)
+				if mode == NORMAL and y >= 1:
+					touch_list.append(ci - W)
 			# Lift: the updraft takes over (unless it is our own, or short and falling).
 			if zone[ci] == 3 or (mode == NORMAL and y >= 1 and zone[ci - W] == 3):
 				var lid := lift_of[ci] if zone[ci] == 3 else lift_of[ci - W]
@@ -536,7 +568,7 @@ func flood(l: Dictionary, pr: Dictionary, trace := false) -> Dictionary:
 						if not out_lift.has(lid) or out_lift[lid][0].y < y:
 							out_lift[lid] = [Vector2i(x, y), srcid]
 						continue
-			var is_stand := y + 1 < H and std[ci + W] == 1 and not thru.has(ci + W)
+			var is_stand := y + 1 < H and std[ci + W] == 1 and not (has_thru and thru.has(ci + W))
 			# A launch's own cells (steps 0, no rise yet) can still be walked off.
 			var at_source := steps == 0 and A == 0 and src_cells.has(ci)
 			if is_stand and not at_source:
@@ -547,32 +579,33 @@ func flood(l: Dictionary, pr: Dictionary, trace := false) -> Dictionary:
 						trace_par[ci] = key
 				if phase == FALL:
 					continue
-			# Wall contacts.
+			# Wall contacts (the kick height depends on the cell, not on how it was reached:
+			# once per cell and flood).
 			var ftop_px: int = ft[ci] if ft[ci] >= 0 else T * y
 			var hi_feet := maxi(ftop_px, feet0 - acap)
-			for sd in [-1, 1]:
+			for sd in ([-1, 1] if first_visit else []):
 				var fx: int = x + sd
 				if fx < 0 or fx >= W:
 					continue
-				var qtop := -1
-				var rows := [y, y - 1] if mode == NORMAL else [y]
-				if (mode == NORMAL and ftop_px == T * y) or (mode == MINI and ftop_px == T * y):
-					rows.append(y - 2 if mode == NORMAL else y - 1)
-				for q in rows:
-					if q >= 0 and (kick[idx(fx, q)] == 1 or (maxk and kickd[idx(fx, q)] == 1)):
-						qtop = q if qtop < 0 else mini(qtop, q)
-				if qtop < 0:
-					continue
+				# The body (feet in [hi_feet, cell bottom]) overlaps a face row q while its feet
+				# are in (16q, 16q + 16 + body height). BASIC_MAX kicks from the highest such
+				# point, BASIC_MIN from the lowest (conservative).
 				var body_h := 26 if mode == NORMAL else 12
-				var kf: int
-				if pr.base == "min":
-					kf = T * y + T
-					if not (kick[idx(fx, y)] == 1 or (mode == NORMAL and y >= 1 and kick[idx(fx, y - 1)] == 1)):
+				var kf := -1
+				var rows := [y, y - 1, y - 2] if mode == NORMAL else [y, y - 1]
+				for q in rows:
+					if q < 0 or not (kick[idx(fx, q)] == 1 or (maxk and kickd[idx(fx, q)] == 1)):
 						continue
-				else:
-					kf = maxi(hi_feet, T * qtop + 1)
-					if kf >= T * qtop + T + body_h or kf > T * y + T:
+					var lo := maxi(hi_feet, T * q + 1)
+					var hi := mini(T * y + T, T * q + T + body_h - 1)
+					if lo > hi:
 						continue
+					if pr.base == "min":
+						kf = maxi(kf, hi)
+					else:
+						kf = lo if kf < 0 else mini(kf, lo)
+				if kf < 0:
+					continue
 				# Climb the face to the top of its run (a ladder), kick from there.
 				var lk := ladder_kick(mode, x, y, sd, pr)
 				var cy: int = y
@@ -601,12 +634,12 @@ func flood(l: Dictionary, pr: Dictionary, trace := false) -> Dictionary:
 				if nx < 0 or nx >= W:
 					continue
 				ni = ny * W + nx
-				if ft[ni] < 0 and not thru.has(ni):
+				if ft[ni] < 0 and not (has_thru and thru.has(ni)):
 					continue
 				if dir >= 3:
 					var c1 := y * W + nx
 					var c2 := ny * W + x
-					if (ft[c1] < 0 and not thru.has(c1)) or (ft[c2] < 0 and not thru.has(c2)):
+					if (ft[c1] < 0 and not (has_thru and thru.has(c1))) or (ft[c2] < 0 and not (has_thru and thru.has(c2))):
 						continue
 				var tr: float = travel_now if dir == 0 else travel_next
 				# Tables for the target cell (BASIC_MIN zone rule).
@@ -674,11 +707,13 @@ func flood(l: Dictionary, pr: Dictionary, trace := false) -> Dictionary:
 							Eh2 = E2
 					elif tr > v * maxf(0.0, _tup(a_t, A, jm, flight) + hold + f_t[d]) + bonus:
 						continue
-					_push(buckets, steps + (1 if horiz else 0), ((ni * 2 + FALL) * DUCKS + duck) * 2 + mode, A, E2, Eh2, fid, srcid, key, trace, timed)
+					_push(buckets, steps + (1 if horiz else 0), ((ni * 2 + FALL) * DUCKS) * 2 + mode, A, E2, Eh2, fid, srcid, key, trace, timed)
 			if phase == RISE:
 				# turn into the fall
-				_push(buckets, steps, ((ci * 2 + FALL) * DUCKS + duck) * 2 + mode, A, E, Eh, fid, srcid, key, trace, timed)
+				_push(buckets, steps, ((ci * 2 + FALL) * DUCKS) * 2 + mode, A, E, Eh, fid, srcid, key, trace, timed)
 		steps += 1
+	for tc in touch_list:
+		touch[tc] = true
 	var res := {"land": out_land, "contact": out_contact, "lift": out_lift, "touch": touch}
 	if trace:
 		res["par"] = trace_par
@@ -705,7 +740,7 @@ func _push(buckets: Array, s: int, key: int, A: int, E: int, Eh: int, fid: int, 
 			_bestE[key] = mini(_bestE[key], E)
 			_bestEh[key] = mini(_bestEh[key], Eh)
 		else:
-			if _bestA[key] >= A:
+			if _bestA[key] + 2 >= A:
 				return
 			_bestA[key] = A
 	else:
@@ -832,6 +867,7 @@ func node_cell(nid: int) -> Dictionary:
 var _flood_cache := {}
 var _touch_acc := {}
 var flood_count := 0
+var pops := 0
 
 
 var _merged := {}
@@ -892,15 +928,15 @@ func _snapshot() -> Dictionary:
 
 
 static func sig_of(pr: Dictionary) -> String:
-	return "%s|%.1f|%.1f|%d|%.3f|%.1f|%.1f|%s|%.1f|%s|%s|%.3f|%.2f|%.1f" % [pr.base, pr.v_air, pr.allowance,
+	return "%s|%.1f|%.1f|%d|%.3f|%.1f|%.1f|%s|%.1f|%s|%s|%.3f|%.2f|%.1f|%s|%s|%s|%s|%s" % [pr.base, pr.v_air, pr.allowance,
 			pr.lip_max, pr.hold, pr.bonus, pr.strike, pr.glide, pr.flight_px, pr.dive, pr.crawl, pr.t_margin,
-			pr.v_scale, pr.h_margin]
+			pr.v_scale, pr.h_margin, pr.crush, pr.crush_los, ",".join(pr.shots), pr.drill, str(pr.plug)]
 
 
 ## Reachability of one profile from `starts` (stand cells, NORMAL body) on the current
 ## grid. Returns {dist: {nid: cost}, par: {nid: [prev nid, edge info]}, kick: {contact nid:
 ## feet px}, lift_entry: {lift run: lowest entry row}}.
-func reach(pr: Dictionary, starts: Array, crawl := false, adj = null) -> Dictionary:
+func reach(pr: Dictionary, starts: Array, crawl := false, adj = null, stop := {}) -> Dictionary:
 	var sig := sig_of(pr)
 	var n := W * H
 	var dist := {}
@@ -925,6 +961,8 @@ func reach(pr: Dictionary, starts: Array, crawl := false, adj = null) -> Diction
 			var kind := node_kind(nid)
 			if dist.get(nid, 1 << 30) < cost:
 				continue
+			if stop.has(nid):
+				return {"dist": dist, "par": par, "kick": kickf, "lift_entry": lift_entry, "stopped": nid}
 			if done.has(nid):
 				if kind == "contact" and kickf[nid] < done[nid] - 1:
 					pass
@@ -1148,7 +1186,7 @@ func solve(pr: Dictionary, starts: Array, opts := {}) -> Dictionary:
 		var adj = null
 		if opts.get("adj", false):
 			adj = {}
-		res = reach(pr, starts, crawl, adj)
+		res = reach(pr, starts, crawl, adj, opts.get("stop", {}))
 		if adj != null:
 			res["adj"] = adj
 		var touch := _touch_acc
@@ -1283,22 +1321,31 @@ func can_break(ri: int, res: Dictionary, pr: Dictionary) -> String:
 			var info := node_cell(nid)
 			if info.mode == NORMAL:
 				feet_list.append([info.cell, int(res.kick[nid])])
+	# Per row of the wall: the columns a horizontal shot along that row reaches it from.
+	var lanes := {}   # row -> [[lo, hi, face_x], ...]
+	for q in range(r.position.y, r.end.y):
+		var ls := []
+		var x := r.position.x - 1
+		while x >= 0 and blk[idx(x, q)] == 0:
+			x -= 1
+		if x + 1 <= r.position.x - 1:
+			ls.append([x + 1, r.position.x - 1, r.position.x])
+		x = r.end.x
+		while x < W and blk[idx(x, q)] == 0:
+			x += 1
+		if r.end.x <= x - 1:
+			ls.append([r.end.x, x - 1, r.end.x - 1])
+		lanes[q] = ls
 	for b in bands:
 		for fl in feet_list:
 			var c: Vector2i = fl[0]
 			var F: float = fl[1]
-			var q0 := int(floor((F - b[2]) / T))
-			var q1 := int(floor((F - b[1] - 0.01) / T))
-			for q in range(maxi(q0, 0), mini(q1, H - 1) + 1):
-				for dir in [-1, 1]:
-					var xx: int = c.x + dir
-					while xx >= 0 and xx < W and absf((xx - c.x) * T) <= b[3] + 8.0:
-						var ii := idx(xx, q)
-						if x_rect_of[ii] == ri:
-							return "%s at %s" % [b[0], c]
-						if blk[ii] == 1:
-							break
-						xx += dir
+			var q0 := maxi(int(floor((F - b[2]) / T)), r.position.y)
+			var q1 := mini(int(floor((F - b[1] - 0.01) / T)), r.end.y - 1)
+			for q in range(q0, q1 + 1):
+				for ln in lanes[q]:
+					if c.x >= ln[0] and c.x <= ln[1] and absf((ln[2] - c.x) * T) <= b[3] + 8.0:
+						return "%s at %s" % [b[0], c]
 		# Flush ceiling plug (type J): the shot box reaches above a head pressed to it.
 		var bkey: String = b[0].split(" ")[0]
 		if pr.plug.get(bkey, false):

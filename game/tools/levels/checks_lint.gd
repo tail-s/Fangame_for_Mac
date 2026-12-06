@@ -5,22 +5,22 @@ extends "res://tools/levels/checks.gd"
 const Level = preload("res://scripts/level/level.gd")
 
 
+## Every check, in order; report["timing_ms"] says where the time went.
+const ORDER := ["check_lint", "check_required", "check_routes", "check_hidden", "check_softlock",
+		"check_cross_stage", "check_arenas", "check_metrics", "check_rhythm", "check_budget", "check_roof",
+		"check_beauty", "check_shortcuts", "check_exams", "check_beams"]
+## The number of check functions run_all executes (tests guard on it).
+const CHECK_COUNT := 15
+
+
 func run_all() -> void:
-	check_lint()
-	check_required()
-	check_routes()
-	check_hidden()
-	check_softlock()
-	check_cross_stage()
-	check_arenas()
-	check_metrics()
-	check_rhythm()
-	check_budget()
-	check_roof()
-	check_beauty()
-	check_shortcuts()
-	check_exams()
-	check_beams()
+	report["timing_ms"] = {}
+	for fn in ORDER:
+		if opts.get("skip", []).has(fn):
+			continue
+		var t0 := Time.get_ticks_msec()
+		call(fn)
+		report.timing_ms[fn] = Time.get_ticks_msec() - t0
 
 
 func _limits() -> Dictionary:
@@ -542,7 +542,7 @@ func check_roof() -> void:
 		return
 	# Where can an adversary stand or kick at row 0-1 next to a solid that reaches row 0?
 	var spots := []
-	for cfg in _party_max_configs({}, false):
+	for cfg in [_union_config({}, false)]:
 		var res := solve(cfg, {}, [_start_cell(pl)], {"persist_open": false})
 		for nid in res.dist:
 			var info: Dictionary = pl.node_cell(nid)
@@ -626,9 +626,16 @@ func check_shortcuts() -> void:
 			var near: Vector2i = s.near
 			while near.y < pl.H and not pl.stand(0, near.x, near.y):
 				near.y += 1
+			# "Both persist states": the OTHER persist groups closed or open; the shortcut's
+			# own groups are what is being proven, so they start closed.
+			var others := []
+			if persist:
+				for grp in pl.persist_groups:
+					if not s.groups.has(grp):
+						others.append(grp)
 			var leaked := []
-			for cfg in _party_max_configs({}, persist):
-				var res := solve(cfg, {}, [near], {"persist_open": persist, "forbid": forbid, "no_switches": false})
+			for cfg in _party_max_configs({}, false):
+				var res := solve(cfg, {}, [near], {"persist_open": false, "open_groups": others, "forbid": forbid, "no_switches": false})
 				var free_groups := 0
 				for grp in s.groups:
 					var hit := false

@@ -1,39 +1,436 @@
 {
-	"schema": 1,
-	"note": "placeholder from abilities.md; regenerate with tools/levels/measure_metrics.gd",
+	"schema": 1.0,
+	"note": "measured by tools/levels/measure_metrics.gd on player.gd (headless, 60 fps); see that script",
 	"constants": {
-		"tile": 16, "fps": 60, "body": [12, 26], "mini_body": [10, 12],
-		"gravity": 900.0, "jump_velocity": 330.0, "jump_cut_velocity": 90.0, "max_fall": 330.0,
-		"coyote_time": 0.08, "jump_buffer_time": 0.1, "wall_kick_speed": 90.0, "wall_kick_lock": 0.12,
-		"wall_probe": 2.0, "wall_slide_speed": 60.0, "flight_speed": 80.0, "flight_cost": 110.0,
-		"glide_fall": 40.0, "core_max": 100.0, "core_spawn": 50.0, "mini_jump": 0.85, "mini_walk": 110.0,
-		"water": {"grav": 0.45, "cap": 120.0, "jump": 1.12},
-		"lowg": {"grav": 0.3, "cap": 110.0},
-		"lift": {"target": -160.0, "accel": 2200.0}
-	},
-	"speeds": {
-		"ix": {"walk": 90.0, "dash": 210.0}, "sable": {"walk": 96.3, "dash": 222.6}, "echo": {"walk": 90.0, "dash": 210.0},
-		"armor": {
-			"neutral": {"walk": 90.0, "dash": 210.0}, "brave": {"walk": 90.0, "dash": 210.0},
-			"boost": {"walk": 90.0, "dash": 270.0}, "defense": {"walk": 80.0, "dash": 210.0},
-			"ranger": {"walk": 80.0, "dash": 210.0}, "ultimate": {"walk": 90.0, "dash": 210.0}
+		"tile": 16,
+		"fps": 60,
+		"body": [
+			12.0,
+			26.0
+		],
+		"mini_body": [
+			10.0,
+			12.0
+		],
+		"gravity": 900.0,
+		"jump_velocity": 330.0,
+		"jump_cut_velocity": 90.0,
+		"max_fall": 330.0,
+		"coyote_time": 0.08,
+		"jump_buffer_time": 0.1,
+		"wall_kick_speed": 90.0,
+		"wall_kick_lock": 0.12,
+		"wall_probe": 2.0,
+		"wall_slide_speed": 60.0,
+		"flight_speed": 80.0,
+		"flight_cost": 110.0,
+		"glide_fall": 40.0,
+		"core_max": 100.0,
+		"core_spawn": 50.0,
+		"mini_jump": 0.85,
+		"mini_walk": 110.0,
+		"water": {
+			"grav": 0.45,
+			"cap": 120.0,
+			"jump": 1.12
+		},
+		"lowg": {
+			"grav": 0.3,
+			"cap": 110.0
+		},
+		"lift": {
+			"target": -160.0,
+			"accel": 2200.0
 		}
 	},
-	"measured": {"jump_full_px": 63.3},
+	"speeds": {
+		"armor": {
+			"neutral": {
+				"walk": 90.0,
+				"dash": 210.0,
+				"dash_px": 78.5
+			},
+			"brave": {
+				"walk": 90.0,
+				"dash": 210.0,
+				"dash_px": 89.0
+			},
+			"boost": {
+				"walk": 90.0,
+				"dash": 270.0,
+				"dash_px": 100.5
+			},
+			"defense": {
+				"walk": 80.0,
+				"dash": 210.0,
+				"dash_px": 78.3
+			},
+			"ranger": {
+				"walk": 80.0,
+				"dash": 210.0,
+				"dash_px": 78.3
+			},
+			"ultimate": {
+				"walk": 90.0,
+				"dash": 210.0,
+				"dash_px": 89.0
+			}
+		},
+		"ix": {
+			"walk": 90.0,
+			"dash": 210.0,
+			"dash_px": 78.5
+		},
+		"sable": {
+			"walk": 96.3,
+			"dash": 222.6,
+			"dash_px": 83.2
+		},
+		"echo": {
+			"walk": 90.0,
+			"dash": 210.0,
+			"dash_px": 78.5
+		}
+	},
+	"measured": {
+		"jump_full_px": 63.32,
+		"jump_apex_frames": 22,
+		"jump_tap_px": 9.25,
+		"wall_climb_px_per_s": 199.6,
+		"wall_kicks_3s": 10,
+		"kick_rise_px": 57.75,
+		"fall_cap_water": 120.0,
+		"fall_cap_lowg": 110.0,
+		"fall_cap_air": 330.0,
+		"lift_top_px_above_run_held": 2.0,
+		"lift8_fall_stop_px_above_floor": 92.7,
+		"brave_dive_descends_lift": false,
+		"crumble_fall_s": 0.47,
+		"crumble_respawn_s": 4.02
+	},
 	"abilities": {
-		"hover_s": {"echo": 0.6, "ultimate": 0.5},
-		"air_dash_px": {"brave": 57.5, "boost": 73.5, "ultimate": 57.5},
-		"flight_peak_px": {"core100": 138.6, "core50": 102.3}, "flight_hold_s": 0.909,
-		"drive_px": 249.6, "nova_px": 276.0, "tag_strike_px": 101.3, "strike_radius_tiles": 12
+		"hover_s": {
+			"echo": 0.6,
+			"ultimate": 0.52
+		},
+		"air_dash_px": {
+			"brave": 57.5,
+			"boost": 73.5,
+			"ultimate": 57.5
+		},
+		"flight_peak_px": {
+			"core100": 139.3,
+			"core50": 103.3
+		},
+		"flight_hold_s": 0.909,
+		"drive_px": 251.0,
+		"nova_px": 277.5,
+		"tag_strike_px": 102.8,
+		"strike_radius_tiles": 12
 	},
 	"breakers": {
-		"crush": {"ahead_px": 62.0, "behind_px": 4.0, "up_px": 74.0, "lunge_px": 18.0},
-		"shot": {"brave": {"band": [16.0, 38.5], "crouch_band": [8.4, 28.4], "range_px": 480.0},
-			"defense": {"band": [16.2, 36.2], "crouch_band": [7.2, 27.2], "range_px": 480.0}},
-		"drill": {"band": [10.0, 32.8], "reach_px": 128.0},
-		"jump_shot_rows": 6,
-		"ceiling_plug_min": {"brave": true, "defense": true, "drill": true},
-		"ceiling_plug_max": {"brave": true, "defense": true, "drill": true}
+		"crush": {
+			"ahead_px": 62.0,
+			"behind_px": 4.0,
+			"up_px": 74.0,
+			"lunge_px": 18.0
+		},
+		"shot": {
+			"brave": {
+				"band": [
+					18.5,
+					38.5
+				],
+				"crouch_band": [
+					8.4,
+					28.4
+				],
+				"range_px": 480.0
+			},
+			"defense": {
+				"band": [
+					16.1,
+					36.1
+				],
+				"crouch_band": [
+					7.3,
+					27.3
+				],
+				"range_px": 480.0
+			}
+		},
+		"drill": {
+			"band": [
+				10.0,
+				32.8
+			],
+			"reach_px": 128.0
+		},
+		"jump_shot_rows": 6.0,
+		"ceiling_plug_min": {
+			"brave": true,
+			"defense": false,
+			"drill": false
+		},
+		"ceiling_plug_max": {
+			"brave": true,
+			"defense": true,
+			"drill": true
+		}
 	},
-	"limits": {"lip_max_passable_tiles": 4, "min_lip_tiles": 1, "lift_fall_through_max_tiles": 3, "min_allowance_px": 16.0}
+	"limits": {
+		"lip_max_passable_tiles": 4.0,
+		"min_lip_tiles": 1.0,
+		"lift_fall_through_max_tiles": 3.0,
+		"min_allowance_px": 16.0
+	},
+	"measured_at": "2026-12-06T12:49:01",
+	"tables": {
+		"water_jump_px": {
+			"1": 95.2,
+			"2": 104.2,
+			"3": 115.3,
+			"4": 122.9,
+			"6": 140.6,
+			"8": 158.5,
+			"10": 171.8,
+			"12": 171.8
+		},
+		"lowg_jump_px": {
+			"1": 85.5,
+			"2": 95.9,
+			"3": 108.9,
+			"4": 118.2,
+			"6": 140.6,
+			"8": 163.9,
+			"10": 186.3,
+			"12": 204.5
+		},
+		"gaps": {
+			"note": "widest spike-floor gap in tiles, same-height lips; [holding jump, best release frame]",
+			"open_ix_walk": [
+				3,
+				3
+			],
+			"open_ix_dash": [
+				9,
+				9
+			],
+			"open_sable_dash": [
+				9,
+				9
+			],
+			"open_defense_walk": [
+				3,
+				3
+			],
+			"ceil3_ix_dash": [
+				4,
+				5
+			],
+			"ceil3_sable_dash": [
+				5,
+				6
+			],
+			"ceil4_ix_dash": [
+				6,
+				7
+			],
+			"ceil4_sable_dash": [
+				7,
+				8
+			],
+			"ceil5_ix_dash": [
+				9,
+				9
+			],
+			"ceil5_sable_dash": [
+				9,
+				9
+			],
+			"ceil3_brave_dash_airdash": [
+				6,
+				6
+			],
+			"ceil3_echo_dash_hover": [
+				13,
+				13
+			],
+			"ceil3_sable_tag_brave_airdash": [
+				5,
+				6
+			],
+			"ceil3_sable_tag_strike": [
+				11,
+				12
+			],
+			"ceil3_echo_hover_tag_brave_airdash": [
+				12,
+				12
+			]
+		}
+	},
+	"abilities_measured": {
+		"hover_s": {
+			"echo": 0.6,
+			"ultimate": 0.52
+		},
+		"air_dash_px": {
+			"brave": 57.5,
+			"boost": 73.5,
+			"ultimate": 57.5
+		},
+		"flight_peak_px_core100": 139.3,
+		"glide_fall": 40.0,
+		"flight_peak_px_core50": 103.3,
+		"drive_px": 251.0,
+		"nova_px": 277.5,
+		"tag_strike_px": 102.8,
+		"dive_rise_floor_px": 38.8,
+		"dive_rise_air_px": 2.5,
+		"crawler_jump_px": 46.1,
+		"crawler_water3_jump_px": 83.3
+	},
+	"shot_bands_measured": {
+		"brave": [
+			18.5,
+			38.5
+		],
+		"brave_crouch": [
+			8.4,
+			28.4
+		],
+		"defense": [
+			16.1,
+			36.1
+		],
+		"defense_crouch": [
+			7.3,
+			27.3
+		]
+	},
+	"ceiling_plug_measured": {
+		"brave": true,
+		"defense": false,
+		"drill": false
+	},
+	"crush_face_measured": {
+		"48": true,
+		"64": true,
+		"80": true,
+		"96": false
+	},
+	"pending": {
+		"one_way_wall_probe": {
+			"needs": "E5",
+			"model": "a '-' is standable, passable up and down (drop with down + jump), never a wall face"
+		},
+		"one_way_walker_ledge_ray": {
+			"needs": "E5",
+			"model": "walkers treat '-' as floor"
+		},
+		"crumble_respawn_0": {
+			"needs": "E4",
+			"model": "respawn=0 stays down until the level reloads; open once dropped through"
+		},
+		"crumble_drop_3wide": {
+			"needs": "-",
+			"model": "drop-through measured above (crumble_fall_s); 3-wide runs fall as one body"
+		},
+		"switch_state_death_reload": {
+			"needs": "E6",
+			"model": "groups stay open for the sortie (survive death); persist=1 groups load open"
+		},
+		"wall_spike_knockback": {
+			"needs": "E7",
+			"model": "'[' / ']' strips kill; a strip must end 96 px above floors within 1 tile of its wall"
+		},
+		"dash_kick_below_spike_strip": {
+			"needs": "E7",
+			"model": "a kick from under a strip rises 57.75 px; contacts inside a strip cell are lethal"
+		},
+		"kill_zone": {
+			"needs": "E7 + F1",
+			"model": "'*' kills on contact at any speed and during specials"
+		}
+	},
+	"design_limits": {
+		"walked_min_rows": 3,
+		"required_min_rows": 4,
+		"gap_same": 7,
+		"gap_drop2": 8,
+		"gap_ceiling3": 3,
+		"gap_ceiling4": 4,
+		"step_up": 3,
+		"blind_drop": 6,
+		"crawl_min": 6,
+		"crawl_max": 16,
+		"wall_spike_clear_px": 96,
+		"checkpoint_gap": 60,
+		"cp_door": 8,
+		"cp_safe_cells": 6,
+		"nodes_max": 400,
+		"enemies_min": 14,
+		"enemies_max": 30,
+		"enemies_training": 8,
+		"build_ms": 100
+	},
+	"model_check": {
+		"open_ix_dash": {
+			"measured_hold": 9,
+			"measured_best": 9,
+			"model_min": 9,
+			"model_max": 11,
+			"ok": true
+		},
+		"open_sable_dash": {
+			"measured_hold": 9,
+			"measured_best": 9,
+			"model_min": 9,
+			"model_max": 11,
+			"ok": true
+		},
+		"ceil3_ix_dash": {
+			"measured_hold": 4,
+			"measured_best": 5,
+			"model_min": 3,
+			"model_max": 6,
+			"ok": true
+		},
+		"ceil3_sable_dash": {
+			"measured_hold": 5,
+			"measured_best": 6,
+			"model_min": 3,
+			"model_max": 6,
+			"ok": true
+		},
+		"ceil4_ix_dash": {
+			"measured_hold": 6,
+			"measured_best": 7,
+			"model_min": 5,
+			"model_max": 8,
+			"ok": true
+		},
+		"ceil4_sable_dash": {
+			"measured_hold": 7,
+			"measured_best": 8,
+			"model_min": 5,
+			"model_max": 8,
+			"ok": true
+		},
+		"ceil5_ix_dash": {
+			"measured_hold": 9,
+			"measured_best": 9,
+			"model_min": 7,
+			"model_max": 10,
+			"ok": true
+		},
+		"ceil5_sable_dash": {
+			"measured_hold": 9,
+			"measured_best": 9,
+			"model_min": 7,
+			"model_max": 10,
+			"ok": true
+		}
+	}
 }
