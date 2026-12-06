@@ -112,6 +112,26 @@ var _decoration_inset := Vector2i.ZERO
 ## for meanwhile is dropped: until this time (ticks, ms) the windowed placement is
 ## applied again whenever the window size changes.
 var _place_until := 0
+## Usable area of each screen (screen index -> Rect2i) as last seen in a normal window.
+## While the window is fullscreen macOS reports the whole screen below the notch
+## instead (menu bar and Dock hidden: 2940x1846, not 2940x1696), and it goes on doing
+## so for a moment after leaving fullscreen; the presets are sized from this one then.
+var _usable_seen := {}
+## Until this time (ticks, ms) after leaving fullscreen the reported usable area is
+## not trusted (see _usable_rect()); a timer places the window once more after it.
+var _settle_until := 0
+var _settle_gen := 0
+const SETTLE_MS := 750
+## Fullscreen as seen on the last window change, and as Game last asked for. They
+## differ when the player switched through macOS (green button, Ctrl-Cmd-F); the
+## setting then follows (see _watch_mode()).
+var _full_seen := false
+var _full_asked := false
+## When Game last switched the mode (ticks, ms). macOS takes a while to get there, so
+## a mode that is not the asked one is only believed SWITCH_MS after that.
+var _asked_msec := -100000
+var _recheck_pending := false
+const SWITCH_MS := 1500
 
 ## Window of automated runs (screenshot tours, flow checks): 16:9, so the view is the
 ## 384 x 216 design frame at 4 px per unit.
@@ -129,7 +149,10 @@ func _setup_display() -> void:
 		else:
 			window.content_scale_aspect = Window.CONTENT_SCALE_ASPECT_KEEP
 	else:
-		_usable_content_rect()  # notes the title bar while the window still has one
+		_full_seen = _is_fullscreen()
+		_full_asked = _full_seen
+		# Notes the usable area and the title bar while the window is still a normal one.
+		_usable_content_rect()
 		if view_arg != Vector2i.ZERO:
 			pinned_window = view_arg
 	window.size_changed.connect(_refresh_view)
@@ -148,6 +171,9 @@ static func _parse_size(text: String) -> Vector2i:
 ## Reads the view from the root window (its visible rect is in canvas units, its
 ## stretch transform maps them to device pixels) and tells everyone when it changed.
 func _refresh_view(force := false) -> void:
+	# Deferred: window_set_mode() resizes the window before it updates the mode, so
+	# inside this signal the mode can still be the old one.
+	_watch_mode.call_deferred()
 	var window := get_tree().root
 	var view := window.get_visible_rect().size
 	var stretch := window.get_stretch_transform().get_scale()
@@ -200,13 +226,80 @@ func window_preset_size(id: String) -> Vector2i:
 ## The part of the current screen this window's content can cover: the usable area
 ## minus the title bar and borders.
 func _usable_content_rect() -> Rect2i:
-	var usable := DisplayServer.screen_get_usable_rect(DisplayServer.window_get_current_screen())
+	var usable := _usable_rect()
 	if (DisplayServer.window_get_mode() in [DisplayServer.WINDOW_MODE_WINDOWED, DisplayServer.WINDOW_MODE_MAXIMIZED]
-			and not DisplayServer.window_get_flag(DisplayServer.WINDOW_FLAG_BORDERLESS)):
+			and not DisplayServer.window_get_flag(DisplayServer.WINDOW_FLAG_BORDERLESS) and not _settling()):
 		_decoration = DisplayServer.window_get_size_with_decorations() - DisplayServer.window_get_size()
 		_decoration_inset = DisplayServer.window_get_position() - DisplayServer.window_get_position_with_decorations()
 	# Fullscreen or borderless right now: the title bar seen last still applies.
 	return Rect2i(usable.position + _decoration_inset, (usable.size - _decoration).max(WINDOW_MIN))
+
+
+## Usable area of the window's screen (below the menu bar, beside the Dock). What the
+## OS reports while fullscreen, or just after leaving it, is the whole screen: the
+## area seen last in a normal window on this screen is used then.
+func _usable_rect() -> Rect2i:
+	var screen := DisplayServer.window_get_current_screen()
+	var live := DisplayServer.screen_get_usable_rect(screen)
+	if _is_fullscreen() or _settling():
+		return _usable_seen.get(screen, live)
+	_usable_seen[screen] = live
+	return live
+
+
+func _settling() -> bool:
+	return Time.get_ticks_msec() < _settle_until
+
+
+## The window just left fullscreen (or is about to): distrust the usable area for a
+## moment, then place the window once more with the real one.
+func _begin_settle() -> void:
+	_settle_until = Time.get_ticks_msec() + SETTLE_MS
+	_settle_gen += 1
+	# Real time, also while the tree is paused (OPTIONS from the pause menu) or hit-stop
+	# slows the game down.
+	get_tree().create_timer(SETTLE_MS / 1000.0, true, false, true).timeout.connect(
+			_on_settled.bind(_settle_gen))
+
+
+func _on_settled(gen: int) -> void:
+	if gen != _settle_gen:
+		return  # left fullscreen again since: that timer finishes the job
+	_settle_until = 0
+	if _is_fullscreen() or (settings.fullscreen and pinned_window == Vector2i.ZERO):
+		return
+	_place_windowed()
+
+
+## Follows the window in and out of fullscreen (after every window size change, which
+## both always cause). A switch Game did not ask for was made by the player through
+## macOS (green button, Ctrl-Cmd-F): the setting follows it, so OPTIONS shows the
+## truth, the next settings change does not switch back, and the window gets the size
+## of the chosen preset instead of the one it had before fullscreen.
+func _watch_mode() -> void:
+	if DisplayServer.get_name() == "headless":
+		return
+	var full := _is_fullscreen()
+	if full != _full_seen:
+		_full_seen = full
+		if not full:
+			_begin_settle()
+	if full == _full_asked:
+		return
+	var wait := _asked_msec + SWITCH_MS - Time.get_ticks_msec()
+	if wait > 0:
+		# Game switched a moment ago and macOS may not be there yet: look again later.
+		if not _recheck_pending:
+			_recheck_pending = true
+			get_tree().create_timer(wait / 1000.0, true, false, true).timeout.connect(func() -> void:
+				_recheck_pending = false
+				_watch_mode())
+		return
+	_full_asked = full
+	if pinned_window != Vector2i.ZERO:
+		_apply_display()  # a pinned window never stays fullscreen
+	elif settings.fullscreen != full:
+		set_setting("fullscreen", full)
 
 
 # --- options ------------------------------------------------------------------
@@ -290,14 +383,22 @@ func apply_settings() -> void:
 
 
 ## Window mode and size from the settings (or the pinned window). Mode switches are
-## asynchronous on macOS: the new view arrives later through view_changed.
+## asynchronous on macOS: the new view arrives later through view_changed. The mode
+## is only switched when the wanted state changed (or the display settings did and
+## the window is not in it), never because of a volume or key change.
 func _apply_display() -> void:
 	if DisplayServer.get_name() == "headless":
 		return
 	var pinned := pinned_window != Vector2i.ZERO
 	var want_full: bool = settings.fullscreen and not pinned
 	var key := str(pinned_window) if pinned else "%s|%s" % [settings.fullscreen, settings.window]
-	if _is_fullscreen() != want_full:
+	if want_full != _full_asked or (key != _display_applied and want_full != _is_fullscreen()):
+		_full_asked = want_full
+		_asked_msec = Time.get_ticks_msec()
+		if want_full:
+			_usable_content_rect()  # last look at the usable area while it is the real one
+		elif _is_fullscreen():
+			_begin_settle()
 		DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_FULLSCREEN if want_full
 				else DisplayServer.WINDOW_MODE_WINDOWED)
 	elif key == _display_applied:

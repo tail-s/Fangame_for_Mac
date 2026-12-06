@@ -986,6 +986,12 @@ func _on_settings_changed() -> void:
 		player.damage_taken_mult = Game.damage_taken_mult()
 	for b in get_tree().get_nodes_in_group("backdrop"):
 		b.set("flashes_enabled", Game.settings.flashes)
+	# OPTIONS open: the display rows also change when the player leaves or enters
+	# fullscreen through macOS, and the window sizes shown depend on the mode.
+	if _menu != null and is_instance_valid(_menu) and _menu.title == "OPTIONS":
+		for id in ["fullscreen", "window"]:
+			var row := _option_row(id)
+			_menu.update_item(id, row[0], row[1])
 
 
 func _on_loadout_changed() -> void:

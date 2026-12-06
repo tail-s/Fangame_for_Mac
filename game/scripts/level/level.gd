@@ -448,9 +448,12 @@ const ARENA_VIEW := Vector2(384, 216)
 ## Camera lock rect for a boss arena seen through a view of `view` world units (the
 ## live Game.view_size(), which is taller than the design view in fullscreen and
 ## wider in a wide window). The arena keeps the framing of the design view: centred
-## sideways, its floor two tiles above the bottom edge; a taller view shows more of
-## the level above the room. The rect is kept inside the map, so a room close to the
-## map top shows the extra rows below its floor instead.
+## sideways, its floor at least two tiles above the bottom edge. A taller view shows
+## more rows above the room, or below its floor where the rows above are open level
+## (a corridor with enemies walking in it): of the placements between the two, the
+## one showing the least open level outside the room wins, a tie keeps the rows
+## above. The rect is kept inside the map, so a room close to the map top shows the
+## extra rows below its floor instead.
 func arena_camera(kind: String, view := ARENA_VIEW) -> Rect2:
 	if not has_arena(kind):
 		return Rect2(Vector2.ZERO, pixel_size())
@@ -458,9 +461,66 @@ func arena_camera(kind: String, view := ARENA_VIEW) -> Rect2:
 	var room := pixel_size() - view
 	# A view larger than the whole map (never on a 16:10 screen) is centred on it.
 	lock.position.x = clampf(lock.position.x, 0.0, room.x) if room.x >= 0.0 else room.x * 0.5
-	lock.position.y = clampf(lock.position.y, 0.0, room.y) if room.y >= 0.0 else room.y * 0.5
 	lock.position = lock.position.floor()
+	if room.y < 0.0:
+		lock.position.y = floorf(room.y * 0.5)
+		return lock
+	var top := lock.position.y
+	var extra := maxf(view.y - ARENA_VIEW.y, 0.0)
+	var best := clampf(top, 0.0, room.y)
+	if extra > 0.0:
+		# The open area changes slope only where an edge of the view crosses a tile
+		# row, so those shifts (and both ends) are the only candidates.
+		var lo := best
+		var hi := clampf(top + extra, 0.0, room.y)
+		var open := _open_rows(lock.position.x, view.x, lo, hi + view.y)
+		var best_open := _open_area(open, lo, best, view.y)
+		var ys := [hi]
+		for edge: float in [0.0, view.y]:
+			var y: float = ceilf((lo + edge) / TILE) * TILE - edge
+			while y < hi:
+				ys.append(y)
+				y += TILE
+		ys.sort()
+		for y: float in ys:
+			var area := _open_area(open, lo, y, view.y)
+			if area < best_open - 0.5:
+				best = y
+				best_open = area
+	lock.position.y = floorf(best)
 	return lock
+
+
+## Open (see-through) width of each tile row from world y `y0` to `y1`, within the
+## columns from x to x + width: rows where the view would show level instead of wall.
+func _open_rows(x: float, width: float, y0: float, y1: float) -> PackedFloat32Array:
+	var out := PackedFloat32Array()
+	var row0 := floori(y0 / TILE)
+	for row in range(row0, ceili(y1 / TILE)):
+		var w := 0.0
+		for col in range(floori(x / TILE), ceili((x + width) / TILE)):
+			if not _walls_view(col, row):
+				w += minf(x + width, (col + 1) * TILE) - maxf(x, col * TILE)
+		out.append(w)
+	return out
+
+
+## Open area (world units squared) a view of height `h` at world y `y` shows, from
+## rows measured by _open_rows() starting at world y `y0`.
+func _open_area(open: PackedFloat32Array, y0: float, y: float, h: float) -> float:
+	var row0 := floori(y0 / TILE)
+	var area := 0.0
+	for i in open.size():
+		var r0 := float((row0 + i) * TILE)
+		var cover := minf(y + h, r0 + TILE) - maxf(y, r0)
+		if cover > 0.0:
+			area += cover * open[i]
+	return area
+
+
+## A tile the camera cannot see through: solid, a boss door, or off the map.
+func _walls_view(x: int, y: int) -> bool:
+	return is_solid(x, y) or cell(x, y) in ["D", "d"] or x < 0 or x >= width or y < 0 or y >= height
 
 
 func _arena_lock(rect: Rect2, view: Vector2) -> Rect2:

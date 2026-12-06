@@ -45,6 +45,12 @@ func _frames(n: int) -> void:
 		await get_tree().physics_frame
 
 
+## Waits `n` drawn (process) frames: for checks of things read in _process.
+func _drawn_frames(n: int) -> void:
+	for i in n:
+		await get_tree().process_frame
+
+
 func _check(ok: bool, label: String) -> void:
 	if ok:
 		_pass += 1
@@ -131,18 +137,22 @@ func _check_options() -> void:
 	_check(Game.settings.music == 0, "volume clamps at 0")
 	main._on_option_adjust("difficulty", 1)
 	_check(Game.settings.difficulty == "hard", "difficulty clamps at hard")
-	# Real key input on the menu: ↓ moves the cursor, → adjusts the selected row.
+	# Real key input on the menu: ↓ moves the cursor, → adjusts the selected row. The
+	# menu reads keys in _process, so these steps count drawn frames: a windowed run
+	# without --fixed-fps can fit several physics frames into one drawn frame (seen at
+	# start-up), and the menu also ignores its first frames.
 	main._menu.selected = 0
+	await _drawn_frames(main._menu._guard + 1)
 	Input.action_press("move_down")
-	await _frames(2)
+	await _drawn_frames(2)
 	Input.action_release("move_down")
-	await _frames(2)
+	await _drawn_frames(2)
 	_check(main._menu.selected == 1, "↓ moves the options cursor")
 	var sfx_before: int = Game.settings.sfx
 	Input.action_press("move_right")
-	await _frames(2)
+	await _drawn_frames(2)
 	Input.action_release("move_right")
-	await _frames(2)
+	await _drawn_frames(2)
 	_check(Game.settings.sfx == mini(sfx_before + 1, 10), "→ raises the selected volume")
 	main._on_option_choice("controls", main.show_title)
 	await _frames(2)
@@ -493,10 +503,12 @@ func _check_display() -> void:
 				locks_ok = false
 			for view in [design, Vector2(384, 241), Vector2(389, 216), Vector2(516, 216)]:
 				var r: Rect2 = lv.arena_camera(kind, view)
-				if r.size != view or not map.encloses(r) or not r.grow(1.0).encloses(lv.arenas[kind].rect):
+				var room: Rect2 = lv.arenas[kind].rect
+				if (r.size != view or not map.encloses(r) or not r.grow(1.0).encloses(room)
+						or r.end.y < room.end.y + 32.0 or r.position != r.position.floor()):
 					locks_ok = false
 		lv.queue_free()
-	_check(locks_ok, "boss lock rects: one view, inside the map, the whole arena in sight")
+	_check(locks_ok, "boss lock rects: one view, inside the map, the whole arena in sight, floor 2+ tiles up")
 
 	# Stage camera: zoom 1; the boss lock keeps the arena floor two tiles above the bottom.
 	Game.new_game()
@@ -527,8 +539,9 @@ func _check_display() -> void:
 				and (seen[0] > 0 or start_view == Vector2(384, 241)),
 				"a 2940x1846 window shows 384x241 and emits view_changed")
 		var tall := _cam_limits(cam)
-		_check(tall.size == Vector2(384, 241) and tall.end.y == arena.end.y + 32.0,
-				"boss lock follows the taller view: same floor line, more of the level above")
+		_check(tall.size == Vector2(384, 241) and tall.end.y >= arena.end.y + 32.0
+				and tall.end.y <= arena.end.y + 32.0 + 25.0,
+				"boss lock follows the taller view: extra rows around the room, floor 2+ tiles up")
 		win.size = Vector2i(3440, 1440)
 		await _frames(2)
 		var wide := _cam_limits(cam)
