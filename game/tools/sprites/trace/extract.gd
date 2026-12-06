@@ -54,6 +54,7 @@ const DEFAULTS := {
 	"hard_margin": 0,    # px the glow peel may go on into a hard polygon (lit background) ...
 	"edge_step": 16,     # ... until a pixel this much darker than the one before it (the body's edge)
 	"edge_fade": 0,      # glow alpha fades to 0 over this many px at the panel's edge
+	"dust": 3.0,         # faint pixels further than this from any half-solid one go (outside the glow)
 	"hole_fill": 200,    # enclosed background pieces up to this size (px) are the body's paint
 	"gaps": [],          # points in enclosed background pieces that are real gaps (never filled)
 	"keep": [],          # polygons forced to be figure
@@ -267,6 +268,48 @@ static func figure(sheet: Image, panel: Rect2i, options := {}) -> Dictionary:
 	for i in n:
 		if lone[i] != 0 and touches.has(blobs.label[i]) and blobs.size[blobs.label[i]] <= int(o.speck):
 			alpha[i] = 0.0
+	# Where the glow peel went into a hard area it stops at the outline pixel by pixel,
+	# which leaves a comb: a solid outline pixel sticking out on one row, a peeled one on
+	# the next. Inside that band the solid edge is opened (teeth narrower than 3 px go
+	# back to their glow alpha) and closed (1 px notches between solid pixels are filled),
+	# so the body's edge against the glow is a line and stays one when a limb moves.
+	if int(o.hard_margin) > 0:
+		var not_hard := PackedByteArray()
+		not_hard.resize(n)
+		for i in n:
+			not_hard[i] = 1 - hard[i]
+		var to_soft := Grid.distance(Grid.nearest(not_hard, w, h), w)
+		var band := PackedByteArray()
+		band.resize(n)
+		var solid_band := PackedByteArray()
+		solid_band.resize(n)
+		for i in n:
+			band[i] = 1 if (hard[i] != 0 and fig[i] != 0 and to_soft[i] <= float(o.hard_margin) + 2.0) else 0
+			solid_band[i] = 1 if alpha[i] >= 0.5 else 0
+		var opened := _dilate(_erode(solid_band, w, h), w, h)
+		var closed := _erode(_dilate(opened, w, h), w, h)
+		for i in n:
+			if band[i] == 0 or keep[i] != 0:
+				continue
+			if solid_band[i] != 0 and closed[i] == 0:
+				# A tooth: the glow it stood in.
+				var r := float(px[i * 4])
+				var g := float(px[i * 4 + 1])
+				var b := float(px[i * 4 + 2])
+				alpha[i] = clampf(maxf(maxf((r - br) / (255.0 - br), (g - bgc) / (255.0 - bgc)), (b - bb) / (255.0 - bb)), 0.0, 0.49)
+			elif solid_band[i] == 0 and closed[i] != 0:
+				alpha[i] = 1.0
+	# Dust: faint pixels (alpha < 0.5) more than `dust` px from any half-solid pixel,
+	# outside the glow (left over in gaps by the alpha pass).
+	if float(o.dust) > 0.0:
+		var half := PackedByteArray()
+		half.resize(n)
+		for i in n:
+			half[i] = 1 if alpha[i] >= 0.5 else 0
+		var to_half := Grid.distance(Grid.nearest(half, w, h), w)
+		for i in n:
+			if alpha[i] > 0.0 and alpha[i] < 0.5 and soft[i] == 0 and keep[i] == 0 and sole[i] == 0.0 and to_half[i] > float(o.dust):
+				alpha[i] = 0.0
 	var out := PackedByteArray()
 	out.resize(n * 4)
 	out.fill(0)
@@ -370,6 +413,36 @@ static func _union(polys: Array, w: int, h: int) -> PackedByteArray:
 		for i in w * h:
 			if m[i] != 0:
 				out[i] = 1
+	return out
+
+
+## 3 x 3 erosion / dilation of a mask.
+static func _erode(mask: PackedByteArray, w: int, h: int) -> PackedByteArray:
+	return _morph(mask, w, h, true)
+
+
+static func _dilate(mask: PackedByteArray, w: int, h: int) -> PackedByteArray:
+	return _morph(mask, w, h, false)
+
+
+static func _morph(mask: PackedByteArray, w: int, h: int, erode: bool) -> PackedByteArray:
+	var out := PackedByteArray()
+	out.resize(w * h)
+	for y in h:
+		for x in w:
+			var v := 1 if erode else 0
+			for dy in range(-1, 2):
+				for dx in range(-1, 2):
+					var qx := x + dx
+					var qy := y + dy
+					var m := 0
+					if qx >= 0 and qy >= 0 and qx < w and qy < h:
+						m = mask[qy * w + qx]
+					if erode and m == 0:
+						v = 0
+					elif not erode and m != 0:
+						v = 1
+			out[y * w + x] = v
 	return out
 
 

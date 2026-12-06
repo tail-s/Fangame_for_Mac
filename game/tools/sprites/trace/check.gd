@@ -363,10 +363,17 @@ static func _dot(img: Image, p: Vector2, r: int, col: Color) -> void:
 
 ## Pose test. `turn` (radians): "arm" / "elbow" / "leg" / "knee" turn both sides'
 ## limbs (near side +, far side -, so they spread), "swing" multiplies each
-## accessory's `amount` (cape / coat / wings about their hinges); accessories without
-## a `move` and rigid parts stay with the torso. Parts are placed like the rig places
-## them (rotation about the pivot joint, children follow) and sampled bilinearly.
-static func posed(parts: Dictionary, order: Array, spec: Dictionary, turn: Dictionary, bg: Color, margin := 40) -> Image:
+## accessory's `amount` (cape / coat / wings about their hinges), "scaled" applies each
+## accessory's `scale` about its hinge (the rig does in every frame), and "crouch"
+## ({"drop": px, "lean": radians}) lowers the pelvis and leans the torso with
+## everything on it while the feet stay planted (two-bone legs, knees forward), as the
+## rig's crouch does; a red line then marks the floor (ground + half a world unit,
+## where the soles end). Accessories without a `move` and rigid parts stay with the
+## torso. Parts are placed like the rig places them (rotation about the pivot joint,
+## children follow) and sampled bilinearly. `stats`, if given, gets {"below": {part:
+## px}}: opaque pixels of parts other than the boots below that floor line.
+static func posed(parts: Dictionary, order: Array, spec: Dictionary, turn: Dictionary, bg: Color, margin := 40,
+		stats := {}) -> Image:
 	var first: Image = parts[order[0]]
 	var w := first.get_width() + margin * 2
 	var h := first.get_height() + margin * 2
@@ -376,17 +383,39 @@ static func posed(parts: Dictionary, order: Array, spec: Dictionary, turn: Dicti
 	var rigid: Array = spec.get("rigid", [])
 	var acc: Dictionary = spec.get("accessories", {})
 	# Source -> posed transform per part.
-	var xf := {"torso": Transform2D.IDENTITY, "head": Transform2D.IDENTITY}
+	var body := Transform2D.IDENTITY
+	var crouch: Dictionary = turn.get("crouch", {})
+	if not crouch.is_empty():
+		body = Transform2D(0.0, Vector2(0, float(crouch.drop))) * _about(joints.pelvis, float(crouch.lean))
+	var xf := {"torso": body, "head": body}
 	for side in ["n", "f"]:
 		var sign := 1.0 if side == "n" else -1.0
-		var upper := _about(joints[side + "_shoulder"], sign * float(turn.get("arm", 0.0)))
+		var upper := body * _about(joints[side + "_shoulder"], sign * float(turn.get("arm", 0.0)))
 		xf[side + "_upper"] = upper
 		xf[side + "_fore"] = upper * _about(joints[side + "_elbow"], sign * float(turn.get("elbow", 0.0)))
-		var thigh := _about(joints[side + "_hip"], sign * float(turn.get("leg", 0.0)))
-		xf[side + "_thigh"] = thigh
-		xf[side + "_boot"] = thigh * _about(joints[side + "_knee"], sign * float(turn.get("knee", 0.0)))
+		var hip: Vector2 = joints[side + "_hip"]
+		var knee: Vector2 = joints[side + "_knee"]
+		var ankle: Vector2 = joints[side + "_ankle"]
+		if crouch.is_empty():
+			var thigh := _about(hip, sign * float(turn.get("leg", 0.0)))
+			xf[side + "_thigh"] = thigh
+			xf[side + "_boot"] = thigh * _about(knee, sign * float(turn.get("knee", 0.0)))
+		else:
+			# Two-bone leg from the lowered hip to the planted ankle, knee forward (+x).
+			var hip2: Vector2 = body * hip
+			var a := hip.distance_to(knee)
+			var b := knee.distance_to(ankle)
+			var d := clampf(hip2.distance_to(ankle), absf(a - b) + 0.01, a + b - 0.01)
+			var along := (a * a - b * b + d * d) / (2.0 * d)
+			var dir := (ankle - hip2).normalized()
+			var side_dir := Vector2(-dir.y, dir.x)
+			if side_dir.x < 0.0:
+				side_dir = -side_dir
+			var knee2 := hip2 + dir * along + side_dir * sqrt(maxf(a * a - along * along, 0.0))
+			xf[side + "_thigh"] = _bone_xf(hip, knee, hip2, knee2)
+			xf[side + "_boot"] = _bone_xf(knee, ankle, knee2, ankle)
 	for name in rigid:
-		xf[name] = Transform2D.IDENTITY
+		xf[name] = body
 	for name in acc:
 		var a: Dictionary = acc[name]
 		var base: Transform2D = xf.get(a.attach, Transform2D.IDENTITY)
@@ -406,11 +435,17 @@ static func posed(parts: Dictionary, order: Array, spec: Dictionary, turn: Dicti
 		acc_r[i * 4 + 1] = bg.g
 		acc_r[i * 4 + 2] = bg.b
 		acc_r[i * 4 + 3] = 1.0
+	# The floor: where the soles end (ground + half a world unit), on the posed canvas.
+	var floor_y := INF
+	if not crouch.is_empty():
+		floor_y = float(spec.ground) + 0.5 * float(spec.density) + margin
+	var below := {}
 	for name in order:
 		var img: Image = parts[name]
 		var used := img.get_used_rect()
 		if used.size.x == 0:
 			continue
+		var count_below: bool = not name.ends_with("_boot")
 		var t: Transform2D = Transform2D(0.0, Vector2(margin, margin)) * (xf.get(name, Transform2D.IDENTITY) as Transform2D)
 		var inv := t.affine_inverse()
 		var box := Rect2(t * Vector2(used.position), Vector2.ZERO)
@@ -450,6 +485,8 @@ static func posed(parts: Dictionary, order: Array, spec: Dictionary, turn: Dicti
 					a += qa
 				if a <= 0.0:
 					continue
+				if count_below and a >= 0.5 and y + 0.5 > floor_y:
+					below[name] = below.get(name, 0) + 1
 				var d := (y * w + x) * 4
 				acc_r[d] = acc_r[d] * (1.0 - a) + r
 				acc_r[d + 1] = acc_r[d + 1] * (1.0 - a) + g
@@ -461,9 +498,20 @@ static func posed(parts: Dictionary, order: Array, spec: Dictionary, turn: Dicti
 		out[i * 4 + 1] = int(clampf(acc_r[i * 4 + 1], 0.0, 1.0) * 255.0)
 		out[i * 4 + 2] = int(clampf(acc_r[i * 4 + 2], 0.0, 1.0) * 255.0)
 		out[i * 4 + 3] = 255
-	return Image.create_from_data(w, h, false, Image.FORMAT_RGBA8, out)
+	stats["below"] = below
+	var img := Image.create_from_data(w, h, false, Image.FORMAT_RGBA8, out)
+	if floor_y < h:
+		img.fill_rect(Rect2i(0, int(floor_y), w, 1), Color(1, 0, 0))
+	return img
 
 
 ## Rotation by `angle` about the point `p`.
 static func _about(p: Vector2, angle: float) -> Transform2D:
 	return Transform2D(angle, p) * Transform2D(0.0, -p)
+
+
+## The rigid motion that puts the bone a -> b on a2 -> b2 (turned about a, moved; never
+## stretched).
+static func _bone_xf(a: Vector2, b: Vector2, a2: Vector2, b2: Vector2) -> Transform2D:
+	var rot := (b2 - a2).angle() - (b - a).angle()
+	return Transform2D(0.0, a2) * Transform2D(rot, Vector2.ZERO) * Transform2D(0.0, -a)

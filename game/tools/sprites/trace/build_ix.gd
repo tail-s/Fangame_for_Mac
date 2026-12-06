@@ -11,12 +11,17 @@ extends SceneTree
 ##   ix_<armor>.json       density, canvas, ground, joints, parts (back to front),
 ##                         accessories, rigid, muzzle, head_at, head_box (see ix_spec.gd),
 ##                         head_cut ([x, y, w, h] of everything removed with the sheet's
-##                         head, fins and crest included: what IX's own head must cover),
+##                         head, fins and crest included: what IX's own head must cover
+##                         on the body; regrown wings have no hole there),
 ##                         source (panel and registration, for reference)
 ## Printed per armor: pixels that differ between the parts' composite and the figure,
 ## figure pixels no part holds and part pixels outside the figure (all must be 0: the
-## cut against the extraction, NOT against the sheet), and the background pieces the
-## figure encloses (filled = given back to the body as its own dark paint).
+## cut against the extraction, NOT against the sheet; counted apart: soft front edges
+## over a regrown part, outline pixels regrown over and the removed head's area regrown
+## behind it), the background pieces the figure encloses (filled = given back to the
+## body as its own dark paint) and, with --check, the opaque pixels below the floor in
+## the crouch pose (boots excepted; an approximation: the rig's crouch kneels on the
+## far knee, this one keeps both feet planted).
 ## --check also writes look-dev renders: <armor>_vs.png (sheet | the headless body over
 ## light grey | over magenta | over white with enclosed see-through pixels red, x2: the
 ## one that shows a body part the extraction lost; the count is printed),
@@ -26,10 +31,11 @@ extends SceneTree
 ## (every part on a checkerboard), _detail.png (every part cut out, plain and with its
 ## extension tinted), _owner.png (who owns what, bones and joints, x3), _grid_a /
 ## _grid_b.png (upper / lower half x4 with a labelled grid, part borders, joints,
-## outlines: for placing points by eye), _pose.png and _pose1.._pose4.png (limbs turned
-## +-25 degrees about their joints, accessories about their hinges, on a bright
-## backdrop; the turned poses also cut out x2) and _figure.png (the extraction over
-## magenta).
+## outlines: for placing points by eye), _pose.png and _pose1.._pose8.png (as the rig
+## shows the figure, accessories scaled about their hinges: at rest, limbs turned +-25
+## degrees about their joints and accessories about their hinges, the weapon arm held
+## forward, a stride, the crouch with a red floor line; on a bright backdrop, each also
+## cut out x2) and _figure.png (the extraction over magenta).
 ## --dry skips writing the art files.
 
 const Extract = preload("res://tools/sprites/trace/extract.gd")
@@ -88,10 +94,13 @@ func _build(sheet: Image, armor: String, check_dir: String, dry: bool) -> void:
 	# where the sheet's head was).
 	var head: int = order.find("head")
 	var wrong := 0
+	var mixed := 0
+	var repainted := 0
 	var owned := 0
 	var removed := 0
 	var lost := 0
 	var spill := 0
+	var regrown_head := 0
 	var head_cut := Rect2i()
 	for y in h:
 		for x in w:
@@ -104,21 +113,51 @@ func _build(sheet: Image, armor: String, check_dir: String, dry: bool) -> void:
 					head_cut = head_cut.expand(Vector2i(x, y)) if removed > 1 else Rect2i(x, y, 0, 0)
 				elif b.a > 0.0:
 					lost += 1
-				# (A part allowed into the removed head by `head_reach` may show there.)
-				if a.a > 0.0 and (o < 0 or (spec.get("head_reach", {}) as Dictionary).is_empty()):
+				# (A part allowed into the removed head by `head_reach` may show there, and
+				# so may a part regrown behind it: wings.)
+				if a.a > 0.0 and o < 0:
 					spill += 1
+				elif a.a > 0.0:
+					var behind_head := false
+					for name in order:
+						var m: PackedByteArray = res.ext_masks[name]
+						if not m.is_empty() and m[y * w + x] != 0:
+							behind_head = true
+							break
+					if behind_head:
+						regrown_head += 1
+					elif (spec.get("head_reach", {}) as Dictionary).is_empty():
+						spill += 1
 			else:
 				owned += 1
 				# (Blending a soft edge pixel onto nothing may round by one level.)
 				if maxf(maxf(absf(a.r - b.r), absf(a.g - b.g)), maxf(absf(a.b - b.b), absf(a.a - b.a))) > 1.5 / 255.0:
-					wrong += 1
+					# A soft front edge over a part regrown behind it shows that part
+					# through (as the sheet showed the glow behind the body): counted apart.
+					var under := false
+					var own_mask: PackedByteArray = res.ext_masks[order[o]]
+					if not own_mask.is_empty() and own_mask[y * w + x] != 0:
+						# The body's or the sheet head's outline lying on a regrown part,
+						# regrown over (cut.gd _regrow "absorb").
+						repainted += 1
+						continue
+					if b.a < 1.0:
+						for k in o:
+							var m: PackedByteArray = res.ext_masks[order[k]]
+							if not m.is_empty() and m[y * w + x] != 0:
+								under = true
+								break
+					if under:
+						mixed += 1
+					else:
+						wrong += 1
 	var sizes := []
 	for name in order:
 		var used: Rect2i = parts[name].get_used_rect()
 		sizes.append("%s %dx%d+%d" % [name, used.size.x, used.size.y, res.extended[name]])
 	head_cut.size += Vector2i.ONE
-	print("%s: canvas %dx%d, figure box %s, %d px in parts, %d px of head removed (box %s), %d px differ from the figure, %d lost, %d spilt, %d ms" % [
-			armor, w, h, ex.rect, owned, removed, head_cut, wrong, lost, spill, Time.get_ticks_msec() - t0])
+	print("%s: canvas %dx%d, figure box %s, %d px in parts, %d px of head removed (box %s, %d regrown behind it), %d px differ from the figure (+%d soft front edges over a regrown part, %d outline px regrown over), %d lost, %d spilt, %d ms" % [
+			armor, w, h, ex.rect, owned, removed, head_cut, regrown_head, wrong, mixed, repainted, lost, spill, Time.get_ticks_msec() - t0])
 	print("   parts (used box + extension px): ", ", ".join(sizes))
 	var hl := []
 	for hole in ex.holes:
@@ -163,12 +202,21 @@ func _build(sheet: Image, armor: String, check_dir: String, dry: bool) -> void:
 		var half := h / 2 + 10
 		Check.grid_view(figure, res.owner, spec, Rect2i(0, 0, w, half)).save_png(check_dir.path_join("%s_grid_a.png" % armor))
 		Check.grid_view(figure, res.owner, spec, Rect2i(0, h - half, w, half)).save_png(check_dir.path_join("%s_grid_b.png" % armor))
+		# Poses as the rig shows them: accessories scaled about their hinges (every
+		# frame), limbs +-25 degrees, the weapon arm held forward, a stride, and the
+		# crouch (pelvis 11 world units lower, torso leaning 0.42 rad, feet planted).
 		var poses := []
 		var q := deg_to_rad(25.0)
-		var turns := [{"arm": q, "leg": q, "swing": 0.6}, {"arm": -q, "leg": -q, "swing": -0.25},
-				{"elbow": q, "knee": q, "swing": 1.2}, {"elbow": -q, "knee": -q, "swing": 1.9}]
+		var turns := [{"scaled": true}, {"arm": q, "leg": q, "swing": 0.6, "scaled": true},
+				{"arm": -q, "leg": -q, "swing": -0.25, "scaled": true}, {"elbow": q, "knee": q, "swing": 1.2, "scaled": true},
+				{"elbow": -q, "knee": -q, "swing": 1.9, "scaled": true}, {"arm": -1.4, "elbow": -0.3, "swing": 0.4, "scaled": true},
+				{"arm": 0.9, "leg": 0.45, "knee": -0.5, "swing": 0.8, "scaled": true},
+				{"crouch": {"drop": 11.0 * float(spec.density), "lean": 0.42}, "swing": 0.35, "scaled": true}]
 		for turn in [{}] + turns:
-			poses.append(Check.posed(parts, order, spec, turn, Color(0.2, 0.85, 0.3)))
+			var stats := {}
+			poses.append(Check.posed(parts, order, spec, turn, Color(0.2, 0.85, 0.3), 70, stats))
+			if turn.has("crouch"):
+				print("   crouch: opaque px below the floor (boots excepted): ", stats.below)
 		Check.row(poses).save_png(check_dir.path_join("%s_pose.png" % armor))
 		# Each turned pose x2, cut to the figure (for looking at the joints).
 		for i in turns.size():

@@ -22,6 +22,13 @@ const Cutout = preload("res://tools/sprites/cutout.gd")
 
 ## IX's sprite layers, back to front (ix_cutout_model.gd LAYERS).
 const LAYERS := ["wings", "far_arm", "far_leg", "body", "near_leg", "head", "near_arm"]
+## Body parts that share a joint (cutout.gd PARTS): a part turns about it and uncovers
+## the other one there.
+const JOINED := {
+	"torso": ["n_upper", "f_upper", "n_thigh", "f_thigh", "head"],
+	"n_upper": ["torso", "n_fore"], "n_fore": ["n_upper"], "f_upper": ["torso", "f_fore"], "f_fore": ["f_upper"],
+	"n_thigh": ["torso", "n_boot"], "n_boot": ["n_thigh"], "f_thigh": ["torso", "f_boot"], "f_boot": ["f_thigh"],
+}
 
 
 ## Part names back to front: layer order, inside a layer the accessories marked
@@ -169,12 +176,28 @@ static func cut(fig: Image, spec: Dictionary) -> Dictionary:
 					out[i * 4 + 3] = px[i * 4 + 3]
 		extended[name] = 0
 		var added := PackedByteArray()
-		if count > 0:
+		if count > 0 and accessories.has(name) and accessories[name].has("regrow"):
+			added = _regrow(out, px, mine, owner, k, head, accessories[name].regrow, line_col, w, h)
+			for i in n:
+				extended[name] += added[i]
+		elif count > 0:
 			var reach: float = float(ext.get(name, ext.get("", 9.0))) if typeof(ext) == TYPE_DICTIONARY else float(ext)
 			var fill := PackedByteArray()
 			if accessories.has(name) and accessories[name].has("fill"):
 				fill = Grid.polygon(accessories[name].fill, w, h)
-			added = _extend(out, px, mine, owner, k, head, reach, float(head_reach.get(name, 0.0)), fill, line_col, w, h)
+			# Under a part it shares a joint with, a body part extends the full reach (that
+			# part turns about the joint and uncovers it); under any other part (a fist
+			# resting on a thigh) only into its own closed silhouette, so no lobe of it
+			# sticks out once that part moves away.
+			var shape := PackedByteArray()
+			var joined := {}
+			if not accessories.has(name) and JOINED.has(name):
+				shape = _closing(mine, w, h, float(spec.get("close", 10.0)))
+				for other in JOINED[name]:
+					if index.has(other):
+						joined[index[other]] = true
+			added = _extend(out, px, mine, owner, k, head, reach, float(head_reach.get(name, 0.0)), fill, line_col, w, h,
+					shape, joined)
 			for i in n:
 				extended[name] += added[i]
 		ext_masks[name] = added
@@ -472,9 +495,12 @@ static func _merge_specks(owner: PackedInt32Array, locked: PackedByteArray, w: i
 ## outline colour, so a piece that swings out shows a drawn edge, not a cut.
 ## Returns the mask of the added pixels.
 static func _extend(out: PackedByteArray, px: PackedByteArray, mine: PackedByteArray, owner: PackedInt32Array,
-		k: int, head: int, reach: float, head_reach: float, fill: PackedByteArray, line_col: Color, w: int, h: int) -> PackedByteArray:
+		k: int, head: int, reach: float, head_reach: float, fill: PackedByteArray, line_col: Color, w: int, h: int,
+		shape := PackedByteArray(), joined := {}) -> PackedByteArray:
 	var n := w * h
-	# Where the part may continue, and how far from the part.
+	# Where the part may continue, and how far from the part. With a `shape` (the
+	# part's closed silhouette), only under the parts in `joined` (owner indices) may it
+	# go outside that shape.
 	var limit := PackedFloat32Array()
 	limit.resize(n)
 	limit.fill(-1.0)
@@ -486,6 +512,8 @@ static func _extend(out: PackedByteArray, px: PackedByteArray, mine: PackedByteA
 			if head_reach > 0.0:
 				limit[i] = head_reach
 		elif o > k and px[i * 4 + 3] >= 255:
+			if not shape.is_empty() and shape[i] == 0 and not joined.has(o):
+				continue
 			limit[i] = 1e9 if (not fill.is_empty() and fill[i] != 0) else reach
 	var added: PackedByteArray = _dijkstra(mine, limit, w, h).reached
 	for i in n:
@@ -619,6 +647,199 @@ static func _extend(out: PackedByteArray, px: PackedByteArray, mine: PackedByteA
 			out[i * 4 + 1] = int(lerpf(out[i * 4 + 1], line_col.g8, t))
 			out[i * 4 + 2] = int(lerpf(out[i * 4 + 2], line_col.b8, t))
 	return added
+
+
+## Regrows an accessory that fans out from behind the body (crystal wings, light
+## blades) under everything in front of it and under the removed sheet head. The rig
+## scales such wings about their hinge in every frame and turns the limbs in front of
+## them, which uncovers what the body hid; a plain extension would show a flat patch
+## or a hole the shape of the body there. Every hidden pixel instead continues the
+## accessory along the ray from its fan centre (where the blades converge): it takes
+## the colour and alpha the accessory shows just past the point where that ray leaves
+## the hidden area outwards, and inwards too when the ray leaves it before the centre
+## (a blade seen between the arm and the chest), the two blended by distance. So a
+## blade goes on behind the body as a blade and a gap between two blades stays a gap.
+## The deeper a pixel lies under the body the more it turns to the figure's outline
+## colour (`shade` at `depth` px and beyond), and a light blur softens the rays.
+## `rg`: {"centers": [[x, y, polygon?], ...] (the first whose polygon holds the pixel,
+## else the last one), "shade" (0..1, default 0.45), "depth" (px, default 40), "absorb"
+## (px: the accessory's own pixels darker than "dark", default 0.25, this close to the
+## hidden area are regrown over too; default 0), "crumb" (px: smaller detached pieces
+## go; default 40)}.
+## Hidden pixels are those of the parts drawn in front (at any alpha: a soft front
+## edge shows the regrown wing through, as the sheet showed the glow behind it) and of
+## the removed head. Returns the mask of the added pixels.
+static func _regrow(out: PackedByteArray, px: PackedByteArray, mine: PackedByteArray, owner: PackedInt32Array, k: int,
+		head: int, rg: Dictionary, line_col: Color, w: int, h: int) -> PackedByteArray:
+	var n := w * h
+	var hidden := PackedByteArray()
+	hidden.resize(n)
+	for i in n:
+		hidden[i] = 1 if (mine[i] == 0 and owner[i] >= 0 and (owner[i] > k or owner[i] == head)) else 0
+	# Dark pixels of the accessory right next to the hidden area are the outline of the
+	# body or of the removed head lying on it (a thin dark trail once the body moves
+	# away): they are regrown too.
+	var absorb := float(rg.get("absorb", 0.0))
+	if absorb > 0.0:
+		var near := Grid.distance(Grid.nearest(hidden, w, h), w)
+		var dark := float(rg.get("dark", 0.25))
+		var take := PackedInt32Array()
+		for i in n:
+			if mine[i] != 0 and near[i] <= absorb and px[i * 4 + 3] >= 64:
+				var lum := (0.299 * px[i * 4] + 0.587 * px[i * 4 + 1] + 0.114 * px[i * 4 + 2]) / 255.0
+				if lum < dark:
+					take.append(i)
+		for i in take:
+			hidden[i] = 1
+	var centers := []
+	for c in rg.centers:
+		centers.append([Vector2(c[0], c[1]), Grid.polygon(c[2], w, h) if c.size() > 2 else PackedByteArray()])
+	var shade := float(rg.get("shade", 0.45))
+	var depth_px := float(rg.get("depth", 40.0))
+	# Premultiplied colour and alpha per regrown pixel (float, 0..1).
+	var acc := PackedFloat32Array()
+	acc.resize(n * 4)
+	acc.fill(0.0)
+	var depth := PackedFloat32Array()
+	depth.resize(n)
+	depth.fill(0.0)
+	var list := PackedInt32Array()
+	for i in n:
+		if hidden[i] == 0:
+			continue
+		var p := Vector2(i % w + 0.5, i / w + 0.5)
+		var c: Vector2 = centers[-1][0]
+		for cc in centers:
+			if (cc[1] as PackedByteArray).is_empty() or cc[1][i] != 0:
+				c = cc[0]
+				break
+		var d := p - c
+		var dist := d.length()
+		var u := d / dist if dist > 0.01 else Vector2(0, 1)
+		var o := _ray_sample(px, mine, hidden, p, u, 1e9, w, h)
+		var s := _ray_sample(px, mine, hidden, p, -u, dist, w, h)
+		var col := [o[1], o[2], o[3], o[4]]
+		var dep: float = o[0]
+		if s[0] >= 0.0:
+			var t: float = o[0] / (o[0] + s[0])
+			for ch in 4:
+				col[ch] = lerpf(o[ch + 1], s[ch + 1], t)
+			dep = minf(o[0], s[0])
+		for ch in 4:
+			acc[i * 4 + ch] = col[ch]
+		depth[i] = dep
+		list.append(i)
+	# Soften the rays: a 3 x 3 average over the regrown pixels and the accessory's own
+	# (premultiplied; the accessory's own pixels stay as they are).
+	for pass_i in 2:
+		var prev := acc.duplicate()
+		for i in list:
+			var x := i % w
+			var y := i / w
+			var sum := [0.0, 0.0, 0.0, 0.0]
+			var cnt := 0
+			for dy in range(-1, 2):
+				for dx in range(-1, 2):
+					var qx := x + dx
+					var qy := y + dy
+					if qx < 0 or qy < 0 or qx >= w or qy >= h:
+						continue
+					var q := qy * w + qx
+					if hidden[q] != 0:
+						for ch in 4:
+							sum[ch] += prev[q * 4 + ch]
+						cnt += 1
+					elif mine[q] != 0:
+						var a := px[q * 4 + 3] / 255.0
+						for ch in 3:
+							sum[ch] += px[q * 4 + ch] / 255.0 * a
+						sum[3] += a
+						cnt += 1
+			for ch in 4:
+				acc[i * 4 + ch] = sum[ch] / cnt
+	var added := PackedByteArray()
+	added.resize(n)
+	added.fill(0)
+	var line := [line_col.r, line_col.g, line_col.b]
+	for i in list:
+		var a := acc[i * 4 + 3]
+		if a < 1.5 / 255.0:
+			if mine[i] != 0:
+				# An absorbed outline pixel with nothing to regrow from goes clear.
+				for ch in 4:
+					out[i * 4 + ch] = 0
+				added[i] = 1
+			continue
+		var t := clampf(depth[i] / depth_px, 0.0, 1.0) * shade
+		for ch in 3:
+			out[i * 4 + ch] = int(round(clampf(lerpf(acc[i * 4 + ch] / a, line[ch], t), 0.0, 1.0) * 255.0))
+		out[i * 4 + 3] = int(round(clampf(a, 0.0, 1.0) * 255.0))
+		added[i] = 1
+	# Faint crumbs the head's removal cut off from the rest go.
+	var any := PackedByteArray()
+	any.resize(n)
+	for i in n:
+		any[i] = 1 if out[i * 4 + 3] > 0 else 0
+	var comp := Grid.components(any, w, h, true)
+	for i in n:
+		if comp.label[i] >= 0 and comp.size[comp.label[i]] < int(rg.get("crumb", 40)):
+			for ch in 4:
+				out[i * 4 + ch] = 0
+			added[i] = 1
+	return added
+
+
+## Marches from `p` along `u` (at most `limit` px) to where the ray leaves the hidden
+## area and samples the accessory (`mine`) 1..4 px beyond, premultiplied; a pixel that is
+## not the accessory's counts as clear. Returns [distance to the exit (-1: none within
+## `limit`), r, g, b, a].
+static func _ray_sample(px: PackedByteArray, mine: PackedByteArray, hidden: PackedByteArray, p: Vector2, u: Vector2,
+		limit: float, w: int, h: int) -> Array:
+	var t := 1.0
+	while true:
+		if t > limit:
+			return [-1.0, 0.0, 0.0, 0.0, 0.0]
+		var q := p + u * t
+		if q.x < 0.0 or q.y < 0.0 or q.x >= w or q.y >= h:
+			return [t, 0.0, 0.0, 0.0, 0.0]
+		if hidden[int(q.y) * w + int(q.x)] == 0:
+			break
+		t += 1.0
+	var sum := [0.0, 0.0, 0.0, 0.0]
+	var cnt := 0
+	for s in range(1, 5):
+		var q := p + u * (t + s)
+		if q.x < 0.0 or q.y < 0.0 or q.x >= w or q.y >= h:
+			break
+		var i := int(q.y) * w + int(q.x)
+		if hidden[i] != 0:
+			break
+		cnt += 1
+		if mine[i] != 0:
+			var a := px[i * 4 + 3] / 255.0
+			for ch in 3:
+				sum[ch] += px[i * 4 + ch] / 255.0 * a
+			sum[3] += a
+	if cnt == 0:
+		return [t, 0.0, 0.0, 0.0, 0.0]
+	return [t, sum[0] / cnt, sum[1] / cnt, sum[2] / cnt, sum[3] / cnt]
+
+
+## Morphological closing of `mask` by a disc of `radius` px: the mask with its
+## concavities (bites the parts in front of it take out of its outline) filled.
+static func _closing(mask: PackedByteArray, w: int, h: int, radius: float) -> PackedByteArray:
+	var n := w * h
+	var to_mask := Grid.distance(Grid.nearest(mask, w, h), w)
+	var outside := PackedByteArray()
+	outside.resize(n)
+	for i in n:
+		outside[i] = 1 if to_mask[i] > radius else 0
+	var to_outside := Grid.distance(Grid.nearest(outside, w, h), w)
+	var out := PackedByteArray()
+	out.resize(n)
+	for i in n:
+		out[i] = 1 if (mask[i] != 0 or to_outside[i] > radius) else 0
+	return out
 
 
 ## Shortest paths (8-neighbour steps) from every `seeds` pixel. A pixel can be entered

@@ -26,10 +26,17 @@ extends RefCounted
 ##             and every other pixel to the nearest bone. "head" = the sheet's head,
 ##             which is removed.
 ##   accessories  as in the art JSON, plus "fill": the hidden area (behind the body) that
-##             is painted with the part's own colours
+##             is painted with the part's own colours, or "regrow" (wings that fan out
+##             from behind the body and are scaled about their hinge by the rig): the
+##             whole hidden area is regrown along the rays from the fan centres
+##             (cut.gd _regrow)
 ##   rigid, muzzle  as in the art JSON
 ##   extend    px a part is extended under the parts in front of it (default 9;
-##             {part: px} overrides); see cut.gd for head_reach, smooth, thin, speck
+##             {part: px} overrides; under a part it shares no joint with, a body part
+##             only fills its own closed silhouette, `close` px); see cut.gd for
+##             head_reach, smooth, thin, speck
+## Torso-attached pieces must not hang lower than about 10 world units below the
+## waist: the rig's crouch lowers the pelvis 11 units and kneels on the far knee.
 
 const ARMORS := ["neutral", "brave", "boost", "defense", "ranger", "ultimate"]
 
@@ -71,7 +78,11 @@ const FIGURES := {
 	},
 	"brave": {
 		"panel": [574, 124, 244, 350],
-		"extract": {"shadow_from": 292},
+		# The cape's inner hem hangs from the waist to the shins between the legs. Moving
+		# with the torso it would sink through the floor in a crouch (the pelvis drops 11
+		# world units), so it ends in a point at the knees: the bit between the shins goes.
+		"extract": {"shadow_from": 292, "drop": [[[114.0, 257.0], [127.0, 266.0], [137.0, 257.0], [138.0, 300.0],
+			[113.0, 300.0], [113.0, 262.0]]]},
 		"from_2x": {"scale": 3.48, "offset": [-8.27, -27.92], "residual": 10.49},
 		"density": 6.96,
 		"ground": 330.4,
@@ -92,23 +103,26 @@ const FIGURES := {
 				[33.6, 271.3], [-1.2, 271.3]]],
 			["cape", [[-1.2, 173.9], [61.4, 132.2], [96.2, 132.2], [85.7, 153.1], [82.3, 194.8], [75.3, 236.5], [68.4, 264.3],
 				[40.5, 285.2], [-1.2, 264.3]], {"hue": [0.655, 0.75], "sat": 0.4, "val": 0.5}],
-			# The cape's hem behind the legs, in two pieces that do not fly off with the
-			# cape: between the legs (cape2, hanging from the waist; its fill joins the bits
-			# seen between the thighs and shins into one sheet behind them) and right of
-			# the far leg (cape3, hanging from behind the far thigh).
-			["cape2", [[100.0, 184.0], [152.0, 184.0], [152.0, 300.0], [100.0, 300.0]],
+			# The cape's hem behind the legs, in pieces that do not fly off with the cape and
+			# stay above the floor in the rig's crouch (pelvis 11 world units down, far knee
+			# on the ground): between the thighs (cape2, hanging from the waist down to the
+			# knees; its fill joins the bits seen between the thighs into one tapered shard
+			# behind them) and right of the far leg, split at the far knee: above it cape3,
+			# carried by the far thigh, below it the far shin's.
+			["cape2", [[100.0, 184.0], [152.0, 184.0], [152.0, 268.0], [100.0, 268.0]],
 				{"hue": [0.655, 0.75], "sat": 0.5, "val": 0.25}],
-			["cape3", [[174.0, 214.0], [206.0, 214.0], [206.0, 268.0], [174.0, 268.0]],
+			["cape3", [[174.0, 214.0], [206.0, 214.0], [206.0, 241.0], [174.0, 241.0]],
 				{"hue": [0.655, 0.75], "sat": 0.5, "val": 0.25}],
-			# The hem's pale tip between the shins.
-			["cape2", [[119.0, 272.0], [132.0, 272.0], [132.0, 298.0], [119.0, 298.0]]],
+			["f_boot", [[176.0, 241.0], [206.0, 241.0], [206.0, 268.0], [176.0, 268.0]],
+				{"hue": [0.655, 0.75], "sat": 0.5, "val": 0.25}],
 		],
 		"accessories": {
 			"cape": {"layer": "wings", "attach": "torso", "hinge": [120.5, 156.6], "move": "flow", "amount": 1.0,
 				"fill": [[75.3, 135.7], [110.1, 128.7], [130.9, 146.1], [130.9, 173.9], [96.2, 201.7], [75.3, 194.8]]},
 			"cape2": {"layer": "wings", "attach": "torso", "hinge": [128.0, 188.0], "move": "flow", "amount": 0.2,
-				"fill": [[106.0, 184.0], [150.0, 184.0], [150.0, 300.0], [106.0, 300.0]]},
-			"cape3": {"layer": "wings", "attach": "torso", "hinge": [182.0, 224.0], "move": "flow", "amount": 0.2,
+				"fill": [[106.0, 184.0], [150.0, 184.0], [148.0, 212.0], [140.0, 245.0], [127.0, 266.0], [115.0, 250.0],
+					[108.0, 215.0]]},
+			"cape3": {"layer": "wings", "attach": "f_thigh", "hinge": [182.0, 224.0], "move": "flow", "amount": 0.2,
 				"fill": [[166.0, 208.0], [190.0, 208.0], [190.0, 236.0], [166.0, 236.0]]},
 		},
 	},
@@ -138,14 +152,16 @@ const FIGURES := {
 			# Crystals left of the near arm (their teal roots included), and the blade seen
 			# between the upper arm and the chest with its dark teal rim (green hues only:
 			# the arm is navy).
-			["wings", [[-16.9, 88.5], [84.0, 88.5], [84.0, 124.0], [83.0, 136.0], [70.0, 142.0], [64.0, 150.0], [61.1, 183.4],
+			["wings", [[-16.9, 88.5], [77.0, 88.5], [77.0, 106.0], [79.0, 116.0], [84.0, 124.0], [83.0, 136.0], [70.0, 142.0], [64.0, 150.0], [61.1, 183.4],
 				[40.7, 237.7], [-16.9, 237.7]]],
 			["wings", [[92.0, 132.0], [114.0, 132.0], [114.0, 172.0], [92.0, 172.0]],
 				{"hue": [0.15, 0.5], "sat": 0.12, "val": 0.15}],
 		],
 		"accessories": {
+			# The blades converge behind the near shoulder; they are regrown along the rays
+			# from there under the body (the rig scales them 1.45 about the hinge).
 			"wings": {"layer": "wings", "attach": "torso", "hinge": [98.4, 132.6], "move": "wing", "amount": 0.4, "scale": 1.45,
-				"fill": [[67.9, 108.9], [105.1, 115.7], [108.5, 149.6], [81.4, 169.9], [64.5, 149.6]]},
+				"regrow": {"centers": [[94.0, 117.0]], "absorb": 4.0}},
 		},
 	},
 	"defense": {
@@ -237,13 +253,12 @@ const FIGURES := {
 			["_bone", ULTIMATE_BODY],
 			["wings", [[-33.3, -39.5], [274.4, -39.5], [274.4, 397.1], [-33.3, 397.1]]],
 		],
-		# The crystals reach the limbs only through their glow: extended under the limbs
-		# they would leave thin outlined strands when an arm or leg turns away. They are
-		# extended only behind the torso (their `fill`).
-		"extend": {"wings": 0.0},
 		"accessories": {
+			# The crystals fan out from behind the near shoulder (left of x 136) and the far
+			# shoulder; they are regrown along the rays from there under the body and the
+			# removed head (the rig scales them 1.3 about the hinge in every frame).
 			"wings": {"layer": "wings", "attach": "torso", "hinge": [145.5, 151.8], "move": "wing", "amount": 0.15, "scale": 1.3,
-				"fill": [[79.0, 126.8], [199.6, 126.8], [203.7, 218.3], [166.3, 234.9], [116.4, 234.9], [74.8, 210.0]]},
+				"regrow": {"centers": [[112.0, 142.0, [[-1.0, -1.0], [136.0, -1.0], [136.0, 411.0], [-1.0, 411.0]]], [160.0, 145.0]], "absorb": 6.0}},
 		},
 	},
 }
