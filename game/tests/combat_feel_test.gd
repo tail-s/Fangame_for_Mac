@@ -32,6 +32,14 @@ var _pass := 0
 var _fail := 0
 
 
+## A crawler only 4 px tall: only a shot that sweeps the floor reaches it.
+class FlatCrawler:
+	extends "res://scripts/enemies/walker.gd"
+
+	func body_size() -> Vector2:
+		return Vector2(14, 4)
+
+
 ## Stand-in stage for `player.env`: 200 px wide, no zones.
 class FakeLevel:
 	extends RefCounted
@@ -55,6 +63,7 @@ func _initialize() -> void:
 func _run_all() -> void:
 	await test_hit_strength()
 	await test_sources()
+	await test_zone_direction()
 	await test_boss_marks()
 	await test_light_flinch()
 	await test_heavy_knockback()
@@ -163,12 +172,13 @@ func test_sources() -> void:
 		thrown = thrown or p.is_knocked_back()
 	_check(p.hp == 15 and thrown and p.position.x < -20.0,
 			"a heavy enemy shot throws the player the way it flies (x %.0f)" % p.position.x)
-	# A shot coming from behind pushes forward (along its flight), not towards itself.
+	# A shot coming from behind pushes forward (along its flight), not towards itself,
+	# even when its centre is already past the player's when the hit registers.
 	await _frames(120)
 	_reset(p)
 	p.position.x = 0.0
 	p.facing = 1
-	s = _shot(w, Vector2(-40, 85), Vector2(120, 0), 2)
+	s = _shot(w, Vector2(2, 85), Vector2(120, 0), 2)
 	await _frames(40)
 	_check(p.position.x > 3.0, "a shot from behind pushes the player forward (x %.1f)" % p.position.x)
 	# Contact with a crawler: light. A damage zone: by damage, or heavy when marked.
@@ -194,6 +204,88 @@ func test_sources() -> void:
 		z.queue_free()
 	_check(results == [LIGHT, HEAVY, HEAVY],
 			"damage zones: 3 damage light, 4 damage heavy, marked heavy at 2 damage (%s)" % str(results))
+	await _free(w)
+
+
+## A heavy damage zone throws the player away from the zone, whichever way the player
+## faces or walks: from the middle line of a pillar / column, from the emitter of a beam
+## along the ground.
+func test_zone_direction() -> void:
+	var w := _world([FLOOR])
+	var p = await _grounded(w)
+	# A 16-px heavy column centred 5 px left of the player's centre: standing facing
+	# either way, or walking away from it, the player is thrown right (away from it).
+	# Walking into it, the player is thrown away from whichever side of its middle line
+	# the body is on when the hit lands.
+	var ends := []
+	var away_ok := true
+	for how in [[-1, 0], [1, 0], [1, 1], [-1, -1]]:
+		await _frames(120)
+		_reset(p)
+		p.position.x = 0.0
+		p.facing = how[0]
+		p.in_dir = how[1]
+		var z = _zone(w, Rect2(-13, 0, 16, 100), 3, true)
+		var x_hit := NAN
+		for i in 6:
+			await physics_frame
+			if p.is_hurt() and is_nan(x_hit):
+				x_hit = p.position.x
+				p.in_dir = 0
+		p.in_dir = 0
+		z.queue_free()
+		var thrown: bool = p.is_knocked_back()
+		while p.is_hurt():
+			await physics_frame
+		ends.append(snappedf(p.position.x, 0.1))
+		away_ok = away_ok and thrown and signf(p.position.x - x_hit) == signf(x_hit - -5.0)
+	_check(away_ok and ends[0] > 30.0 and ends[1] > 30.0 and ends[2] > 30.0,
+			"a pillar beside the player throws it away from the pillar: facing left / right, walking out of it, walking into it (end x %s)"
+			% str(ends))
+	# A heavy column sweeping in from behind (150 px/s) catches a player running the same
+	# way (90 px/s): thrown on ahead of it, not back through it.
+	await _frames(120)
+	_reset(p)
+	p.position.x = 0.0
+	p.in_dir = 1
+	await _frames(3)
+	var sweep = _zone(w, Rect2(-48, 0, 16, 100), 3, true)
+	var vx_hit := 0.0
+	var beam_at := 0.0
+	var body_at := 0.0
+	for i in 120:
+		sweep.position.x += 150.0 / 60.0
+		await physics_frame
+		if p.is_hurt():
+			vx_hit = p.velocity.x
+			beam_at = sweep.position.x - 40.0
+			body_at = p.position.x
+			break
+	p.in_dir = 0
+	sweep.queue_free()
+	_check(vx_hit > 50.0 and beam_at < body_at,
+			"a column sweeping in from behind throws the player on ahead of it (beam %.0f, body %.0f, vx %.0f)"
+			% [beam_at, body_at, vx_hit])
+	while p.is_hurt():
+		await physics_frame
+	# A heavy lane along the floor has no side: its emitter (`from_x`) decides; without
+	# one the player is pushed back the way it faced away from.
+	var pushed := []
+	for emitter in [-80.0, 80.0, NAN]:
+		await _frames(120)
+		_reset(p)
+		p.position.x = 0.0
+		p.facing = 1
+		await _frames(2)
+		var lane = _zone(w, Rect2(-100, 92, 200, 8), 3, true)
+		lane.from_x = emitter
+		await _frames(3)
+		pushed.append(signf(p.velocity.x))
+		lane.queue_free()
+		while p.is_hurt():
+			await physics_frame
+	_check(pushed == [1.0, -1.0, -1.0],
+			"a floor lane throws away from its emitter (left: right, right: left), else backwards (%s)" % str(pushed))
 	await _free(w)
 
 
@@ -319,9 +411,16 @@ func test_light_flinch() -> void:
 	await _frames(100)
 	_reset(p)
 	x0 = p.position.x
+	p.facing = 1
 	p.take_damage(2, x0 - 10.0)
+	await physics_frame
+	await process_frame
+	var turned: bool = p.visual_facing() == -1 and p.visual._rig.scale.x < 0.0 and p.facing == 1
 	await _frames(20)
+	await process_frame
 	_check(p.position.x - x0 > 4.0, "a hit from the left pushes right (%.1f px)" % (p.position.x - x0))
+	_check(turned and not p.is_hurt() and p.visual_facing() == 1 and p.visual._rig.scale.x > 0.0,
+			"a light hit from behind: the flinch is shown turned to the blow, then the player faces on as before")
 	# A held charge survives the flinch; letting go during it drops the charge.
 	await _frames(100)
 	_reset(p)
@@ -586,6 +685,32 @@ func test_walls() -> void:
 		_check(anims == ["knockback", "hurt", "down_wall", "getup"],
 				"... shown slammed upright into the wall and slumped against it, never lying inside it (%s)" % str(anims))
 		await _free(w)
+	# From further away the pose is decided by real contact and once at landing: upright
+	# only while touching the wall, never lying flat and then popping into the slump.
+	var bad := []
+	var kinds := {}
+	for d in range(36, 100, 4):
+		var w := _world([FLOOR, Rect2(-16, -100, 16, 200)])
+		var p = _player(w, Vector2(float(d), 99))
+		await _frames(5)
+		p.take_damage(5, float(d) + 10.0)
+		var seq := []
+		while p.is_hurt():
+			await physics_frame
+			await process_frame
+			if not p.is_hurt():
+				break
+			var a: String = p.visual.anim
+			if a == "hurt" and p.position.x > Player.BODY_SIZE.x / 2.0 + 0.5:
+				bad.append("upright %.1f px off the wall (d %d)" % [p.position.x - 6.0, d])
+			if seq.is_empty() or seq[-1] != a:
+				seq.append(a)
+		if seq.has("down") and seq.has("down_wall"):
+			bad.append("%s (d %d)" % [str(seq), d])
+		kinds[",".join(seq)] = true
+		await _free(w)
+	_check(bad.is_empty() and kinds.size() >= 2,
+			"thrown at a wall from 36-96 px: no pose pops (%s) %s" % [" | ".join(kinds.keys()), str(bad)])
 
 
 ## Thrown off a ledge: tumbles, then recovers in the air; over a pit it dies as usual.
@@ -621,19 +746,83 @@ func test_ledges_and_pits() -> void:
 	_check(died[0] and not p.is_alive(), "knocked into a pit: dies as usual")
 	await _free(w)
 
-	# Sliding off a ledge while lying down: tumbles again instead of lying in the air.
-	w = _world([Rect2(-58, 100, 400, 32), Rect2(-400, 250, 400, 32)])
+	# Thrown towards a ledge from further away: it never comes to rest over the drop.
+	# Landing on the platform it skids to a stop at the edge, slumped sitting when there
+	# is no floor for its head to lie on; landing with only the edge of its body on the
+	# platform it slips off and recovers in the air.
+	var rests := []
+	var over := []
+	for d in [36, 40, 44, 48, 56, 64, 72, 80]:
+		w = _world([Rect2(-float(d), 100, 500, 32), Rect2(-400, 250, 400 - float(d), 32)])
+		p = await _grounded(w)
+		p.take_damage(5, 10.0)
+		var poses := {}
+		var worst := -99.0
+		while p.is_hurt():
+			await physics_frame
+			await process_frame
+			if p.is_down():
+				# How far the feet are past the edge (> 0: over the drop).
+				worst = maxf(worst, -float(d) - p.position.x)
+				poses[p.visual.anim] = true
+				# Lying flat needs floor under the head (LIE_ROOM behind the feet).
+				if p.visual.anim == "down" and p.position.x + float(d) < Player.LIE_ROOM + 6.0:
+					over.append("lies flat %d px from the edge (d %d)" % [int(p.position.x + d), d])
+		if worst > 1.0:
+			over.append("rests %.1f px over the edge (d %d)" % [worst, d])
+		rests.append("%d:%s" % [d, "air" if poses.is_empty() else ",".join(poses.keys())])
+		await _free(w)
+	_check(over.is_empty() and rests[0].ends_with("air") and rests[-1].contains("down"),
+			"near a ledge the body never lies or rests over the drop (%s) %s" % [" ".join(rests), str(over)])
+
+	# The floor gives way under a lying body: it tumbles again and recovers in the air.
+	w = _world([Rect2(-400, 250, 1200, 32)])
+	var ledge := StaticBody2D.new()
+	ledge.collision_layer = 1
+	var lcs := CollisionShape2D.new()
+	var lshape := RectangleShape2D.new()
+	lshape.size = Vector2(400, 32)
+	lcs.shape = lshape
+	lcs.position = Vector2(0, 116)
+	ledge.add_child(lcs)
+	w.add_child(ledge)
 	p = await _grounded(w)
-	p.take_damage(8, 10.0)
+	p.take_damage(5, 10.0)
+	var seq := []
 	var lay_in_air := false
 	frames = 0
 	while p.is_hurt() and frames < 200:
 		await physics_frame
 		frames += 1
-		if p.is_down() and not p.is_on_floor() and p.position.y > 104.0:
+		if p.is_hurt() and (seq.is_empty() or seq[-1] != p.hurt_phase):
+			seq.append(p.hurt_phase)
+		if p.hurt_phase == Player.Hurt.DOWN and is_instance_valid(ledge):
+			ledge.queue_free()
+		if p.is_down() and not p.is_on_floor() and p.position.y > 101.0:
 			lay_in_air = true
-	_check(not lay_in_air and frames < 90, "a body that slides off a ledge never lies in mid-air (%d frames)" % frames)
+	_check(seq == [Player.Hurt.KNOCKBACK, Player.Hurt.DOWN, Player.Hurt.KNOCKBACK] and not lay_in_air
+			and not p.is_on_floor() and p.state == Player.State.NORMAL,
+			"floor gone while lying: tumbles again, control back in mid-air after %d frames (%s)" % [frames, str(seq)])
 	await _free(w)
+
+	# Thrown onto lower ground: a longer fall shortens the time on the ground, so control
+	# is never lost for longer than on flat ground (knock_max_time).
+	var lost := []
+	var max_time := 0.0
+	for drop in [0, 16, 32, 48]:
+		w = _world([Rect2(-12, 100, 400, 32), Rect2(-400, 100 + drop, 388, 32)])
+		p = await _grounded(w)
+		p.take_damage(5, 10.0)
+		frames = 0
+		while p.is_hurt() and frames < 200:
+			await physics_frame
+			frames += 1
+		lost.append(frames)
+		max_time = p.knock_max_time
+		await _free(w)
+	_check(lost.max() <= int(round(max_time * 60.0)) + 1 and max_time + 0.07 < 0.9,
+			"thrown onto a step 0 / 16 / 32 / 48 px lower: control back within %.2f s (%s frames; + 0.07 s hit-stop)"
+			% [max_time, str(lost)])
 
 
 ## A stage edge without a wall: the thrown body stops at it.
@@ -658,6 +847,19 @@ func test_level_edge() -> void:
 		await physics_frame
 		max_x = maxf(max_x, p.position.x)
 	_check(max_x <= lv.width - Player.BODY_SIZE.x / 2.0 + 0.01, "... nor on the right (max x %.1f)" % max_x)
+	# The Defense armor's braced slide stops there too.
+	await _frames(100)
+	_reset(p)
+	p.apply_armor("defense")
+	p.position.x = 8.0
+	p.take_damage(8, 20.0)
+	min_x = p.position.x
+	for i in 40:
+		await physics_frame
+		min_x = minf(min_x, p.position.x)
+	_check(p.last_hit == HEAVY and not p.is_hurt() and min_x >= Player.BODY_SIZE.x / 2.0 - 0.01,
+			"... and the Defense armor's braced slide stays inside it (min x %.1f)" % min_x)
+	p.apply_armor("neutral")
 	await _free(w)
 
 
@@ -848,7 +1050,7 @@ func test_tag() -> void:
 	p.setup_party(["ix", "sable"], 16)
 	p.take_damage(99, p.position.x + 10.0, HEAVY)
 	_check(p.character == "sable" and p.is_alive() and not p.is_hurt() and p.state == Player.State.NORMAL
-			and p.invuln_timer > 1.0, "a lethal heavy hit hands over to the partner, who is in control")
+			and p.invuln_timer > 1.0 and p.hit_blink, "a lethal heavy hit hands over to the partner, who is in control")
 	await _frames(120)
 	p.heal_full()
 	p.setup_party(["ix", "sable"], 16)
@@ -863,13 +1065,64 @@ func test_tag() -> void:
 	for i in 60:
 		await physics_frame
 		if p.is_down():
+			# A hit landed just before: a normal tag here would be a TAG COMBO.
+			p.register_hit()
 			p.in_tag = true
 			await _frames(2)
 			p.in_tag = false
 			swapped = true
 			break
 	_check(swapped and p.character == "sable" and not p.is_hurt() and p.hp == 16 and p.party[0].hp == 11
-			and p.invuln_timer > 1.0, "knocked down: Tag brings the partner in, IX keeps its 11 HP on the bench")
+			and p.state == Player.State.NORMAL and p.invuln_timer <= 0.3 and not p.hit_blink,
+			"knocked down: Tag rescues with the partner (IX keeps 11 HP); like any tag, 0.3 s of invincibility and no combo")
+	await _free(w)
+
+	# ECHO goes down in its crawler form: the partner comes in full size and can crouch.
+	w = _world([FLOOR])
+	p = await _grounded(w)
+	p.setup_party(["echo", "ix"], 16)
+	p.set_mini(true)
+	p.attack.form = "mini"
+	p.attack.form_t = 5.0
+	p.hp = 1
+	p.take_damage(4, p.position.x + 10.0)
+	var echo_mod = p._modules["echo"]
+	_check(p.character == "ix" and not p.mini and p._body_shape.shape.size == Player.BODY_SIZE
+			and p._hurt_shape.shape.size == Player.BODY_SIZE - Vector2(4, 6) and p.walk_speed == 90.0
+			and echo_mod.form == "", "ECHO KO'd as a crawler: the partner comes in full size, the form ends")
+	p.in_down = true
+	await _frames(4)
+	var crouched: bool = p.crouching
+	p.in_down = false
+	await _frames(2)
+	_check(crouched and not p.mini and not p.crouching, "... and can crouch (and stand) as usual")
+	await _free(w)
+	# Inside a 1-tile crawl space there is no room for that: the partner stays ducked in
+	# the small body, crawls on and stands up at the first spot with headroom.
+	w = _world([FLOOR, Rect2(-60, 68, 120, 16)])
+	p = _player(w, Vector2(-100, 99))
+	p.setup_party(["echo", "ix"], 16)
+	await _frames(5)
+	p.set_mini(true)
+	p.attack.form = "mini"
+	p.attack.form_t = 5.0
+	p.in_dir = 1
+	await _frames(50)
+	p.in_dir = 0
+	var inside: bool = p.position.x > -50.0 and p.position.x < 50.0
+	p.hp = 1
+	p.take_damage(4, p.position.x + 10.0)
+	var small_in: bool = p.character == "ix" and p.mini
+	p.in_dir = 1
+	var stood_at := INF
+	for i in 120:
+		await physics_frame
+		if not p.mini:
+			stood_at = p.position.x
+			break
+	p.in_dir = 0
+	_check(inside and small_in and stood_at > 60.0 and stood_at < 70.0 and p._has_headroom(),
+			"KO'd in a crawl space: the partner crawls out small and stands up past the ceiling (x %.1f)" % stood_at)
 	await _free(w)
 
 
@@ -918,20 +1171,29 @@ func test_crouch_shots() -> void:
 	await _frames(30)
 	_check(full == 1 and p.crouching and foe.hp <= 96, "... and the charged shot fired from the crouch hits the crawler (hp %d)" % foe.hp)
 	await _free(w)
-	# ECHO's copy round from a crouch sweeps the ground too.
-	w = _world([FLOOR])
-	p = await _grounded(w)
-	p.setup_party(["echo"], 16)
-	foe = _crawler(w, 60.0)
-	p.in_down = true
-	await _frames(6)
-	p.in_special = true
-	await _frames(2)
-	p.in_special = false
-	var copy_shots: int = get_nodes_in_group("copy_shot").size()
-	await _frames(40)
-	_check(copy_shots == 1 and p.crouching and foe.hp < 99, "ECHO's copy round fired from a crouch hits the crawler (hp %d)" % foe.hp)
-	await _free(w)
+	# ECHO's copy round from a crouch sweeps the ground too: it hits a 4-px-flat crawler
+	# that the same round fired standing passes over.
+	var copy_hits := []
+	for crouch in [false, true]:
+		w = _world([FLOOR])
+		p = await _grounded(w)
+		p.setup_party(["echo"], 16)
+		foe = FlatCrawler.new()
+		foe.max_hp = 99
+		foe.speed = 0.0
+		foe.position = Vector2(60, 100)
+		w.add_child(foe)
+		p.in_down = crouch
+		await _frames(6)
+		p.in_special = true
+		await _frames(2)
+		p.in_special = false
+		var copy_shots: int = get_nodes_in_group("copy_shot").size()
+		await _frames(40)
+		copy_hits.append(copy_shots == 1 and foe.hp < 99)
+		await _free(w)
+	_check(copy_hits == [false, true], "ECHO's copy round: passes over a 4-px crawler standing, hits it from a crouch (%s)"
+			% str(copy_hits))
 
 
 func test_crouch_rules() -> void:
@@ -1068,8 +1330,20 @@ func test_crouch_slash() -> void:
 	p.in_shoot = true
 	await _frames(2)
 	p.in_shoot = false
-	await _frames(24)
+	# Down still held when the slash ends: straight back to the held crouch frame, no
+	# bobbing up through the stand-to-crouch frame.
+	var held_crouch := int(SpriteVisual.sheet("sable").meta.anims.crouch.frames[-1])
+	var after := []
+	for i in 24:
+		await physics_frame
+		await process_frame
+		if atk.swing == SaberAttack.Swing.NONE:
+			after.append(p.visual.frame)
 	_check(foe.hp == 97, "crush style: the crouch slash deals 2 (hp %d)" % foe.hp)
+	var slash_f := int(SpriteVisual.sheet("sable").meta.anims.crouch_slash.frames[0])
+	var rest := after.filter(func(f: int) -> bool: return f != slash_f)
+	_check(not rest.is_empty() and rest.all(func(f: int) -> bool: return f == held_crouch),
+			"after a crouch slash with Down held: the held crouch frame at once (%s)" % str(after))
 	p.in_down = false
 	await _free(w)
 	w = _world([FLOOR])
@@ -1195,8 +1469,10 @@ func test_enemy_hit_stun() -> void:
 
 # --- look ----------------------------------------------------------------------------------
 
-## Invincibility shows as an on/off flicker once control is back (a steady dim with
-## "reduce flashes"); the hit reaction itself stays solid.
+## Invincibility after a hit shows as an on/off flicker of the body once control is
+## back (a steady dim with "reduce flashes"); the hit reaction and the white hit flash
+## stay solid; effects drawn round the body (slashes, auras) never fade; the short
+## windows after a tag, a parry or a special keep the old translucent shimmer.
 func test_blink() -> void:
 	var w := _world([FLOOR])
 	var p = await _grounded(w)
@@ -1206,17 +1482,19 @@ func test_blink() -> void:
 		await physics_frame
 		await process_frame
 		if p.is_hurt():
-			solid = solid and p.visual.modulate.a == 1.0
+			solid = solid and _body_alpha(p) == 1.0
 	_check(solid, "the figure stays solid during the flinch")
 	await _frames(6)
 	var seen := {}
 	var runs := []
 	var run := 0
 	var last := -1.0
+	var node_solid := true
 	for i in 36:
 		await physics_frame
 		await process_frame
-		var a: float = p.visual.modulate.a
+		var a: float = _body_alpha(p)
+		node_solid = node_solid and p.visual.modulate.a == 1.0
 		seen[a] = true
 		if a == last:
 			run += 1
@@ -1229,6 +1507,7 @@ func test_blink() -> void:
 	keys.sort()
 	_check(keys == [0.0, 1.0] and runs.size() >= 8 and runs.slice(1).min() >= 2 and runs.slice(1).max() <= 3,
 			"invincibility: the whole figure flickers on and off every 2-3 frames (%s)" % str(runs))
+	_check(node_solid, "... only the body blinks: the effects the visual draws round it stay solid")
 	var game = root.get_node_or_null("Game")
 	if game != null:
 		game.settings["flashes"] = false
@@ -1236,17 +1515,102 @@ func test_blink() -> void:
 		for i in 12:
 			await physics_frame
 			await process_frame
-			dim[p.visual.modulate.a] = true
-		game.settings["flashes"] = true
+			dim[_body_alpha(p)] = true
 		_check(dim.size() == 1 and dim.keys()[0] > 0.3 and dim.keys()[0] < 0.8,
 				"with flashes turned off: a steady dim instead (%s)" % str(dim.keys()))
+		# The white flash of a fresh hit: a steady light tint instead of the strobe.
+		await _frames(120)
+		_reset(p)
+		p.take_damage(2, p.position.x + 10.0)
+		var tint := {}
+		await physics_frame
+		for i in 5:
+			await process_frame
+			tint[snappedf(float(p.visual._mat.get_shader_parameter("amount")), 0.01)] = true
+			await physics_frame
+		game.settings["flashes"] = true
+		_check(tint.keys() == [0.3], "... and the white hit flash is a steady light tint (%s)" % str(tint.keys()))
 	else:
 		_check(false, "Game autoload missing: cannot test the reduce-flashes look")
-	for i in 80:
+	for i in 120:
 		await physics_frame
 	await process_frame
-	_check(p.invuln_timer == 0.0 and p.visual.modulate.a == 1.0, "solid again when the invincibility ends")
+	_check(p.invuln_timer == 0.0 and _body_alpha(p) == 1.0, "solid again when the invincibility ends")
+
+	# Defense armor (no flinch): the white flash plays out solid before the blinking.
+	p.apply_armor("defense")
+	_reset(p)
+	p.take_damage(8, p.position.x + 10.0)
+	var during_flash := []
+	var after := {}
+	for i in 30:
+		await physics_frame
+		await process_frame
+		if p.hit_flash > 0.0:
+			during_flash.append(_body_alpha(p))
+		else:
+			after[_body_alpha(p)] = true
+	_check(not during_flash.is_empty() and during_flash.min() == 1.0 and after.has(0.0),
+			"Defense armor: solid under the white flash, then the blink (%s)" % str(during_flash))
+	p.apply_armor("neutral")
+	await _frames(120)
+
+	# Windows that are not from a hit: never fully invisible.
+	p.setup_party(["ix", "sable"], 16)
+	_reset(p)
+	await _frames(70)
+	p.in_tag = true
+	var tag_min := 1.0
+	var tag_dim := false
+	for i in 20:
+		await physics_frame
+		await process_frame
+		p.in_tag = false
+		tag_min = minf(tag_min, _body_alpha(p))
+		tag_dim = tag_dim or _body_alpha(p) < 1.0
+	_check(p.character == "sable" and tag_dim and tag_min >= 0.3, "after a tag: a translucent shimmer, never invisible (min %.2f)" % tag_min)
+	await _frames(60)
+	p.in_special = true
+	await _frames(2)
+	p.in_special = false
+	p.take_damage(4, p.position.x + 10.0)
+	var parry_min := 1.0
+	var parry_node := true
+	for i in 20:
+		await physics_frame
+		await process_frame
+		parry_min = minf(parry_min, _body_alpha(p))
+		parry_node = parry_node and p.visual.modulate.a == 1.0
+	_check(p.hp == 16 and parry_min >= 0.3 and parry_node,
+			"SABLE's parry counter: the swordsman and the slash stay visible (min %.2f)" % parry_min)
+	await _frames(60)
+	p.setup_party(["ix"], 16)
+	_reset(p)
+	p.state = Player.State.SPECIAL
+	p._end_special()
+	var sp_min := 1.0
+	for i in 16:
+		await physics_frame
+		await process_frame
+		sp_min = minf(sp_min, _body_alpha(p))
+	_check(sp_min >= 0.3, "the end of a special: never invisible (min %.2f)" % sp_min)
+	# Stage clear right after a hit: the victory pose does not blink.
+	_reset(p)
+	p.take_damage(2, p.position.x + 10.0)
+	await _frames(20)
+	p.freeze()
+	var frozen_min := 1.0
+	for i in 20:
+		await physics_frame
+		await process_frame
+		frozen_min = minf(frozen_min, _body_alpha(p))
+	_check(frozen_min == 1.0, "frozen for the stage clear: solid")
 	await _free(w)
+
+
+## Alpha of the body drawing (the sprite rig), which the invincibility blink fades.
+func _body_alpha(p) -> float:
+	return p.visual._rig.modulate.a
 
 
 ## The baked sheets carry the new animations at the end; older frames did not move.
@@ -1308,6 +1672,7 @@ func _grounded(w: Node2D, x := 0.0):
 func _reset(p) -> void:
 	p.heal_full()
 	p.invuln_timer = 0.0
+	p.hit_blink = false
 	p.hit_flash = 0.0
 	p.state = Player.State.NORMAL
 	p.hurt_phase = Player.Hurt.NONE

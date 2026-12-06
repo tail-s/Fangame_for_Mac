@@ -64,6 +64,9 @@ const LIE_ROOM := 16.0
 const KNOCK_BRAKE := 900.0
 ## Shortest time on the ground (lying + getting up) after a long fall, in seconds.
 const KNOCK_MIN_GROUND := 0.2
+## Least speed (px/s) of a thrown body that came down on the very edge of a ledge, so
+## it slips off instead of lying half over the drop.
+const KNOCK_SLIP := 40.0
 ## A damage zone throws sideways only when its middle line is at least this far (px)
 ## to one side of the body (_zone_from_x()).
 const ZONE_SIDE := 2.0
@@ -996,7 +999,8 @@ func _process_move(delta: float) -> void:
 ## State.HURT, one phase per frame:
 ##   FLINCH     light hit: no control for hurt_time while the push brakes to a stop.
 ##   KNOCKBACK  heavy hit: flies on the launch velocity under gravity until it lands
-##              (-> DOWN). Walls stop the flight and the body drops down them; after
+##              (-> DOWN). Walls stop the flight and the body drops down them; one
+##              that comes down with only its edge on a ledge slips off it; after
 ##              knock_air_time in the air control comes back there.
 ##   DOWN       lies where it landed for down_time (skidding to a stop, never off the
 ##              edge of its floor), then GETUP.
@@ -1020,15 +1024,18 @@ func _process_hurt(delta: float) -> void:
 			if is_on_wall() and get_wall_normal().x * facing > 0.0:
 				# Flew back first into a wall: upright against it for the rest of the fall.
 				hurt_tight = true
-			if on_floor and velocity.y >= 0.0:
+			if on_floor and velocity.y >= 0.0 and _floor_at(0.0):
 				_knock_land()
-			elif hurt_timer >= knock_air_time:
-				_end_hurt()
+			else:
+				if on_floor and velocity.y >= 0.0 and absf(velocity.x) < KNOCK_SLIP:
+					# Came down with only the edge of the body on a ledge: it does not lie
+					# there half over the drop, it slips off on its way.
+					velocity.x = -facing * KNOCK_SLIP
+				if hurt_timer >= knock_air_time:
+					_end_hurt()
 		Hurt.DOWN, Hurt.GETUP:
 			velocity.x = move_toward(velocity.x, 0.0, KNOCK_BRAKE * delta)
-			if velocity.x != 0.0 and not _floor_at(signf(velocity.x)):
-				# The skid stops at the edge of the floor.
-				velocity.x = 0.0
+			_skid_stop(delta)
 			hurt_timer -= delta
 			if not on_floor:
 				# The floor is gone (it crumbled or moved away): tumbling again, but
@@ -1068,8 +1075,16 @@ func _knock_land() -> void:
 	hurt_scale = minf(maxf(knock_max_time - hurt_clock, KNOCK_MIN_GROUND), full) / full
 	hurt_timer = down_time * hurt_scale
 	hurt_tight = not _room_to_lie()
+	_skid_stop(get_physics_process_delta_time())
 	Autoloads.sfx("land")
 	_land_dust()
+
+
+## A body skidding on the ground stops at the edge of the floor: no step this frame
+## that would leave the middle of the feet over a drop.
+func _skid_stop(delta: float) -> void:
+	if velocity.x != 0.0 and not _floor_at(velocity.x * delta + signf(velocity.x)):
+		velocity.x = 0.0
 
 
 ## Room to lie flat where a landing body skids to rest: no wall within LIE_ROOM behind

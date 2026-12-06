@@ -467,7 +467,7 @@ func _process_lance(delta: float) -> void:
 	var h: float = _beams[0]
 	if _beam_zone == null and _beam_t >= LANCE_WARN and _beam_t < LANCE_WARN + LANCE_ON:
 		_beam_zone = _zone(_beam_rect(h), 3, true)
-		_beam_zone.from_x = position.x  # the lance throws the player away from the boss
+		_beam_zone.from_x = global_position.x  # the lance throws the player away from the boss
 	elif _beam_t >= LANCE_WARN + LANCE_ON:
 		_drop_zone(_beam_zone)
 		_beam_zone = null
