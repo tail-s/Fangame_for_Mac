@@ -8,14 +8,21 @@ extends SceneTree
 ## then written to res://tools/sprites/art/ in the D4 art format:
 ##   ix_<armor>_parts.png  every part on its own full canvas, side by side ("parts" order)
 ##   ix_<armor>.png        all parts composited: the headless body (look-dev)
-##   ix_<armor>.json       density, ground, joints, parts (back to front), accessories,
-##                         rigid, muzzle, head_at, head_box (see ix_spec.gd)
+##   ix_<armor>.json       density, canvas, ground, joints, parts (back to front),
+##                         accessories, rigid, muzzle, head_at, head_box (see ix_spec.gd),
+##                         source (panel and registration, for reference)
+## Printed per armor: pixels that differ between the parts' composite and the figure,
+## figure pixels no part holds and part pixels outside the figure (all must be 0).
 ## --check also writes look-dev renders: <armor>_match.png (sheet | figure over the
-## sheet's navy | difference), _parts.png (every part on a checkerboard), _owner.png
-## (who owns what, bones and joints, x3), _grid_a / _grid_b.png (upper / lower half x4
-## with a labelled grid, part borders, joints, outlines: for placing points by eye)
-## and _pose.png (limbs turned +-25 degrees about their joints, accessories about
-## their hinges, on a bright backdrop).
+## sheet's navy | difference, x2), _light.png (the headless body over a light backdrop,
+## x2), _head.png (the removed head's box, head_at and the neck joint, x3), _parts.png
+## (every part on a checkerboard), _detail.png (every part cut out, plain and with its
+## extension tinted), _owner.png (who owns what, bones and joints, x3), _grid_a /
+## _grid_b.png (upper / lower half x4 with a labelled grid, part borders, joints,
+## outlines: for placing points by eye), _pose.png and _pose1.._pose4.png (limbs turned
+## +-25 degrees about their joints, accessories about their hinges, on a bright
+## backdrop; the turned poses also cut out x2) and _figure.png (the extraction over
+## magenta).
 ## --dry skips writing the art files.
 
 const Extract = preload("res://tools/sprites/trace/extract.gd")
@@ -69,29 +76,39 @@ func _build(sheet: Image, armor: String, check_dir: String, dry: bool) -> void:
 	var w := figure.get_width()
 	var h := figure.get_height()
 	var comp := Check.composite(parts, order)
-	# The cut must give the figure back below the head: count the pixels that differ.
+	# The cut must give the figure back below the head: count the pixels that differ,
+	# figure pixels no part holds, and part pixels showing where there is no figure (or
+	# where the sheet's head was).
 	var head: int = order.find("head")
 	var wrong := 0
 	var owned := 0
 	var removed := 0
+	var lost := 0
+	var spill := 0
 	for y in h:
 		for x in w:
 			var o: int = res.owner[y * w + x]
-			if o == head:
-				removed += 1
-			elif o >= 0:
+			var a := comp.get_pixel(x, y)
+			var b := figure.get_pixel(x, y)
+			if o == head or o < 0:
+				if o == head:
+					removed += 1
+				elif b.a > 0.0:
+					lost += 1
+				# (A part allowed into the removed head by `head_reach` may show there.)
+				if a.a > 0.0 and (o < 0 or (spec.get("head_reach", {}) as Dictionary).is_empty()):
+					spill += 1
+			else:
 				owned += 1
 				# (Blending a soft edge pixel onto nothing may round by one level.)
-				var a := comp.get_pixel(x, y)
-				var b := figure.get_pixel(x, y)
 				if maxf(maxf(absf(a.r - b.r), absf(a.g - b.g)), maxf(absf(a.b - b.b), absf(a.a - b.a))) > 1.5 / 255.0:
 					wrong += 1
 	var sizes := []
 	for name in order:
 		var used: Rect2i = parts[name].get_used_rect()
 		sizes.append("%s %dx%d+%d" % [name, used.size.x, used.size.y, res.extended[name]])
-	print("%s: canvas %dx%d, figure box %s, %d px in parts, %d px of head removed, %d px differ from the figure, %d ms" % [
-			armor, w, h, ex.rect, owned, removed, wrong, Time.get_ticks_msec() - t0])
+	print("%s: canvas %dx%d, figure box %s, %d px in parts, %d px of head removed, %d px differ from the figure, %d lost, %d spilt, %d ms" % [
+			armor, w, h, ex.rect, owned, removed, wrong, lost, spill, Time.get_ticks_msec() - t0])
 	print("   parts (used box + extension px): ", ", ".join(sizes))
 	if not dry:
 		var dir := ProjectSettings.globalize_path(ART)
@@ -106,8 +123,17 @@ func _build(sheet: Image, armor: String, check_dir: String, dry: bool) -> void:
 		f.close()
 	if check_dir != "":
 		var bg: Color = ex.bg
-		Check.match_sheet(sheet.get_region(panel), comp, bg).save_png(check_dir.path_join("%s_match.png" % armor))
+		Check.zoom(Check.match_sheet(sheet.get_region(panel), comp, bg), 2).save_png(check_dir.path_join("%s_match.png" % armor))
+		# The headless body over a light backdrop, x2 (no navy halo may show).
+		Check.zoom(Check.over(comp, Color(0.85, 0.87, 0.9)), 2).save_png(check_dir.path_join("%s_light.png" % armor))
+		# The removed head's box (red), head_at (green) and the neck joint (yellow) over
+		# the sheet panel and the headless body, x3.
+		var marks := []
+		for img in [sheet.get_region(panel), Check.over(comp, Color(0.85, 0.87, 0.9))]:
+			marks.append(Check.head_marks(img, spec, 3))
+		Check.row(marks).save_png(check_dir.path_join("%s_head.png" % armor))
 		Check.parts_sheet(parts, order).save_png(check_dir.path_join("%s_parts.png" % armor))
+		Check.parts_detail(parts, order, res.ext_masks).save_png(check_dir.path_join("%s_detail.png" % armor))
 		Check.owner_map(figure, res.owner, spec.joints).save_png(check_dir.path_join("%s_owner.png" % armor))
 		# Authoring views (x4) of the upper and lower half.
 		var half := h / 2 + 10
@@ -115,10 +141,16 @@ func _build(sheet: Image, armor: String, check_dir: String, dry: bool) -> void:
 		Check.grid_view(figure, res.owner, spec, Rect2i(0, h - half, w, half)).save_png(check_dir.path_join("%s_grid_b.png" % armor))
 		var poses := []
 		var q := deg_to_rad(25.0)
-		for turn in [{}, {"arm": q, "leg": q, "swing": 0.6}, {"arm": -q, "leg": -q, "swing": -0.25},
-				{"elbow": q, "knee": q, "swing": 1.2}, {"elbow": -q, "knee": -q, "swing": 1.9}]:
+		var turns := [{"arm": q, "leg": q, "swing": 0.6}, {"arm": -q, "leg": -q, "swing": -0.25},
+				{"elbow": q, "knee": q, "swing": 1.2}, {"elbow": -q, "knee": -q, "swing": 1.9}]
+		for turn in [{}] + turns:
 			poses.append(Check.posed(parts, order, spec, turn, Color(0.2, 0.85, 0.3)))
 		Check.row(poses).save_png(check_dir.path_join("%s_pose.png" % armor))
+		# Each turned pose x2, cut to the figure (for looking at the joints).
+		for i in turns.size():
+			var img: Image = poses[i + 1]
+			var box := Check.content_box(img, Color(0.2, 0.85, 0.3)).grow(8).intersection(Rect2i(Vector2i.ZERO, img.get_size()))
+			Check.zoom(img.get_region(box), 2).save_png(check_dir.path_join("%s_pose%d.png" % [armor, i + 1]))
 		Check.over(figure, Color(1, 0, 1)).save_png(check_dir.path_join("%s_figure.png" % armor))
 
 

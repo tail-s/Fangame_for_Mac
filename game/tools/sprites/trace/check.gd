@@ -52,6 +52,38 @@ static func row(images: Array, bg := Color(0.3, 0.3, 0.3)) -> Image:
 	return out
 
 
+## The upper body x `factor` with the removed head's box (red), head_at (green) and
+## the neck joint (yellow) drawn in.
+static func head_marks(img: Image, spec: Dictionary, factor: int) -> Image:
+	var hb: Array = spec.head_box
+	var top := maxi(int(hb[1]) - 30, 0)
+	var bottom := mini(int(hb[1] + hb[3]) + 50, img.get_height())
+	var out := zoom(img.get_region(Rect2i(0, top, img.get_width(), bottom - top)), factor)
+	var o := Vector2(0, top)
+	var a := (Vector2(hb[0], hb[1]) - o) * factor
+	var b := (Vector2(hb[0] + hb[2], hb[1] + hb[3]) - o) * factor
+	for c in [[a, Vector2(b.x, a.y)], [Vector2(b.x, a.y), b], [b, Vector2(a.x, b.y)], [Vector2(a.x, b.y), a]]:
+		_line(out, c[0], c[1], Color(1, 0, 0))
+	var ha := (Vector2(spec.head_at[0], spec.head_at[1]) - o) * factor
+	_line(out, ha - Vector2(8, 0), ha + Vector2(8, 0), Color(0, 1, 0))
+	_line(out, ha - Vector2(0, 8), ha + Vector2(0, 8), Color(0, 1, 0))
+	_dot(out, (Vector2(spec.joints.neck[0], spec.joints.neck[1]) - o) * factor, 2, Color(1, 1, 0))
+	return out
+
+
+## Bounding box of the pixels that are not the flat backdrop `bg`.
+static func content_box(img: Image, bg: Color) -> Rect2i:
+	var box := Rect2i()
+	var found := false
+	for y in img.get_height():
+		for x in img.get_width():
+			var c := img.get_pixel(x, y)
+			if absf(c.r - bg.r) + absf(c.g - bg.g) + absf(c.b - bg.b) > 0.02:
+				box = box.expand(Vector2i(x, y)) if found else Rect2i(x, y, 1, 1)
+				found = true
+	return box
+
+
 static func zoom(img: Image, factor: int) -> Image:
 	var out: Image = img.duplicate()
 	out.resize(img.get_width() * factor, img.get_height() * factor, Image.INTERPOLATE_NEAREST)
@@ -87,6 +119,58 @@ static func parts_sheet(parts: Dictionary, order: Array, cols := 6) -> Image:
 		out.blit_rect(board, Rect2i(0, 0, w, h), at)
 		out.blend_rect(parts[order[i]], Rect2i(0, 0, w, h), at)
 		out.fill_rect(Rect2i(at.x, at.y - 6, w, 5), TINTS[i % TINTS.size()])
+	return out
+
+
+## Every part cut to its used box, plain and with its extension tinted magenta, on a
+## checkerboard, packed in rows at most `max_w` px wide (x `factor`).
+static func parts_detail(parts: Dictionary, order: Array, ext_masks: Dictionary, factor := 2, max_w := 1600) -> Image:
+	var tiles := []
+	for i in order.size():
+		var name: String = order[i]
+		var img: Image = parts[name]
+		var used := img.get_used_rect()
+		if used.size.x == 0:
+			continue
+		used = used.grow(3).intersection(Rect2i(Vector2i.ZERO, img.get_size()))
+		var plain := checker(used.size.x, used.size.y, 6)
+		plain.blend_rect(img, used, Vector2i.ZERO)
+		var tinted: Image = plain.duplicate()
+		var mask: PackedByteArray = ext_masks.get(name, PackedByteArray())
+		if not mask.is_empty():
+			var w := img.get_width()
+			for y in used.size.y:
+				for x in used.size.x:
+					if mask[(used.position.y + y) * w + used.position.x + x] != 0:
+						tinted.set_pixel(x, y, tinted.get_pixel(x, y).lerp(Color(1, 0, 1), 0.55))
+		var pair := row([plain, tinted], Color(0.15, 0.15, 0.15))
+		var tile := Image.create(pair.get_width(), pair.get_height() + 6, false, Image.FORMAT_RGBA8)
+		tile.fill(TINTS[i % TINTS.size()])
+		tile.blit_rect(pair, Rect2i(Vector2i.ZERO, pair.get_size()), Vector2i(0, 6))
+		tiles.append(zoom(tile, factor))
+	# Pack the tiles in rows.
+	var rows := [[]]
+	var x := 0
+	for t in tiles:
+		if x > 0 and x + t.get_width() > max_w:
+			rows.append([])
+			x = 0
+		rows[-1].append(t)
+		x += t.get_width() + 4
+	var images := []
+	for r in rows:
+		images.append(row(r))
+	var w := 0
+	var h := 0
+	for img in images:
+		w = maxi(w, img.get_width())
+		h += img.get_height() + 4
+	var out := Image.create(w, h, false, Image.FORMAT_RGBA8)
+	out.fill(Color(0.3, 0.3, 0.3))
+	var y := 0
+	for img in images:
+		out.blit_rect(img, Rect2i(Vector2i.ZERO, img.get_size()), Vector2i(0, y))
+		y += img.get_height() + 4
 	return out
 
 
@@ -132,7 +216,14 @@ const NUMERALS := {
 ## spec's outlines (orange) and seeds (green).
 static func grid_view(figure: Image, owner: PackedInt32Array, spec: Dictionary, rect: Rect2i, factor := 4) -> Image:
 	var w := figure.get_width()
-	var out := over(figure, Color(0.45, 0.45, 0.45)).get_region(rect)
+	var out := over(figure, Color(0.45, 0.45, 0.45))
+	# Owners as a light tint.
+	for y in range(rect.position.y, rect.end.y):
+		for x in range(rect.position.x, rect.end.x):
+			var o := owner[y * w + x]
+			if o >= 0 and figure.get_pixel(x, y).a > 0.0:
+				out.set_pixel(x, y, out.get_pixel(x, y).lerp(TINTS[o % TINTS.size()], 0.3))
+	out = out.get_region(rect)
 	out.resize(rect.size.x * factor, rect.size.y * factor, Image.INTERPOLATE_NEAREST)
 	var org := Vector2(rect.position)
 	# Part borders: a line on the right / lower edge of a pixel whose neighbour has another owner.
@@ -141,10 +232,10 @@ static func grid_view(figure: Image, owner: PackedInt32Array, spec: Dictionary, 
 			var o := owner[y * w + x]
 			var px := (x - rect.position.x) * factor
 			var py := (y - rect.position.y) * factor
-			if owner[y * w + x + 1] != o and (o >= 0 or owner[y * w + x + 1] >= 0):
+			if owner[y * w + x + 1] != o and o >= 0 and owner[y * w + x + 1] >= 0:
 				for k in factor:
 					out.set_pixel(px + factor - 1, py + k, Color(1, 1, 1))
-			if owner[(y + 1) * w + x] != o and (o >= 0 or owner[(y + 1) * w + x] >= 0):
+			if owner[(y + 1) * w + x] != o and o >= 0 and owner[(y + 1) * w + x] >= 0:
 				for k in factor:
 					out.set_pixel(px + k, py + factor - 1, Color(1, 1, 1))
 	var gx := int(ceil(rect.position.x / 10.0)) * 10

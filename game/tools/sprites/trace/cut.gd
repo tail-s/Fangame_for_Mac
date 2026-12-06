@@ -5,12 +5,15 @@ extends RefCounted
 ## own. "Nearest" is measured along the drawing here: a step costs more the more the
 ## colour changes (`line_cost`), so a cut follows the armor's own drawn lines instead of
 ## slicing a plate in two, and never jumps a gap. `seeds` (points or polylines of a
-## part) grow like bones: a point inside a plate, a cape or a wing claims it.
+## part) grow like bones: a point inside a plate, a cape or a wing claims it. The
+## borders are then tidied (mode filter, thin strips to the part they lie against,
+## islands to the part round them).
 ## Unlike the 2x cut, every part is then EXTENDED under the parts drawn in front
-## of it: the pixels within `extend` px that a front part owns (and an accessory's
-## `fill` outline: a cape's top behind the body) are painted with the part's own
-## nearest colours, so no hole opens when a joint turns. At rest the front parts cover
-## the extension pixel for pixel, so the composite is still the figure.
+## of it: the pixels a front part owns that lie within `extend` px of the part along
+## such pixels (and an accessory's `fill` outline: a cape's top behind the body) are
+## painted with the part's own colours from just inside its edge, with an outline on
+## the extension's own edge, so no hole opens when a joint turns. At rest the front
+## parts cover the extension pixel for pixel, so the composite is still the figure.
 ## The sheet's head is an outline like any other ("head"), but its pixels are dropped:
 ## IX's own head is drawn separately.
 
@@ -39,10 +42,13 @@ static func draw_order(accessories: Dictionary) -> Array:
 ## `fig`: the figure on its canvas (RGBA8). `spec`: joints, outlines ([[part, polygon,
 ## colour filter?], ...] in order), seeds ([[part, point or polyline], ...]),
 ## accessories (with optional "fill" polygons), extend (px, default 9; or {part: px,
-## "": default}), line_cost (default 24), speck (px, default 24).
+## "": default}), head_reach ({part: px} a part may continue into the removed head,
+## default none), line_cost (default 24), smooth (mode filter passes, default 2), thin
+## (strip half width, default 2), speck (px, default 60).
 ## Returns {"order": names back to front, "parts": {name: Image (canvas size)},
 ## "owner": PackedInt32Array (index into order per pixel, -1 = no figure),
-## "extended": {name: px added}}.
+## "extended": {name: px added}, "ext_masks": {name: mask of the added pixels},
+## "outline": the figure's outline colour}.
 static func cut(fig: Image, spec: Dictionary) -> Dictionary:
 	var w := fig.get_width()
 	var h := fig.get_height()
@@ -125,11 +131,24 @@ static func cut(fig: Image, spec: Dictionary) -> Dictionary:
 					bd = d
 					who = b[0]
 		owner[i] = who
-	_merge_specks(owner, w, h, order.size(), int(spec.get("speck", 24)), head)
+	# Tidy the borders the growth left: a mode filter over the grown pixels, thin strips
+	# (a neighbour's outline left on a part's edge) to the part they lie against, then
+	# islands to the part round them.
+	var locked := PackedByteArray()
+	locked.resize(n)
+	for i in n:
+		locked[i] = 1 if (open[i] == 0 and owner[i] >= 0 and accessories.has(order[owner[i]])) else 0
+	for pass_i in int(spec.get("smooth", 2)):
+		_mode_filter(owner, locked, w, h, head)
+	_thin_strips(owner, locked, w, h, order.size(), head, float(spec.get("thin", 2.0)))
+	_merge_specks(owner, w, h, order.size(), int(spec.get("speck", 60)), head)
+	var line_col := _outline_colour(px, w, h)
 	# Part images.
 	var parts := {}
 	var extended := {}
+	var ext_masks := {}
 	var ext = spec.get("extend", 9.0)
+	var head_reach: Dictionary = spec.get("head_reach", {})
 	for k in order.size():
 		var name: String = order[k]
 		var out := PackedByteArray()
@@ -149,14 +168,39 @@ static func cut(fig: Image, spec: Dictionary) -> Dictionary:
 					out[i * 4 + 2] = px[i * 4 + 2]
 					out[i * 4 + 3] = px[i * 4 + 3]
 		extended[name] = 0
+		var added := PackedByteArray()
 		if count > 0:
 			var reach: float = float(ext.get(name, ext.get("", 9.0))) if typeof(ext) == TYPE_DICTIONARY else float(ext)
 			var fill := PackedByteArray()
 			if accessories.has(name) and accessories[name].has("fill"):
 				fill = Grid.polygon(accessories[name].fill, w, h)
-			extended[name] = _extend(out, px, mine, owner, k, head, reach, fill, w, h)
+			added = _extend(out, px, mine, owner, k, head, reach, float(head_reach.get(name, 0.0)), fill, line_col, w, h)
+			for i in n:
+				extended[name] += added[i]
+		ext_masks[name] = added
 		parts[name] = Image.create_from_data(w, h, false, Image.FORMAT_RGBA8, out)
-	return {"order": order, "parts": parts, "owner": owner, "extended": extended}
+	return {"order": order, "parts": parts, "owner": owner, "extended": extended, "ext_masks": ext_masks,
+			"outline": line_col}
+
+
+## The figure's outline colour: the median of its solid pixels on the silhouette edge.
+static func _outline_colour(px: PackedByteArray, w: int, h: int) -> Color:
+	var chans := [[], [], []]
+	for y in range(1, h - 1):
+		for x in range(1, w - 1):
+			var i := y * w + x
+			if px[i * 4 + 3] < 250:
+				continue
+			if px[(i - 1) * 4 + 3] < 128 or px[(i + 1) * 4 + 3] < 128 or px[(i - w) * 4 + 3] < 128 or px[(i + w) * 4 + 3] < 128:
+				for c in 3:
+					chans[c].append(px[i * 4 + c])
+	if chans[0].is_empty():
+		return Color("0b0f20")
+	var out := []
+	for c in 3:
+		chans[c].sort()
+		out.append(chans[c][chans[c].size() / 2])
+	return Color8(out[0], out[1], out[2])
 
 
 ## Pixel indices along a polyline (a single point gives one pixel).
@@ -270,6 +314,97 @@ static func _grow(px: PackedByteArray, w: int, h: int, open: PackedByteArray, se
 	return label
 
 
+## One pass of a 5 x 5 mode filter on the owners (pixels in `locked` and the removed
+## head keep theirs, and are not counted): ragged borders become smooth.
+static func _mode_filter(owner: PackedInt32Array, locked: PackedByteArray, w: int, h: int, head: int) -> void:
+	var n := w * h
+	var prev := owner.duplicate()
+	for i in n:
+		var o := prev[i]
+		if o < 0 or o == head or locked[i] != 0:
+			continue
+		var x := i % w
+		var y := i / w
+		var votes := {}
+		for dy in range(-2, 3):
+			for dx in range(-2, 3):
+				var qx := x + dx
+				var qy := y + dy
+				if qx < 0 or qy < 0 or qx >= w or qy >= h:
+					continue
+				var q := prev[qy * w + qx]
+				if q < 0 or q == head:
+					continue
+				votes[q] = votes.get(q, 0) + 1
+		var best := o
+		for v in votes:
+			if votes[v] > votes.get(best, 0):
+				best = v
+		owner[i] = best
+
+
+## Thin strips of a part (narrower than 2 * `thin` px: an outline of the neighbouring
+## part that the cut left on this side) go to the other part they touch, so no whisker
+## swings out with a limb. Repeated a few times so a strip is taken from its touching
+## side outwards.
+static func _thin_strips(owner: PackedInt32Array, locked: PackedByteArray, w: int, h: int, count: int, head: int, thin: float) -> void:
+	var n := w * h
+	for k in count:
+		if k == head:
+			continue
+		var mask := PackedByteArray()
+		mask.resize(n)
+		var other := PackedByteArray()
+		other.resize(n)
+		var any := false
+		for i in n:
+			mask[i] = 1 if owner[i] == k else 0
+			other[i] = 1 - mask[i]
+			any = any or mask[i] != 0
+		if not any:
+			continue
+		# Opening: the part's core (deeper than `thin`) grown back by `thin`.
+		var depth := Grid.distance(Grid.nearest(other, w, h), w)
+		var core := PackedByteArray()
+		core.resize(n)
+		var has_core := false
+		for i in n:
+			core[i] = 1 if (mask[i] != 0 and depth[i] > thin) else 0
+			has_core = has_core or core[i] != 0
+		if not has_core:
+			continue
+		var to_core := Grid.distance(Grid.nearest(core, w, h), w)
+		var strip := PackedInt32Array()
+		for i in n:
+			if mask[i] != 0 and locked[i] == 0 and to_core[i] > thin + 1.0:
+				strip.append(i)
+		for round_i in 4:
+			var left := PackedInt32Array()
+			var moves := {}
+			for i in strip:
+				var x := i % w
+				var votes := {}
+				for q in [i - 1, i + 1, i - w, i + w, i - w - 1, i - w + 1, i + w - 1, i + w + 1]:
+					if q < 0 or q >= n or absi(q % w - x) > 1:
+						continue
+					var o := owner[q]
+					if o >= 0 and o != k and o != head:
+						votes[o] = votes.get(o, 0) + 1
+				var best := -1
+				for v in votes:
+					if best < 0 or votes[v] > votes[best]:
+						best = v
+				if best >= 0:
+					moves[i] = best
+				else:
+					left.append(i)
+			for i in moves:
+				owner[i] = moves[i]
+			strip = left
+			if moves.is_empty():
+				break
+
+
 ## Small islands of a part (cut off by an outline or by the bone rule) join the part
 ## they touch most, so nothing trails behind a moving limb and no pixel is lost.
 static func _merge_specks(owner: PackedInt32Array, w: int, h: int, count: int, speck: int, head: int) -> void:
@@ -316,16 +451,55 @@ static func _merge_specks(owner: PackedInt32Array, w: int, h: int, count: int, s
 				owner[i] = target[id]
 
 
-## Paints part `k` under the parts in front of it: pixels a front part owns solidly
-## (or the removed head) within `reach` px of the part, and inside `fill`. A pixel takes
-## the tone of the part at its nearest pixel that is not on the part's very edge (the
-## edge often holds a neighbour's dark outline): the median of the part's colours round
-## that pixel; then the tones are blended into each other. Returns the number of pixels
-## added.
+## Paints part `k` under the parts in front of it, so no hole opens when a joint turns:
+## the pixels a front part owns solidly that the part reaches within `reach` px going
+## through such pixels only (never across a gap), every such pixel inside `fill` (an
+## accessory's hidden area: a cape's top behind the body) and, `head_reach` deep, the
+## pixels of the removed sheet head. A pixel takes the tone of the part where the path
+## to it leaves the part's inside (2.5 px from its edge, which often holds a
+## neighbour's dark outline): the median of the inside colours round that point. The
+## tones are blended into each other and the extension's own edge gets the figure's
+## outline colour, so a piece that swings out shows a drawn edge, not a cut.
+## Returns the mask of the added pixels.
 static func _extend(out: PackedByteArray, px: PackedByteArray, mine: PackedByteArray, owner: PackedInt32Array,
-		k: int, head: int, reach: float, fill: PackedByteArray, w: int, h: int) -> int:
+		k: int, head: int, reach: float, head_reach: float, fill: PackedByteArray, line_col: Color, w: int, h: int) -> PackedByteArray:
 	var n := w * h
-	# Sources: the part's solid pixels at least 2 px inside it, if it is thick enough.
+	# Where the part may continue, and how far from the part.
+	var limit := PackedFloat32Array()
+	limit.resize(n)
+	limit.fill(-1.0)
+	for i in n:
+		if mine[i] != 0:
+			continue
+		var o := owner[i]
+		if head >= 0 and o == head:
+			if head_reach > 0.0:
+				limit[i] = head_reach
+		elif o > k and px[i * 4 + 3] >= 255:
+			limit[i] = 1e9 if (not fill.is_empty() and fill[i] != 0) else reach
+	var added: PackedByteArray = _dijkstra(mine, limit, w, h).reached
+	for i in n:
+		if mine[i] != 0:
+			added[i] = 0
+	# A smooth edge: a majority vote of the 3 x 3 block (part or extension) decides,
+	# among the pixels the extension may take, so spurs go and dents fill.
+	var near := PackedByteArray()
+	near.resize(n)
+	for i in n:
+		near[i] = 1 if (added[i] != 0 and limit[i] >= 0.0) else 0
+	var may := Grid.distance(Grid.nearest(near, w, h), w)
+	for pass_i in 2:
+		var prev := added.duplicate()
+		for i in n:
+			if mine[i] != 0 or limit[i] < 0.0 or may[i] > 1.5:
+				continue
+			var x := i % w
+			var cnt := 0
+			for q in [i, i - 1, i + 1, i - w, i + w, i - w - 1, i - w + 1, i + w - 1, i + w + 1]:
+				if q >= 0 and q < n and absi(q % w - x) <= 1 and (prev[q] != 0 or mine[q] != 0):
+					cnt += 1
+			added[i] = 1 if cnt >= 5 else 0
+	# Colour sources: the part's solid pixels well inside it.
 	var other := PackedByteArray()
 	other.resize(n)
 	for i in n:
@@ -333,52 +507,40 @@ static func _extend(out: PackedByteArray, px: PackedByteArray, mine: PackedByteA
 	var inner := Grid.distance(Grid.nearest(other, w, h), w)
 	var source := PackedByteArray()
 	source.resize(n)
-	var any := false
+	for min_inner in [2.5, 1.0, 0.0]:
+		var any := false
+		for i in n:
+			source[i] = 1 if (mine[i] != 0 and inner[i] >= min_inner and px[i * 4 + 3] >= (250 if min_inner > 0.0 else 1)) else 0
+			any = any or source[i] != 0
+		if any:
+			break
+	# The source each added pixel is reached from, going through the part and the extension.
+	var through := PackedFloat32Array()
+	through.resize(n)
 	for i in n:
-		source[i] = 1 if (mine[i] != 0 and inner[i] >= 2.5 and px[i * 4 + 3] >= 250) else 0
-		any = any or source[i] != 0
-	var near_any := Grid.nearest(mine, w, h)
-	var near_src := Grid.nearest(source, w, h) if any else near_any
-	var to_mine := Grid.distance(near_any, w)
-	var added := PackedInt32Array()
-	var is_added := PackedByteArray()
-	is_added.resize(n)
-	is_added.fill(0)
+		through[i] = 1e9 if (mine[i] != 0 or added[i] != 0) else -1.0
+	var origin: PackedInt32Array = _dijkstra(source, through, w, h).origin
+	var list := PackedInt32Array()
 	var tone := {}
 	for i in n:
-		var o := owner[i]
-		if o <= k or mine[i] != 0:
+		if added[i] == 0:
 			continue
-		# Under a front part that is solid here, or where the sheet's head was.
-		if o != head and px[i * 4 + 3] < 255:
-			continue
-		if to_mine[i] > reach and (fill.is_empty() or fill[i] == 0):
-			continue
-		var s := near_src[i]
-		var inside := true
-		# A far source would smear a wrong colour: take the nearest pixel of the part
-		# when the inner source is much further away than the part itself.
-		if s < 0 or Vector2(s % w - i % w, s / w - i / w).length() > to_mine[i] + 6.0:
-			s = near_any[i]
-			inside = false
+		var s := origin[i]
 		if s < 0:
+			added[i] = 0
 			continue
-		# The tone there: the median of the part's colours round the source pixel, so a
-		# highlight or a line on the edge does not streak across the extension.
-		var key := s if inside else -s - 1
-		if not tone.has(key):
-			tone[key] = _median(px, source if inside else mine, s, w, h, 4)
-		var col: Array = tone[key]
+		if not tone.has(s):
+			tone[s] = _median(px, source, s, w, h, 3)
+		var col: Array = tone[s]
 		out[i * 4] = col[0]
 		out[i * 4 + 1] = col[1]
 		out[i * 4 + 2] = col[2]
 		out[i * 4 + 3] = 255
-		added.append(i)
-		is_added[i] = 1
+		list.append(i)
 	# Blend the tones into each other (extension pixels only).
 	for pass_i in 4:
 		var prev := out.duplicate()
-		for i in added:
+		for i in list:
 			var x := i % w
 			var y := i / w
 			var r := 0
@@ -392,7 +554,7 @@ static func _extend(out: PackedByteArray, px: PackedByteArray, mine: PackedByteA
 					if qx < 0 or qy < 0 or qx >= w or qy >= h:
 						continue
 					var q := qy * w + qx
-					if is_added[q] != 0:
+					if added[q] != 0:
 						r += prev[q * 4]
 						g += prev[q * 4 + 1]
 						b += prev[q * 4 + 2]
@@ -401,7 +563,118 @@ static func _extend(out: PackedByteArray, px: PackedByteArray, mine: PackedByteA
 				out[i * 4] = r / cnt
 				out[i * 4 + 1] = g / cnt
 				out[i * 4 + 2] = b / cnt
-	return added.size()
+	# The extension's edge (next to anything that is neither the part nor the extension)
+	# takes the outline colour, the ring inside it half of it.
+	var edge := PackedByteArray()
+	edge.resize(n)
+	edge.fill(0)
+	for i in list:
+		var x := i % w
+		var y := i / w
+		for dy in range(-1, 2):
+			for dx in range(-1, 2):
+				var qx := x + dx
+				var qy := y + dy
+				if qx < 0 or qy < 0 or qx >= w or qy >= h:
+					edge[i] = 1
+					continue
+				var q := qy * w + qx
+				if mine[q] == 0 and added[q] == 0:
+					edge[i] = 1
+	for i in list:
+		var t := 0.0
+		if edge[i] != 0:
+			t = 0.9
+		else:
+			var x := i % w
+			for q in [i - 1, i + 1, i - w, i + w]:
+				if q >= 0 and q < n and absi(q % w - x) <= 1 and edge[q] != 0:
+					t = 0.45
+					break
+		if t > 0.0:
+			out[i * 4] = int(lerpf(out[i * 4], line_col.r8, t))
+			out[i * 4 + 1] = int(lerpf(out[i * 4 + 1], line_col.g8, t))
+			out[i * 4 + 2] = int(lerpf(out[i * 4 + 2], line_col.b8, t))
+	return added
+
+
+## Shortest paths (8-neighbour steps) from every `seeds` pixel. A pixel can be entered
+## when its path length stays within its `limit` (negative: never). Returns
+## {"reached": PackedByteArray, "origin": PackedInt32Array (the seed each pixel is
+## reached from, -1 = none)}.
+static func _dijkstra(seeds: PackedByteArray, limit: PackedFloat32Array, w: int, h: int) -> Dictionary:
+	var n := w * h
+	var cost := PackedFloat32Array()
+	cost.resize(n)
+	cost.fill(1e30)
+	var origin := PackedInt32Array()
+	origin.resize(n)
+	origin.fill(-1)
+	var reached := PackedByteArray()
+	reached.resize(n)
+	reached.fill(0)
+	var hc := PackedFloat32Array()
+	var hi := PackedInt32Array()
+	for i in n:
+		if seeds[i] != 0:
+			cost[i] = 0.0
+			origin[i] = i
+			reached[i] = 1
+			hc.append(0.0)
+			hi.append(i)
+	var offs := [[-1, 0, 1.0], [1, 0, 1.0], [0, -1, 1.0], [0, 1, 1.0], [-1, -1, 1.414], [1, -1, 1.414], [-1, 1, 1.414], [1, 1, 1.414]]
+	while not hc.is_empty():
+		var c := hc[0]
+		var i := hi[0]
+		var last := hc.size() - 1
+		var lc := hc[last]
+		var li := hi[last]
+		hc.remove_at(last)
+		hi.remove_at(last)
+		if last > 0:
+			var k := 0
+			while true:
+				var a := k * 2 + 1
+				if a >= last:
+					break
+				if a + 1 < last and hc[a + 1] < hc[a]:
+					a += 1
+				if hc[a] >= lc:
+					break
+				hc[k] = hc[a]
+				hi[k] = hi[a]
+				k = a
+			hc[k] = lc
+			hi[k] = li
+		if c > cost[i]:
+			continue
+		var x := i % w
+		var y := i / w
+		for o in offs:
+			var qx: int = x + o[0]
+			var qy: int = y + o[1]
+			if qx < 0 or qy < 0 or qx >= w or qy >= h:
+				continue
+			var q := qy * w + qx
+			var nc: float = c + o[2]
+			if seeds[q] != 0 or nc > limit[q] or nc >= cost[q]:
+				continue
+			cost[q] = nc
+			origin[q] = origin[i]
+			reached[q] = 1
+			var k := hc.size()
+			hc.append(nc)
+			hi.append(q)
+			while k > 0:
+				var parent := (k - 1) / 2
+				if hc[parent] <= nc:
+					break
+				hc[k] = hc[parent]
+				hi[k] = hi[parent]
+				k = parent
+			hc[k] = nc
+			hi[k] = q
+	return {"reached": reached, "origin": origin}
 
 
 ## Median colour [r, g, b] of the `mask` pixels within `radius` of pixel `s`.
