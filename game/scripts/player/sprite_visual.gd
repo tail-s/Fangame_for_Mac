@@ -29,13 +29,20 @@ extends Node2D
 ##   ECHO aiming up or diagonally: under the near pistol) or, for ECHO aiming level,
 ##   holds its own pistol out, firing every other shot; every shot kicks the upper body
 ##   and the firing arm back (more for charged shots), a held charge trembles.
+##   The stance shows for this character's own shots: a visual that comes in on a tag
+##   while the partner's shot timer still runs (or a charge is held) does not take it.
 ##   Slashes (SABLE, Brave IX): "slash1/2/3", "slash_air", "slash_dash", "slash_wall"
-##   and "crouch_slash" play by swing progress (PROGRESS_ANIMS); the blade angle eases
-##   through anticipation, strike and follow-through (_swing_angle_at); the crouch
-##   slash turns the sword arm round flat along the floor (a horizontal sweep seen from
-##   the side, _sweep_angle_at) with its trail.
+##   and "crouch_slash" play by swing progress (PROGRESS_ANIMS) while the body can play
+##   them (_slash_fits: the spin in the air, the ground cuts on the floor, the wall cut
+##   on the wall; otherwise the body does what it is doing and the arm follows the
+##   blade); the blade angle eases through anticipation, strike and follow-through
+##   (_swing_angle_at); the crouch slash turns the sword arm round flat along the floor
+##   (a horizontal sweep seen from the side, _sweep_angle_at) with its trail. After a
+##   slash, from one chained combo cut into the next and out of a shooting stance, the
+##   body recovers: every part eases from where it was drawn into the pose that follows
+##   (_recover(), _snapshot(), RECOVER); shots, new slashes and hits cut straight in.
 ##   Shot anchors (shoulder_right / muzzle_right / pistol_tip) come from the tables of
-##   the frame shown; the run-time kick, tremor and head aim are drawn only.
+##   the frame shown; the run-time kick, tremor, head aim and recovery are drawn only.
 ##
 ## `player` can be the real player or a preview puppet with the same fields.
 
@@ -108,9 +115,9 @@ const TREMOR := [0.0, 0.1, 0.2]
 const HEAD_AIM := 0.5
 const HEAD_AIM_UP := -0.5
 const HEAD_AIM_DOWN := 0.3
-## ECHO's pistol arm aimed steeper than this (up) is drawn behind the head, so the
-## raised arm never covers the face.
-const ARM_BEHIND_HEAD := -1.05
+## ECHO's pistol arm aimed steeper than this (up or diagonally up) is drawn behind the
+## head, so the raised arm never covers the face.
+const ARM_BEHIND_HEAD := -0.6
 ## ECHO's far arm holds its own pistol out (and fires every other shot) while the aim
 ## is within this of level; otherwise its hand grips under the near pistol.
 const LEVEL_AIM := 0.2
@@ -127,6 +134,19 @@ const THRUST_OUT := 2.5
 ## Brave IX's beam blade: length past the fist (units) and widths of its glow and core.
 const BEAM_LEN := 31.0
 const BEAM_W := [3.2, 1.6, 0.7]
+## Recovery after a slash (seconds per slash animation): the body eases from its last
+## slash pose into what follows (idle, the held crouch, a run, the dash brake...), the
+## combo finisher longest. A combo cut chained into the next eases into it in
+## CHAIN_BLEND. Hit poses and forced animations cut straight in.
+const RECOVER := {"slash1": 0.15, "slash2": 0.15, "slash3": 0.24, "slash_air": 0.12, "slash_dash": 0.18,
+		"slash_wall": 0.12, "crouch_slash": 0.15}
+const CHAIN_BLEND := 0.06
+## Out of a shooting stance the weapon comes down and the body straightens in this
+## long (seconds); into one it cuts at once (the shot is instant).
+const STANCE_BLEND := 0.1
+## A recovery whose start differs from its target by more than this torso turn (rad: the
+## air spin landing upside down) cuts instead: parts eased one by one would fold.
+const RECOVER_MAX_TURN := 1.2
 
 static var _sheets := {}
 static var _rigs := {}
@@ -217,8 +237,26 @@ var _kick_t := 99.0
 var _kick_level := 0
 var _kick_hand := 0
 var _kick_prev := 0.0
-## The visual was benched (another party member's) last frame.
+## The visual was benched (another party member's) last frame; it has been the active
+## one at least once.
 var _benched := false
+var _seen := false
+## The shoot timer running when this visual came in on a tag is the partner's: no
+## stance for it until this character fires (or it runs out). _inherit_st: its value
+## last frame.
+var _inherited := false
+var _inherit_st := 0.0
+## Recovery (see the header): each part's transform as drawn when it began (texels of
+## the rig group; _snap_on: the part showed), time into it and its length (0: none).
+var _snap_pos := PackedVector2Array()
+var _snap_rot := PackedFloat32Array()
+var _snap_scale := PackedVector2Array()
+var _snap_skew := PackedFloat32Array()
+var _snap_on := PackedByteArray()
+var _blend_t := 0.0
+var _blend_len := 0.0
+## How far the recovery is this frame (1 = the new pose as it is).
+var _blend_w := 1.0
 ## Set from outside: "warp_in" when a stage starts, "victory" on mission complete.
 var force_anim := "":
 	set(value):
@@ -441,6 +479,7 @@ func _use_variant(v: String) -> void:
 		_mini.scale = Vector2.ONE * (_texels / float(ex.get("density", 2.0)))
 	_mat.set_shader_parameter("clip_below", CLIP_BELOW * _texels)
 	_armed = false
+	_blend_len = 0.0
 	_reorder()
 
 
@@ -484,10 +523,17 @@ func _process(delta: float) -> void:
 	if _benched:
 		_benched = false
 		_resync(p)
+	elif not _seen:
+		# First frame on screen. A party's other member is made on its first tag, and the
+		# shot timer it finds may be the partner's (a party player has a `visual`).
+		_sync_shots(p, p.get("visual") != null)
+	_seen = true
+	_watch_inherited(p)
 	_f = p.visual_facing()
 	_rig.scale = Vector2(_f, 1.0) / _texels
 	var prev := anim
 	_pick(p, delta)
+	_blend_t += delta
 	_motion(p, delta)
 	_apply()
 	_tint(p)
@@ -501,14 +547,38 @@ func _process(delta: float) -> void:
 ## replaying a landing, the warp beam or a muzzle flash nobody fired.
 func _resync(p) -> void:
 	_was_floor = p.is_on_floor()
-	_prev_shoot = float(_field(p, "shoot_pose_timer", 0.0))
-	_kick_prev = _prev_shoot
-	_kick_t = 99.0
-	_prev_charge = p.charge_level()
+	_sync_shots(p, true)
 	if force_anim == "warp_in":
 		force_anim = ""
 	_rig.visible = true
-	_play(_base_name(anim) if not anim in ["land", "run_start", "dash_start", "dash_end"] else "idle")
+	# No animation to carry on from: _pick() starts straight on what the player is doing
+	# (no run start, dash brake or landing clip, no shooting stance left over).
+	anim = ""
+	_anim_t = 0.0
+	_blend_len = 0.0
+
+
+## Takes the player's shot bookkeeping as it is now, so nothing fired before this frame
+## kicks or flashes. `tagged`: a running shot timer is the partner's (_inherited).
+func _sync_shots(p, tagged: bool) -> void:
+	var st := float(_field(p, "shoot_pose_timer", 0.0))
+	_prev_shoot = st
+	_kick_prev = st
+	_kick_t = 99.0
+	_prev_charge = p.charge_level()
+	_inherited = tagged and st > 0.0
+	_inherit_st = st
+
+
+## A partner's shot timer stops counting as soon as this character fires (the timer
+## jumps up) or it runs out.
+func _watch_inherited(p) -> void:
+	if not _inherited:
+		return
+	var st := float(_field(p, "shoot_pose_timer", 0.0))
+	if st <= 0.0 or st > _inherit_st + 0.01:
+		_inherited = false
+	_inherit_st = st
 
 
 ## The animation a shooting stance is built on ("run_shoot" -> "run").
@@ -544,7 +614,7 @@ func _pick(p, delta: float) -> void:
 	elif special == "skybreaker":
 		base = "dive_rise" if p.special_phase == 0 else "dive"
 	elif blade != null and int(blade.swing) != SW_NONE and not blade.get("low") == true \
-			and _anims.has(PROGRESS_ANIMS.get(int(blade.swing), "")):
+			and _anims.has(PROGRESS_ANIMS.get(int(blade.swing), "")) and _slash_fits(p, int(blade.swing), on_floor):
 		# The slash of this swing, frame by swing progress (_apply()).
 		base = PROGRESS_ANIMS[int(blade.swing)]
 		_progress = _swing_k(blade)
@@ -584,14 +654,16 @@ func _pick(p, delta: float) -> void:
 	elif absf(p.velocity.x) > 1.0:
 		base = "run"
 	# 32-bit style transition clips: run / dash start, dash brake, landing. Decided on
-	# the base animations: a shooting stance runs on its base's clock.
+	# the base animations: a shooting stance runs on its base's clock, and a dash slash
+	# is part of the dash (no new push-off after it, the brake when it stops).
 	var next := base
 	var anims: Dictionary = _anims
-	if base == "dash" and not cur in ["dash", "dash_start"] and anims.has("dash_start"):
+	var dashing := cur in ["dash", "dash_start", "slash_dash"]
+	if base == "dash" and not dashing and anims.has("dash_start"):
 		next = "dash_start"
 	elif base == "run" and cur in ["idle", "dash_end"] and anims.has("run_start"):
 		next = "run_start"
-	elif base == "idle" and cur in ["dash", "dash_start"] and on_floor and anims.has("dash_end"):
+	elif base == "idle" and dashing and on_floor and anims.has("dash_end"):
 		next = "dash_end"
 	elif base == "idle" and landed:
 		next = "land"
@@ -603,6 +675,7 @@ func _pick(p, delta: float) -> void:
 		next += SHOOT
 	if next != anim:
 		var was := cur
+		_recover(was, next)
 		if _base_name(next) == cur:
 			# Into or out of the shooting stance: same frames, keep the step.
 			anim = next
@@ -623,18 +696,73 @@ func _pick(p, delta: float) -> void:
 		_anim_t = minf(_anim_t, 1.5 / float(anims.hurt.fps))
 
 
-## True while the shooting stance shows: IX shooting or holding a charge (not while
-## the Brave blade swings), ECHO shooting in its own body.
+## Starts the recovery when the animation goes from `was` (a base name; `anim` still the
+## old one) to `next`: out of a slash into anything but a hit pose, from one combo cut
+## into the next, out of a shooting stance (the weapon lowered, STANCE_BLEND). A hit
+## pose, a shooting stance or a new slash cuts straight in, ending any recovery.
+func _recover(was: String, next: String) -> void:
+	if _rigdata.is_empty():
+		return
+	var shooting := anim.ends_with(SHOOT)
+	if next in NO_WEAPON_ARM or (next.ends_with(SHOOT) and not shooting) or (RECOVER.has(next) and not RECOVER.has(was)):
+		_blend_len = 0.0
+		return
+	if RECOVER.has(was) and next != was:
+		_snapshot(CHAIN_BLEND if RECOVER.has(next) else float(RECOVER[was]))
+	elif shooting and not next.ends_with(SHOOT):
+		_snapshot(STANCE_BLEND)
+
+
+## Keeps every part's transform as drawn now; the next `len` seconds ease from it.
+func _snapshot(len: float) -> void:
+	var n := _parts.size()
+	_snap_pos.resize(n)
+	_snap_rot.resize(n)
+	_snap_scale.resize(n)
+	_snap_skew.resize(n)
+	_snap_on.resize(n)
+	for i in n:
+		var s := _parts[i]
+		_snap_pos[i] = s.position
+		_snap_rot[i] = s.rotation
+		_snap_scale[i] = s.scale
+		_snap_skew[i] = s.skew
+		_snap_on[i] = 1 if s.visible else 0
+	_blend_t = 0.0
+	_blend_len = len
+
+
+## Whether the body can play a swing's slash animation: the air spin only in the air,
+## the wall cut only on the wall, the ground cuts (combo, counter, dash) only on the
+## floor. Landed mid-spin, stepped off a ledge mid-combo or off the wall, the body plays
+## what it is doing and the sword arm keeps following the blade.
+static func _slash_fits(p, swing: int, on_floor: bool) -> bool:
+	match swing:
+		SW_AIR:
+			return not on_floor
+		SW_WALL:
+			return p.is_wall_sliding()
+	return on_floor
+
+
+## True while the shooting stance shows: IX shooting or charging (from the press to the
+## release; not while the Brave blade swings), ECHO shooting in its own body. A shot
+## timer inherited on a tag does not count (_inherited).
 func _stance(p) -> bool:
 	match _arm_name:
 		"buster":
 			var blade = _attack()
 			if blade != null and int(blade.swing) != SW_NONE:
 				return false
-			return p.shoot_pose_timer > 0.0 or p.charge_level() > 0
+			return _own_shot(p) or _field(p, "charging", false) or p.charge_level() > 0
 		"pistol":
-			return p.shoot_pose_timer > 0.0 and not _field(p, "mini", false)
+			return _own_shot(p) and not _field(p, "mini", false)
 	return false
+
+
+## The shoot timer runs for a shot this character fired.
+func _own_shot(p) -> bool:
+	return float(_field(p, "shoot_pose_timer", 0.0)) > 0.0 and not _inherited
 
 
 ## Swing progress 0..1 of a saber attack.
@@ -644,6 +772,7 @@ static func _swing_k(atk) -> float:
 
 ## Stage start (beam in, then "warp_in") and mission complete ("victory").
 func _pick_forced(p, delta: float, on_floor: bool) -> void:
+	_blend_len = 0.0
 	if force_anim == "warp_in":
 		_warp_t += delta
 		_rig.visible = _warp_t >= BEAM_TIME
@@ -746,6 +875,7 @@ func _apply_rig(is_mini: bool, armed: bool) -> void:
 		_reorder()
 	var row: Array = _cur.frames[frame]
 	var k := _texels
+	_blend_w = _recovery(row)
 	# Upper body: recoil (turned back about the pelvis, shifted back) and charge tremor.
 	var body := Transform2D.IDENTITY
 	var kick := _kick_amount() if stance else 0.0
@@ -805,6 +935,21 @@ func _apply_rig(is_mini: bool, armed: bool) -> void:
 		_pose_far_arm(body, sh, ang, kick)
 
 
+## How far the recovery is (1: none running): eased out, fast at first and settling
+## into the new pose. One whose torso would have to turn further than RECOVER_MAX_TURN
+## (landing in the middle of the air spin) is dropped: the new pose cuts in.
+func _recovery(row: Array) -> float:
+	if _blend_len <= 0.0 or _blend_t >= _blend_len or _snap_on.size() != _parts.size():
+		_blend_len = 0.0
+		return 1.0
+	if _torso_part >= 0 and _snap_on[_torso_part] == 1 \
+			and absf(angle_difference(_snap_rot[_torso_part], float(row[_torso_part][2]))) > RECOVER_MAX_TURN:
+		_blend_len = 0.0
+		return 1.0
+	var u := _blend_t / _blend_len
+	return 1.0 - (1.0 - u) * (1.0 - u)
+
+
 ## A frame anchor table entry ([x, y] per frame) as a Vector2.
 func _anchor(table: Array) -> Vector2:
 	var at: Array = table[frame]
@@ -821,6 +966,11 @@ func _place_xf(i: int, xf: Transform2D) -> void:
 		return
 	var s := _parts[i]
 	s.transform = Transform2D(xf.x, xf.y, xf.origin * _texels)
+	if _blend_w < 1.0 and _snap_on[i] == 1:
+		s.position = _snap_pos[i].lerp(s.position, _blend_w)
+		s.rotation = lerp_angle(_snap_rot[i], s.rotation, _blend_w)
+		s.scale = _snap_scale[i].lerp(s.scale, _blend_w)
+		s.skew = lerpf(_snap_skew[i], s.skew, _blend_w)
 
 
 ## The far arm while shooting: ECHO aiming level holds its own pistol out along the aim
@@ -894,16 +1044,24 @@ static func _sweep_xf(shoulder: Vector2, phi: float) -> Transform2D:
 
 ## Puts part `i` with its pivot on `at` (texels of the rig group), turned by `rot` and
 ## scaled by `sc`. Pixel art keeps the texel grid of the old frame sheets: an almost
-## unturned part is drawn unturned with its rect on whole texels.
+## unturned part is drawn unturned with its rect on whole texels. During a recovery the
+## part is eased from where it was drawn when it began (_blend_w).
 func _place_part(i: int, at: Vector2, rot: float, sc: float) -> void:
 	var s := _parts[i]
-	if _pixel and absf(rot) < PIXEL_SNAP_ROT and is_equal_approx(sc, 1.0):
+	var scale := Vector2(sc, sc)
+	var skew := 0.0
+	if _blend_w < 1.0 and _snap_on[i] == 1:
+		at = _snap_pos[i].lerp(at, _blend_w)
+		rot = lerp_angle(_snap_rot[i], rot, _blend_w)
+		scale = _snap_scale[i].lerp(scale, _blend_w)
+		skew = lerpf(_snap_skew[i], 0.0, _blend_w)
+	elif _pixel and absf(rot) < PIXEL_SNAP_ROT and is_equal_approx(sc, 1.0):
 		rot = 0.0
 		at = (at - _pivots[i]).round() + _pivots[i]
 	s.position = at
 	s.rotation = rot
-	s.scale = Vector2(sc, sc)
-	s.skew = 0.0
+	s.scale = scale
+	s.skew = skew
 
 
 ## Look-dev and tests: poses frame `f` of the variant worn right now, with the weapon
@@ -916,6 +1074,7 @@ func pose_frame(f: int, armed := false, angle := 0.0) -> int:
 	_arm_angle = angle
 	_sweep = -1.0
 	_reach = 0.0
+	_blend_len = 0.0
 	_apply_rig(false, armed)
 	var shown := 0
 	for s in _parts:
@@ -974,7 +1133,7 @@ func _arm_shown() -> bool:
 			if blade != null and int(blade.swing) != SW_NONE:
 				_arm_angle = SWEEP_TILT if blade.get("low") == true else _swing_angle(blade)
 				return true
-			return p.shoot_pose_timer > 0.0 or p.charge_level() > 0
+			return _stance(p)
 		"saber":
 			var atk = _attack()
 			if atk == null or atk.swing == SW_NONE:
@@ -1032,17 +1191,19 @@ static func _swing_angle_at(swing: int, k: float) -> float:
 
 
 ## Swing easing (0 at the start, 1 at the end of the arc): anticipation pulls the blade
-## a little back (k < 0.16), the strike covers nearly all of the arc while the hitbox
-## is live (saber_attack.gd: 0.2..0.75), follow-through settles into the end.
+## a little back (k < 0.08), the strike is under way and trailing when the hitbox goes
+## live (saber_attack.gd: 0.2..0.75) and covers most of the arc inside it,
+## follow-through settles into the end (the body's slash animation winds up and
+## recovers round it).
 static func swing_ease(k: float) -> float:
-	if k < 0.16:
-		return -0.06 * sin(k / 0.16 * PI * 0.5)
-	if k < 0.58:
-		var u := (k - 0.16) / 0.42
-		return lerpf(-0.06, 0.94, u * u * (3.0 - 2.0 * u))
-	if k < 0.8:
-		var u := (k - 0.58) / 0.22
-		return lerpf(0.94, 1.0, 1.0 - (1.0 - u) * (1.0 - u))
+	if k < 0.08:
+		return -0.05 * sin(k / 0.08 * PI * 0.5)
+	if k < 0.5:
+		var u := (k - 0.08) / 0.42
+		return lerpf(-0.05, 0.95, u * u * (3.0 - 2.0 * u))
+	if k < 0.75:
+		var u := (k - 0.5) / 0.25
+		return lerpf(0.95, 1.0, 1.0 - (1.0 - u) * (1.0 - u))
 	return 1.0
 
 
@@ -1067,13 +1228,16 @@ static func _thrust_reach(k: float) -> float:
 func _effects(p, delta: float, prev_anim: String) -> void:
 	_fx_clock += delta
 	var on_floor: bool = p.is_on_floor()
-	if anim in ["dash", "dash_start"] and on_floor and _fx_clock >= 0.07:
+	# Decided on the base animations: the shooting stances and the dash slash raise the
+	# same smoke and dust as what they are built on.
+	var base := _base_name(anim)
+	if base in ["dash", "dash_start", "slash_dash"] and on_floor and _fx_clock >= 0.07:
 		_fx_clock = 0.0
 		_spawn("dash_smoke", Vector2(-9.0 * _f, -6.0), true)
 	elif p.is_wall_sliding() and _fx_clock >= 0.1:
 		_fx_clock = 0.0
 		_spawn("wall_spark", Vector2(-8.0 * _f, -10.0), true)
-	if anim == "land" and prev_anim != "land":
+	if base == "land" and _base_name(prev_anim) != "land":
 		_spawn("land_dust", Vector2(0, -5.0), true)
 	if _arm_name == "buster":
 		var st: float = p.shoot_pose_timer
@@ -1703,7 +1867,10 @@ func _saber_trail(atk) -> void:
 	_crescent(c, a0 + sweep * 0.3, a1, radius - 1.0, width * 0.4, Color(ramp[2], 0.9 * fade))
 	_crescent(c, a0 + sweep * 0.2, a1, radius, 3.0, Color(ramp[3], 0.95 * fade))
 	var d1 := Vector2(cos(a1) * _f, sin(a1))
-	_front.draw_line((c + d1 * (radius - width)).round(), (c + d1 * radius).round(), Color(ramp[3], fade), 1.0)
+	# The white edge along the blade stops where the blade is cut (under the feet).
+	var edge := above_floor(c + d1 * (radius - width), c + d1 * radius)
+	if not edge.is_empty():
+		_front.draw_line((edge[0] as Vector2).round(), (edge[1] as Vector2).round(), Color(ramp[3], fade), 1.0)
 	var tip := c + d1 * radius
 	# Sparkles riding the arc.
 	for i in 5:
@@ -1836,11 +2003,15 @@ func _sweep_band(sh: Vector2, a0: float, a1: float, r_out: float, r_in: float) -
 
 
 ## Brave IX's beam saber: a blade of light from the fist along the arm as drawn (also
-## swept flat in the crouch slash), glow, body and white core.
+## swept flat in the crouch slash), glow, body and white core. Cut where the figure is
+## (CLIP_BELOW under the feet), like SABLE's drawn blade.
 func _brave_beam(atk) -> void:
 	var ramp: Array = ArmorFx.saber(int(atk.style))
-	var root := _mirror(_drawn.fist)
-	var tip := _mirror(_drawn.beam)
+	var cut := above_floor(_mirror(_drawn.fist), _mirror(_drawn.beam), float(BEAM_W[0]) * 0.6)
+	if cut.is_empty():
+		return
+	var root: Vector2 = cut[0]
+	var tip: Vector2 = cut[1]
 	if root.distance_to(tip) < 1.0:
 		return
 	var dir := (tip - root).normalized()
@@ -1851,6 +2022,17 @@ func _brave_beam(atk) -> void:
 		_front.draw_colored_polygon(PackedVector2Array([root + nrm * w * 0.7, tip - dir * w + nrm * w * 0.5,
 				tip + dir * w * 0.6, tip - dir * w - nrm * w * 0.5, root - nrm * w * 0.7]), col)
 	_glint(_front, root, 1.5, Color(ramp[3], 0.9))
+
+
+## The segment a -> b (local) cut where the figure is cut, CLIP_BELOW under the feet
+## (less `margin` for a shape drawn round it): [a, b'] or [] when it starts below.
+static func above_floor(a: Vector2, b: Vector2, margin := 0.0) -> Array:
+	var y := CLIP_BELOW - margin
+	if a.y >= y:
+		return []
+	if b.y > y:
+		b = a + (b - a) * ((y - a.y) / (b.y - a.y))
+	return [a, b]
 
 
 ## Parry window: a guard arc in the style colour with a glint running along it.

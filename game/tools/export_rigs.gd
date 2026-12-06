@@ -325,10 +325,11 @@ func _stance_frames(model, v: String, frames: Array) -> Array:
 
 
 ## Grip of the far hand while shooting, in world units from the fist (weapon arm at
-## aim angle 0): the buster is held from below, the far hand cupped under the fist and
-## wrist (low enough to show under the forearm, which crosses the chest); ECHO's near
-## pistol is gripped under the hand.
-const BRACE := {"buster": Vector2(0.3, 3.0), "pistol": Vector2(-0.4, 2.0)}
+## aim angle 0): the buster is held from below at the wrist, the far hand cupped under
+## it just behind the fist (its drawn fist reaches past the grip, so a grip further out
+## reads as a second arm pointing ahead; low enough to show under the forearm, which
+## crosses the chest); ECHO's near pistol is gripped under the hand.
+const BRACE := {"buster": Vector2(-1.5, 1.8), "pistol": Vector2(-0.4, 2.0)}
 
 
 ## The far arm posed at run time while shooting (sprite_visual.gd): null for a variant
