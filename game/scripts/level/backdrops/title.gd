@@ -28,7 +28,8 @@ func build() -> void:
 func _paint_stars(b: Batch, star_seed: int) -> void:
 	var rng := RandomNumberGenerator.new()
 	rng.seed = star_seed
-	stars(b, rng, 45, Rect2(0, 0, W, 170), Color("c8d8ff"), 0.25, 0.8)
+	var area := sky_area(170.0)
+	stars(b, rng, scaled(45, area, Rect2(0, 0, W, 170)), area, Color("c8d8ff"), 0.25, 0.8)
 
 
 ## Point on the ring ellipse at angle a (0 = right, PI/2 = nearest / lowest).
@@ -66,8 +67,10 @@ func _paint_ring_back(b: Batch) -> void:
 
 
 func _paint_planet(b: Batch) -> void:
-	var x := 0.0
-	while x < W:
+	# Across the whole view (a wider window shows more of the disc on both sides).
+	var view := cover()
+	var x := floorf(view.position.x / 2.0) * 2.0
+	while x < view.end.x:
 		var dx := x + 1.0 - PLANET_C.x
 		if absf(dx) < PLANET_R:
 			var y := roundf(PLANET_C.y - sqrt(PLANET_R * PLANET_R - dx * dx))
@@ -90,7 +93,7 @@ func _paint_planet(b: Batch) -> void:
 	for a in [0.55, 1.25, 2.1, 2.7]:
 		var top := _ring(a)
 		var base := Vector2(top.x - 10.0, PLANET_C.y - sqrt(maxf(PLANET_R * PLANET_R - pow(top.x - 10.0 - PLANET_C.x, 2), 0.0)))
-		if base.y < H:
+		if base.y < view.end.y:
 			b.line(base.round(), top.round(), Color("3de0ee", 0.16))
 
 

@@ -33,7 +33,8 @@ func animate(delta: float) -> void:
 
 func _paint_strata(b: Batch) -> void:
 	var tones := [Color("120f0c"), Color("17130f"), Color("100d0b"), Color("1a1510"), Color("14100d")]
-	var y := -30.0
+	# From well above the design screen: a taller view shows more wall at the top.
+	var y := -70.0
 	var i := 0
 	while y < BOTTOM:
 		var thick := 28.0 + 12.0 * sin(i * 1.9)
@@ -44,8 +45,8 @@ func _paint_strata(b: Batch) -> void:
 	# Mineral specks.
 	var rng := RandomNumberGenerator.new()
 	rng.seed = 61
-	for k in 60:
-		b.rect(Rect2(roundf(rng.randf_range(0, FAR_W)), roundf(rng.randf_range(0, 210)), 1, 1),
+	for k in 80:
+		b.rect(Rect2(roundf(rng.randf_range(0, FAR_W)), roundf(rng.randf_range(-40, 240)), 1, 1),
 				Color("3a2e22", rng.randf_range(0.4, 0.8)))
 	# Rail tunnel: a dark slot with a dotted line of lights.
 	b.rect(Rect2(0, RAIL_Y - 9.0, FAR_W, 14), Color("0c0a08"))
@@ -81,7 +82,7 @@ func _paint_pillars(b: Batch) -> void:
 		b.line(Vector2(px + 20, 30), Vector2(px + 120, 8), shadow, 2.0)
 		b.line(Vector2(px + 236, 30), Vector2(px + 136, 8), shadow, 2.0)
 		var y := 40.0
-		while y < 220.0:
+		while y < BOTTOM:
 			b.rect(Rect2(px + 4, y, 12, 1), shadow)  # form-work seams
 			y += 36.0
 

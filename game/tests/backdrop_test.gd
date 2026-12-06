@@ -1,13 +1,20 @@
 extends SceneTree
 ## Stage backdrop tests (scripts/level/backdrop_set.gd + scripts/level/backdrops/):
 ## every theme builds a sky and parallax layers, theme switching is a no-op when
-## unchanged and leaks no nodes, lightning obeys flashes_enabled, and the
-## per-frame process / redraw cost stays small.
+## unchanged and leaks no nodes, lightning obeys flashes_enabled, the per-frame
+## process / redraw cost stays small, and every theme fills the live view: the
+## 384 x 241 fullscreen view of the target (simulated by resizing the headless root)
+## as well as 384 x 216, with and without a stage camera, following view changes.
 ## Run: godot --headless --fixed-fps 60 --path game -s res://tests/backdrop_test.gd
+## (also passes with `-- --view=2940x1846`, which runs every check in the taller view).
 
 const BackdropSet = preload("res://scripts/level/backdrop_set.gd")
 const Painter = preload("res://scripts/level/backdrops/painter.gd")
 const Level = preload("res://scripts/level/level.gd")
+const GameView = preload("res://scripts/autoload/game.gd")
+const ThemeBase = preload("res://scripts/level/backdrops/theme_base.gd")
+const DepthProps = preload("res://scripts/level/backdrops/depth_props.gd")
+const Batch = preload("res://scripts/level/backdrops/batch.gd")
 
 const DT := 1.0 / 60.0
 ## Per-frame budgets (generous; typical numbers are printed in the cost table).
@@ -29,6 +36,8 @@ func _run_all() -> void:
 	await test_switching()
 	await test_flashes()
 	await test_cost()
+	await test_live_view()
+	test_edge_on_props()
 	print("\n%d passed, %d failed" % [_pass, _fail])
 	quit(1 if _fail > 0 else 0)
 
@@ -202,6 +211,156 @@ func test_cost() -> void:
 				% [id, process_usec, redraws, draw_usec])
 	bs.queue_free()
 	await _frames(2)
+
+
+## Every theme in the 384 x 241 view of a 2940 x 1846 fullscreen window and back in a
+## 16:9 one: the sky covers the whole view with its design rows where the layers are,
+## the layers sit at the bottom of the view under a stage camera (the stage floor keeps
+## its place relative to the horizons) and centred without one (title, menus), and
+## everything follows a view change made while the theme is shown.
+func test_live_view() -> void:
+	var keep_size := root.size
+	var keep_aspect := root.content_scale_aspect
+	root.content_scale_aspect = Window.CONTENT_SCALE_ASPECT_EXPAND
+	root.size = Vector2i(2940, 1846)
+	await _frames(2)
+	var tall := Vector2(384, 241)
+	var extra := tall.y - 216.0
+	_check(GameView.view_size() == tall and GameView.frame_offset() == Vector2(0, 12),
+			"a 2940x1846 window gives the 384x241 view (headless root resized)")
+	var world := Node2D.new()
+	root.add_child(world)
+	var bs = BackdropSet.new()
+	world.add_child(bs)
+	await _frames(2)
+	var no_cam := []
+	for id in BackdropSet.THEMES:
+		bs.set_theme(id)
+		await _frames(2)
+		var th = bs.current()
+		if not _fills(th, tall, GameView.frame_offset()):
+			no_cam.append(id)
+		for l in _layers(th):
+			# (scroll_offset.x is an autoscrolling layer's own drift)
+			if l.screen_offset != Vector2.ZERO or l.scroll_offset.y != 0.0:
+				no_cam.append(id + " layers")
+				break
+	_check(no_cam.is_empty(), "no camera (title, menus): every sky covers 384x241, design rows centred like"
+			+ " the menus' frame (%s)" % str(no_cam))
+
+	# A stage camera at the bottom of a 20-row stage (its bottom edge at y 320).
+	var cam := Camera2D.new()
+	cam.process_callback = Camera2D.CAMERA2D_PROCESS_PHYSICS  # as main.gd's (interpolated)
+	cam.position = Vector2(900, 320.0 - tall.y * 0.5)
+	world.add_child(cam)
+	cam.make_current()
+	var cam_bad := []
+	for id in BackdropSet.THEMES:
+		if id == "title":
+			continue
+		bs.set_theme(id)
+		await _frames(3)
+		var th = bs.current()
+		var ok: bool = _fills(th, tall, Vector2(0, extra))
+		for l in _layers(th):
+			# Where the layer's local origin lands on screen: `extra` units down, so the
+			# design screen's bottom edge is the view's; its content reaches below it.
+			var y0: float = l.get_global_transform_with_canvas().origin.y
+			ok = ok and absf(y0 - extra) < 1.0 and y0 + ThemeBase.BOTTOM > tall.y + 40.0
+		var props = th.get_node_or_null("DepthProps")
+		ok = ok and (props == null or props.triangles > 0)
+		if not ok:
+			cam_bad.append(id)
+	_check(cam_bad.is_empty(), "stage camera: sky covers 384x241, layers anchored to the view's bottom edge"
+			+ " and reaching below it, 2.5D props drawn (%s)" % str(cam_bad))
+
+	# The view changes while a theme is shown (fullscreen toggled in OPTIONS).
+	bs.set_theme("pulse_cicada")
+	await _frames(3)
+	var th = bs.current()
+	var follow_bad := []
+	root.size = Vector2i(1536, 864)
+	cam.position.y = 320.0 - 108.0  # the camera's bottom edge stays on the stage's bottom
+	await _frames(2)
+	if GameView.view_size() != Vector2(384, 216) or not _fills(th, Vector2(384, 216), Vector2.ZERO):
+		follow_bad.append("sky at 16:9")
+	# The camera (physics-interpolated) scrolls on physics ticks.
+	for i in 4:
+		await physics_frame
+	await process_frame
+	for l in _layers(th):
+		if absf(l.get_global_transform_with_canvas().origin.y) >= 1.0:
+			follow_bad.append("layers at 16:9")
+			break
+	if not _flash_covers(th, Vector2(384, 216)):
+		follow_bad.append("flash at 16:9")
+	root.size = Vector2i(2940, 1846)
+	await _frames(2)
+	if not _fills(th, tall, Vector2(0, extra)) or not _flash_covers(th, tall):
+		follow_bad.append("sky / flash back at 2940x1846")
+	# The camera goes (back to the title or a menu): the layers drop its offset.
+	cam.queue_free()
+	await _frames(3)
+	for l in _layers(th):
+		if l.screen_offset != Vector2.ZERO or l.scroll_offset.y != 0.0:
+			follow_bad.append("stale camera offset")
+			break
+	if not _fills(th, tall, GameView.frame_offset()):
+		follow_bad.append("sky after the camera")
+	_check(follow_bad.is_empty(), "16:9 <-> 2940x1846 while shown: sky, layers and the lightning flash follow;"
+			+ " without the camera the layers drop its offset (%s)" % str(follow_bad))
+
+	world.queue_free()
+	root.size = keep_size
+	root.content_scale_aspect = keep_aspect
+	await _frames(2)
+
+
+## A prop seen edge-on (the camera's centre a hair past its side face) is a flat quad
+## in the batch; draw_colored_polygon had to triangulate it ("Invalid polygon data").
+func test_edge_on_props() -> void:
+	var props := DepthProps.new()
+	props.style = DepthProps.PRESETS.training
+	var flat := 0
+	var tris := 0
+	var cx := 523.37
+	for gap in [1e-7, 1e-5, 1e-3]:
+		var b := Batch.new()
+		var box := {"i": 3, "x0": cx - 30.0, "x1": cx - gap, "h": 150.0, "z": 40.0, "d": 30.0}
+		props._box(b, box, cx, 96.0, 135.0, Vector2(cx - 192.0, 13.5), 192.0)
+		tris += b.size()
+		var pts: PackedVector2Array = b.points
+		if pts.size() >= 4 and absf(pts[0].x - pts[3].x) < 0.01:
+			flat += 1
+	props.free()
+	_check(tris > 0 and flat == 3, "2.5D props: an edge-on side face is a flat quad, no polygon (%d triangles)"
+			% tris)
+
+
+## The theme's sky covers `view` and its design rows start `shift` units down: the
+## gradient shows its first stop there and its last one 216 units below (and the end
+## colours beyond).
+func _fills(th, view: Vector2, shift: Vector2) -> bool:
+	var rect: TextureRect = th._sky_rect
+	var r := Rect2(rect.position, rect.size)
+	if not r.encloses(Rect2(Vector2.ZERO, view)) or th._sky_art.position != shift:
+		return false
+	var g: Gradient = th._sky_tex.gradient
+	var stops: Array = th._sky_stops
+	var top := (shift.y - r.position.y) / r.size.y
+	var bottom := (shift.y + 216.0 - r.position.y) / r.size.y
+	return (g.sample(top).is_equal_approx(stops[0][1]) and g.sample(bottom).is_equal_approx(stops[-1][1])
+			and g.sample(0.0).is_equal_approx(stops[0][1]) and g.sample(1.0).is_equal_approx(stops[-1][1]))
+
+
+## pulse_cicada's lightning flash (in the sky's art node) covers the whole view.
+func _flash_covers(th, view: Vector2) -> bool:
+	var flash: ColorRect = th._flash
+	return Rect2(flash.position + th._sky_art.position, flash.size).encloses(Rect2(Vector2.ZERO, view))
+
+
+func _layers(th) -> Array:
+	return th.get_children().filter(func(n): return n is Parallax2D)
 
 
 # --- helpers ---------------------------------------------------------------------------

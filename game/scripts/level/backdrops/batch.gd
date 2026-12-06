@@ -29,6 +29,12 @@ func quad(a: Vector2, b: Vector2, c: Vector2, d: Vector2, color: Color) -> void:
 	indices.append_array(PackedInt32Array([i, i + 1, i + 2, i, i + 2, i + 3]))
 
 
+## Triangle a-b-c (no triangulation, so a flat one is simply invisible).
+func tri(a: Vector2, b: Vector2, c: Vector2, color: Color) -> void:
+	var i := _add([a, b, c], color)
+	indices.append_array(PackedInt32Array([i, i + 1, i + 2]))
+
+
 ## Pixel line between pixel coordinates (like draw_line without antialiasing).
 func line(a: Vector2, b: Vector2, color: Color, width := 1.0) -> void:
 	var d := b - a

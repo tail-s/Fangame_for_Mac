@@ -1,6 +1,10 @@
 extends CanvasLayer
 ## In-stage HUD: HP and core gauges, equipped-part chips, boss gauge, centre
 ## message, short toasts, control hints and the F1 debug readout.
+## Pinned to the real edges of the live view (Game.view_size(): 384 x 241 in
+## fullscreen on the target, 384 x 216 in a 16:9 window): gauges top-left, boss gauge
+## top-right, the hint line, help line and clock at the bottom edge. _layout() runs
+## again on Game.view_changed.
 
 const ArmorData = preload("res://scripts/armor/armor_data.gd")
 const PixelArt = preload("res://scripts/fx/pixel_art.gd")
@@ -90,9 +94,28 @@ func _ready() -> void:
 	_help.text = help_text()
 	_debug = _label(8, Vector2(236, 4), Vector2(144, 40), HORIZONTAL_ALIGNMENT_LEFT)
 	_debug.visible = false
+	_layout()
+	Game.view_changed.connect(_layout)
 	var tween := create_tween()
 	tween.tween_interval(10.0)
 	tween.tween_property(_help, "modulate:a", 0.0, 1.0)
+
+
+## Places everything against the live view's edges (the numbers in _ready are the
+## 384 x 216 layout this reproduces).
+func _layout() -> void:
+	var v := Game.view_size()
+	_gauges.size = v
+	_msg.position = Vector2(0, roundf(v.y * 0.5) - 24.0)
+	_msg.size.x = v.x
+	_toast.size.x = v.x
+	_hint.position = Vector2(0, v.y - 30.0)
+	_hint.size.x = v.x
+	_help.position = Vector2(6, v.y - 14.0)
+	_help.size.x = v.x - 12.0
+	_timer.position = Vector2(v.x - 88.0, v.y - 26.0)
+	_debug.position = Vector2(v.x - 148.0, 4)
+	_gauges.queue_redraw()
 
 
 func set_hp(value: int, maximum: int) -> void:
@@ -146,6 +169,14 @@ func toast(text: String, seconds := 3.0) -> void:
 
 func set_hint(text: String) -> void:
 	_hint.text = text
+
+
+## A menu or the armor lab covers the stage: its title and footer take the top and
+## bottom of the screen, so the banner, toast, hint and help lines step aside until it
+## closes (a toast left over carries on fading then).
+func set_covered(on: bool) -> void:
+	for l in [_msg, _toast, _hint, _help]:
+		l.visible = not on
 
 
 func toggle_debug() -> void:
@@ -213,7 +244,7 @@ func _draw_gauges() -> void:
 	var y0 := origin.y + h + 6.0
 	var mate = player.partner() if player != null and is_instance_valid(player) else null
 	if mate != null:
-		PixelArt.text(_gauges, Vector2(origin.x, y0), player.character_name(mate.id).substr(0, 2), C_TEXT)
+		PixelArt.tag(_gauges, Rect2(origin.x - 1, y0, 10, 5), player.character_name(mate.id).substr(0, 2), C_TEXT, C_INK)
 		var frac := float(mate.hp) / float(maxi(mate.max_hp, 1))
 		var bar := Rect2(origin.x + 9, y0 - 1, 20, 7)
 		_housing(bar)
@@ -229,7 +260,7 @@ func _draw_gauges() -> void:
 	# Boss gauge, capped by the boss emblem; name plate to its left.
 	if boss_hp >= 0:
 		var bh := boss_max * 2.0 + 3.0
-		var bo := Vector2(366, 19)
+		var bo := Vector2(_gauges.size.x - 18.0, 19)
 		_housing(Rect2(bo, Vector2(10, bh + 2)))
 		for i in boss_max:
 			var y := bo.y + 2.0 + (boss_max - 1 - i) * 2.0
@@ -272,7 +303,7 @@ func _chip(r: Rect2, c: Color, letter: String) -> void:
 	_gauges.draw_rect(Rect2(x + 2, y + 7, 6, 1), c.darkened(0.38))
 	_gauges.draw_rect(Rect2(x + 7, y + 1, 1, 6), c.darkened(0.22))
 	var ink := C_BG if c.get_luminance() > 0.6 else Color("f4fbff")
-	PixelArt.text(_gauges, Vector2(x + 3, y + 2), letter, ink)
+	PixelArt.tag(_gauges, Rect2(x + 1, y + 2, 7, 5), letter, ink)
 
 
 ## 1 px ink outline with the corner pixels cut.

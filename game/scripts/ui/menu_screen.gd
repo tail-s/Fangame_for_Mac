@@ -4,6 +4,10 @@ extends CanvasLayer
 ##          "adjust": bool (optional: ← / → emit `adjusted`)}]
 ## Up to 5 items: roomy layout with every note shown. More items: compact
 ## scrolling list, and only the selected item's note is shown at the bottom.
+## Laid out in the 384 x 216 design frame, centred in the live view (layer offset =
+## Game.frame_offset()); the dim shade covers the whole view and the footer sits at
+## the view's bottom edge. Both follow Game.view_changed (fullscreen toggled while
+## the menu is open).
 
 signal chosen(id: String)
 signal cancelled
@@ -33,6 +37,8 @@ var selected := 0
 var layout := ""
 
 var _rows: Array = []
+var _shade: ColorRect
+var _footer: Label
 var _cursor: ColorRect
 var _detail: Label
 var _more_up: Label
@@ -45,10 +51,10 @@ func _ready() -> void:
 	process_mode = Node.PROCESS_MODE_ALWAYS
 	layer = 20
 	if dim:
-		var shade := ColorRect.new()
-		shade.color = Color(0.04, 0.07, 0.15, 0.75)
-		shade.size = Vector2(384, 216)
-		add_child(shade)
+		_shade = ColorRect.new()
+		_shade.color = Color(0.04, 0.07, 0.15, 0.75)
+		_shade.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		add_child(_shade)
 	var title_l := _label(title, 20, Vector2(0, 28 if not _compact() else 18), C_TEXT)
 	var sub_l := _label(subtitle, 9, Vector2(0, 56 if not _compact() else 46), C_ACCENT)
 	if _split():
@@ -91,8 +97,21 @@ func _ready() -> void:
 			_more_down.position = Vector2(SPLIT_X, SPLIT_Y + (COMPACT_ROWS - 1) * COMPACT_STEP + 2)
 			for l in [_more_up, _more_down]:
 				l.size.x = SPLIT_W - 4
-	_label(footer, 8, Vector2(0, 200), C_DIM)
+	_footer = _label(footer, 8, Vector2(0, 200), C_DIM)
+	_layout()
+	Game.view_changed.connect(_layout)
 	_refresh()
+
+
+## Centres the design frame in the live view and fits what reaches its edges.
+func _layout() -> void:
+	offset = Game.frame_offset()
+	var cover := Game.cover_rect(1.0)
+	if _shade != null:
+		_shade.position = cover.position
+		_shade.size = cover.size
+	# 16 units above the bottom edge (y 200 in a 216-unit view).
+	_footer.position.y = Game.cover_rect().end.y - 16.0
 
 
 func _process(_delta: float) -> void:
