@@ -12,7 +12,8 @@ extends SceneTree
 ##                              (drawings not in the repo yet; use with --only and --out)
 ##   ... -- --preview=/abs/dir  also composes contact sheets from the exported data
 ##                              (every frame, and the weapon arm at eight angles)
-##   ... -- --rigid-muzzle=pose|upright  try the other RIGID_MUZZLE_FOLLOWS_POSE setting
+##   ... -- --rigid-arm=upright|pose  Ranger's rigid rifle arm while shooting (see
+##                              ix_cutout_model.gd rigid_follow_pose; default upright)
 ## Run `godot --headless --path game --import` afterwards so the new atlases load.
 ##
 ## rig.json, format 1:
@@ -29,12 +30,15 @@ extends SceneTree
 ##                     position in world units from the feet origin (facing right, y
 ##                     down), rotation in radians, scale factor
 ##     shoulder        per frame: near shoulder [x, y]
-##     muzzle          per frame: where a shot leaves when the weapon arm shows
+##     muzzle          per frame: where a shot leaves when the weapon arm shows (no
+##                     weapon arm: where the frame itself carries the weapon's tip)
 ##     arm             the weapon arm at aim angle 0: {parts: [{name, x, y, rot}] from the
 ##                     shoulder, drawn in this order in place of the near arm and turned
 ##                     rigidly about the shoulder; keep: near-arm parts left as the
 ##                     frame posed them; tip: [x, y] of the muzzle / blade point}.
-##                     null when the arms are rigid with the torso (IX Ranger).
+##                     IX Ranger (arms rigid with the torso) gets its near arm and rifle
+##                     as drawn, torso upright, like the old buster sprite; null only
+##                     with --rigid-arm=pose (nothing re-posed).
 ##     head.rect       atlas crop for the HUD face badge (only head texels inside)
 ##   extras.<name>     {file, cell, origin, frames, density}: frame strips
 
@@ -46,15 +50,12 @@ const OUT_DIR := "res://art/characters"
 ## filtering never reaches a neighbour).
 const RIM := 2
 const GAP := 2
-## A variant without a weapon arm (arms rigid with the torso: IX Ranger and its rifle)
-## keeps its weapon where the frame posed it. Its muzzle table either stays at the shot
-## origins the game has always used, the near shoulder plus the weapon's tip measured
-## with the torso upright (false), or follows the weapon as drawn in each frame (true).
-## False keeps every shot where it was before the rig, but Ranger's shots then leave
-## up to 4 units off the drawn muzzle standing and up to 9 dashing. True puts them on
-## the barrel and moves the shot lines by those amounts: a gameplay change to decide,
-## then re-export.
-const RIGID_MUZZLE_FOLLOWS_POSE := false
+## Arms rigid with the torso (IX Ranger and its rifle) while shooting: false shows the
+## frame sheets' upright rifle arm at the shoulder, so shots leave the drawn barrel
+## where they always did; true leaves the rifle as each frame poses it (no weapon arm)
+## and moves the muzzle table with it, which shifts Ranger's shot lines by up to 9
+## units: a gameplay change to decide first.
+const RIGID_ARM_FOLLOWS_POSE := false
 ## Decimals kept in rig.json: positions (world units), angles (radians), scales.
 const POS_STEP := 0.0001
 const ROT_STEP := 0.00001
@@ -63,7 +64,7 @@ const SCALE_STEP := 0.001
 var _out := ""
 var _art := ""
 var _preview := ""
-var _rigid_muzzle_follows := RIGID_MUZZLE_FOLLOWS_POSE
+var _rigid_follow_pose := RIGID_ARM_FOLLOWS_POSE
 
 
 func _init() -> void:
@@ -78,8 +79,8 @@ func _init() -> void:
 			_art = a.substr(6)
 		elif a.begins_with("--preview="):
 			_preview = a.substr(10)
-		elif a.begins_with("--rigid-muzzle="):
-			_rigid_muzzle_follows = a.substr(15) == "pose"
+		elif a.begins_with("--rigid-arm="):
+			_rigid_follow_pose = a.substr(12) == "pose"
 	var t0 := Time.get_ticks_msec()
 	var models := {
 		"ix": preload("res://tools/sprites/ix_cutout_model.gd").new(),
@@ -91,6 +92,8 @@ func _init() -> void:
 		if only.is_empty() or only.has(id):
 			if _art != "":
 				models[id].art_dir = _art
+			if "rigid_follow_pose" in models[id]:
+				models[id].rigid_follow_pose = _rigid_follow_pose
 			_export(id, models[id])
 			n += 1
 	print("exported %d rigs in %d ms" % [n, Time.get_ticks_msec() - t0])
@@ -224,7 +227,8 @@ func _export_variant(model, v: String, frames: Array, idle_frames: Array) -> Dic
 		table.append(row)
 		shoulder.append([snappedf(sh.x, POS_STEP), snappedf(sh.y, POS_STEP)])
 		var mz: Vector2 = sh + tip
-		if arm == null and _rigid_muzzle_follows:
+		if arm == null:
+			# Nothing re-posed: the shot leaves the weapon where the frame carries it.
 			mz = model.weapon_tip_posed(v, ja) / k
 		muzzle.append([snappedf(mz.x, POS_STEP), snappedf(mz.y, POS_STEP)])
 	var rig := {"atlas": "parts_%s.png" % v, "density": k, "parts": parts, "frames": table, "shoulder": shoulder,

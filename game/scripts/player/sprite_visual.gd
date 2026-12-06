@@ -8,11 +8,13 @@ extends Node2D
 ##
 ## The parts live in `_rig`, a CanvasGroup flipped for the facing and scaled to
 ## 1 / density: the figure is composed first, then tinted (hurt flash, charge glow)
-## and faded (invulnerability blink) as one image, so joints never show double.
+## and faded (invulnerability blink) as one image, so joints never show double. Each
+## part shows the shipped (squared) hero colours (Afterimage.part_material()).
 ##
 ## The near arm is swapped for the weapon arm at the frame's shoulder anchor and
 ## turned continuously about it:
-##   IX     buster while shooting / charging (Ranger's rifle arms stay as posed)
+##   IX     buster while shooting / charging (Ranger: the near arm and rifle as drawn,
+##          torso upright, at the shoulder, as the frame sheets showed them)
 ##   SABLE  arm + saber while swinging, following the swing
 ##   ECHO   arm + pistol along the aim direction; crawler strip in mini form
 ## IX wears one armor variant at a time (the BODY slot's): atlas and tables swap
@@ -252,12 +254,14 @@ func _ready_sheet() -> void:
 
 
 ## A region sprite in the rig group (the group's material tints and fades them all).
+## Each sprite shows the shipped hero colours (Afterimage.part_material()).
 func _sprite(tex: Texture2D, offset: Vector2) -> Sprite2D:
 	var s := Sprite2D.new()
 	s.texture = tex
 	s.centered = false
 	s.offset = offset
 	s.region_enabled = true
+	s.material = Afterimage.part_material()
 	_rig.add_child(s)
 	return s
 
@@ -565,6 +569,7 @@ func _arm_shown() -> bool:
 		return false
 	match _arm_name:
 		"buster":
+			_arm_angle = 0.0
 			return p.shoot_pose_timer > 0.0 or p.charge_level() > 0
 		"saber":
 			var atk = _field(p, "attack", null)
@@ -865,8 +870,9 @@ func _draw() -> void:
 	if force_anim == "warp_in" and _warp_t < BEAM_TIME + 0.12:
 		var c := _char_color()
 		var k := clampf(_warp_t / BEAM_TIME, 0.0, 1.0)
-		# From above any view the game opens (a 384-unit-wide view is at most ~290 tall).
-		var top := -320.0
+		# From above the top of the visible area, whatever its height.
+		var view_top := to_local(get_canvas_transform().affine_inverse() * Vector2.ZERO).y
+		var top := minf(-320.0, view_top - 8.0)
 		var bottom := lerpf(top, -2.0, k)
 		draw_rect(Rect2(-3, top, 6, bottom - top), Color(c, 0.85))
 		draw_rect(Rect2(-1, top, 2, bottom - top), Color(1, 1, 1, 0.9))

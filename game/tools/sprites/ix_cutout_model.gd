@@ -57,6 +57,12 @@ const LIGHT_R_UNITS := 1.5
 const EXTRA_CELL_UNITS := Vector2(48, 28)
 const EXTRA_ORIGIN_UNITS := Vector2(12, 10)
 
+## Rigid arms (Ranger) while shooting: false = the frame sheets' upright rifle arm at
+## the shoulder (shots where they always were); true = the rifle stays as each frame
+## poses it and the muzzle follows it (moves Ranger's shot lines by up to 9 units: a
+## gameplay change). Set by tools/export_rigs.gd --rigid-arm=.
+var rigid_follow_pose := false
+
 
 func weapon() -> String:
 	return "buster"
@@ -130,10 +136,14 @@ func weapon_tip_posed(v: String, j: Dictionary) -> Vector2:
 	return xf[1] + (m - xf[0]).rotated(xf[2])
 
 
-## Buster arm for the rig. Ranger holds its rifle in both hands in every frame (rigid
-## arms), so nothing is re-posed there.
+## Buster arm for the rig. Ranger holds its rifle in both hands (rigid arms): while it
+## shoots, the frame sheets swapped the posed near arm and rifle for the same parts as
+## drawn with the torso upright at the frame's shoulder, so the shot leaves the drawn
+## barrel. With `rigid_follow_pose` nothing is swapped (empty: the rifle stays as each
+## frame poses it, and the exporter moves the muzzle with it).
 func arm_rig(v: String) -> Dictionary:
-	if (data(v).get("rigid", []) as Array).has("n_upper"):
+	var rigid_arm := (data(v).get("rigid", []) as Array).has("n_upper")
+	if rigid_arm and rigid_follow_pose:
 		return {}
 	var c = _cutout(v)
 	var lay := _arm_layout(v, Vector2.ZERO)

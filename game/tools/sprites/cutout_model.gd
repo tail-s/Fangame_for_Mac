@@ -333,7 +333,8 @@ func weapon() -> String:
 ##   {"parts": [{"name", "at", "rot"}, ...]  drawn in this order, turned rigidly about
 ##                                          the shoulder by the aim / swing angle
 ##    "keep": [names]                       near-arm parts that stay as the frame posed them}
-## Empty when the arms are rigid with the torso (nothing is re-posed).
+## Empty when nothing is re-posed (no weapon arm; the weapon stays as each frame
+## poses it and the muzzle follows weapon_tip_posed()).
 func arm_rig(_v: String) -> Dictionary:
 	return {}
 
@@ -344,7 +345,7 @@ func weapon_tip(_v: String) -> Vector2:
 	return Vector2.ZERO
 
 
-## The same tip where the frame itself leaves the weapon (rigid arms: nothing is
+## The same tip where the frame itself leaves the weapon (no weapon arm: nothing is
 ## re-posed), in art texels from the feet origin, for frame joints `j` (art_joints).
 func weapon_tip_posed(v: String, j: Dictionary) -> Vector2:
 	return j.n_shoulder + weapon_tip(v)

@@ -164,8 +164,9 @@ func test_rigs() -> void:
 					for s in group.get_children():
 						if not (s is Sprite2D) or not s.visible:
 							continue
+						# Every part shows the shipped hero colours (Afterimage.part_material()).
 						ok = ok and s.texture != null and s.position.is_finite() and is_finite(s.rotation) \
-								and s.scale.x > 0.0 and s.scale.is_finite()
+								and s.scale.x > 0.0 and s.scale.is_finite() and s.material == Afterimage.part_material()
 						if s.texture == atlas:
 							ok = ok and Rect2(Vector2.ZERO, atlas.get_size()).encloses(s.region_rect)
 					var sh: Vector2 = vis.shoulder_right()
@@ -184,12 +185,18 @@ func test_rigs() -> void:
 		_check(bad.is_empty() and posed == cast[id].size() * frames * 2,
 				"%s rig poses every frame of every variant, arm in and out (%d poses, bad %s)"
 				% [id.to_upper(), posed, str(bad.slice(0, 3))])
-	# Only Ranger keeps its arms rigid with the torso (rifle in both hands): no weapon arm.
+	# Every IX armor holds out a weapon arm while shooting. Ranger's arms are rigid with
+	# the torso (rifle in both hands): its weapon arm is the near arm and rifle as drawn,
+	# torso upright, like the old buster sprite, so shots leave the drawn barrel.
 	var armless := []
 	for v in ArmorData.ARMORS:
 		if SpriteVisual.rig("ix").rigs[v].arm == null:
 			armless.append(v)
-	_check(armless == ["ranger"], "only IX Ranger has no separate weapon arm (%s)" % str(armless))
+	var rifle_arm := []
+	for ap in SpriteVisual.rig("ix").rigs["ranger"].arm.parts:
+		rifle_arm.append(ap.name)
+	_check(armless.is_empty() and rifle_arm == ["n_fore", "n_upper", "rifle"],
+			"every IX armor has a weapon arm, Ranger's carries the rifle (%s, %s)" % [str(armless), str(rifle_arm)])
 	# The HUD face crop lies inside the atlas.
 	var faces_ok := true
 	for id in cast:
@@ -706,7 +713,7 @@ func test_afterimages() -> void:
 		fewest = mini(fewest, g.get_child_count())
 		whole = whole and g is CanvasGroup and g.material is ShaderMaterial and g.get_child_count() >= 10
 		for c in g.get_children():
-			whole = whole and c is Sprite2D and c.texture != null and c.material == null
+			whole = whole and c is Sprite2D and c.texture != null and c.material == Afterimage.part_material()
 	_check(whole, "an afterimage copies every part of the rig into one composed image (%d parts at least)" % fewest)
 	await _frames(60)
 	_check(_ghosts(w).is_empty(), "afterimages fade and free themselves")

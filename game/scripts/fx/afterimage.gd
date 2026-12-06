@@ -8,15 +8,28 @@ extends CanvasGroup
 ## first and the result is tinted and faded as one image (group_shader()). Fading the
 ## sprites one by one would show every joint twice as dark.
 
+## The heroes' shipped colours, per part sprite: the art's colour times itself (and the
+## inherited modulate once). The per-sprite flash shader of the frame-sheet days
+## (sprite_flash.gdshader) multiplied the texture in twice, because Godot 4's fragment
+## COLOR already holds it, so every hero has always been shown with squared, darker
+## colours: deep outlines, near-black accessory fills (cape / wing / coat roots). The
+## game keeps that look until it is changed on purpose (then drop this material and
+## paint the fills; the HUD badge already shows the true colours, as before).
+## Alpha is not squared, so the soft edges of high-density art keep their width.
+const PART_CODE := """shader_type canvas_item;
+
+void fragment() {
+	COLOR.rgb *= texture(TEXTURE, UV).rgb;
+}
+"""
+
 ## Tint + fade for a CanvasGroup's composed picture (the sprite_flash look applied to
-## the whole figure at once). `fade` is the figure's opacity: ancestors' modulate
-## already reached the children, so the group does not apply COLOR a second time.
+## the whole figure at once, after PART_CODE coloured the parts). `fade` is the
+## figure's opacity: ancestors' modulate already reached the children, so the group
+## does not apply COLOR a second time.
 ## `clip_below` cuts the picture under a line in the group's own space (y down, feet
 ## at 0): the old frame cells ended 4 units under the feet, which kept wing tips and
 ## coat tails from showing through the floor.
-## The picture keeps the art's own colours. (The per-sprite shader of the frame-sheet
-## days, sprite_flash.gdshader, multiplied the texture in twice, since Godot 4's
-## fragment COLOR already holds it, so every hero showed squared, darker colours.)
 const GROUP_FLASH_CODE := """shader_type canvas_item;
 render_mode unshaded;
 
@@ -46,6 +59,7 @@ void fragment() {
 """
 
 static var _group_shader: Shader
+static var _part_material: ShaderMaterial
 
 var life := 0.22
 var _t := 0.0
@@ -59,6 +73,16 @@ static func group_shader() -> Shader:
 		_group_shader = Shader.new()
 		_group_shader.code = GROUP_FLASH_CODE
 	return _group_shader
+
+
+## The material every character part sprite shares (PART_CODE: shipped colours).
+static func part_material() -> ShaderMaterial:
+	if _part_material == null:
+		var sh := Shader.new()
+		sh.code = PART_CODE
+		_part_material = ShaderMaterial.new()
+		_part_material.shader = sh
+	return _part_material
 
 
 ## Copies the visible Sprite2D children of `rig` (a SpriteVisual's rig node) into a
@@ -90,6 +114,8 @@ static func capture(rig: Node2D, actor: Node2D, color: Color, alpha := 0.6, dura
 		c.rotation = s.rotation
 		c.scale = s.scale
 		c.texture_filter = s.texture_filter
+		# The part's own colouring (part_material()); the ghost's group tints it.
+		c.material = s.material
 		ghost.add_child(c)
 		n += 1
 	if n == 0:
