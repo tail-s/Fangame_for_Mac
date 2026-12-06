@@ -69,6 +69,7 @@ func _run_all() -> void:
 	await test_prism_stage()
 	await test_boss()
 	await test_party_swap()
+	await test_party_visuals()
 	await test_character_down()
 	await test_tag_combo()
 	await test_saber_styles()
@@ -353,6 +354,35 @@ func test_crouch_shots() -> void:
 			await _free(w)
 		_check(hits == [false, true], "%s's crouch shot hits a crawler on the floor (standing, crouched: %s)"
 				% [who.to_upper(), str(hits)])
+	# The special weapons the level stops (Freeze Lance, Core Drill) fly from a crouch
+	# too: their reach down to the floor meets enemies only, not the floor itself.
+	for id in ["freeze_lance", "core_drill"]:
+		var w := _world([FLOOR])
+		var p = await _grounded(w)
+		p.weapons = ["buster", id]
+		p.weapon_index = 1
+		p.refill_weapons()
+		var foe = Walker.new()
+		foe.max_hp = 99
+		foe.speed = 0.0
+		foe.position = Vector2(70, 100)
+		w.add_child(foe)
+		p.in_down = true
+		await _frames(6)
+		p.in_shoot = true
+		await _frames(2)
+		p.in_shoot = false
+		var shots: Array = get_nodes_in_group("weapon_" + id)
+		var x0: float = shots[0].position.x if not shots.is_empty() else 0.0
+		await _frames(8)
+		var flying: Array = get_nodes_in_group("weapon_" + id)
+		var moved: float = flying[0].position.x - x0 if not flying.is_empty() else 0.0
+		await _frames(30)
+		_check(p.crouching and shots.size() == 1 and flying.size() == 1 and moved > 12.0 and foe.hp < 99,
+				"%s fired from a crouch flies along the floor and hits a crawler (moved %.0f px, hp %d)"
+				% [id.to_upper(), moved, foe.hp])
+		p.in_down = false
+		await _free(w)
 
 
 ## SABLE's slashes reach as far as the big saber trails are drawn, and the combo steps
@@ -828,6 +858,44 @@ func test_party_swap() -> void:
 	await _frames(2)
 	p.in_tag = false
 	_check(p.character == "ix" and p.hp == 11, "swapping back restores IX's HP (%d)" % p.hp)
+	await _free(w)
+
+
+## Every party member keeps its own visual; a benched one stays in the tree, hidden.
+## Neither the benched visual nor one made during a tag may read the other member's
+## attack module (SABLE's saber vs. ECHO's pistols: script errors on every frame).
+func test_party_visuals() -> void:
+	var w := _world([FLOOR])
+	var p = await _grounded(w)
+	p.setup_party(["sable", "echo"], 16)
+	var seen := []
+	for round in 4:
+		# Attack (a swing / a shot aimed up) and tag while it is still going.
+		p.in_shoot = true
+		await physics_frame
+		await process_frame
+		p.in_shoot = false
+		p.in_up = true
+		for i in 3:
+			await physics_frame
+			await process_frame
+		p.in_tag = true
+		for i in 2:
+			await physics_frame
+			await process_frame
+		p.in_tag = false
+		p.in_up = false
+		var own: bool = p.visual.visible and p.visual.character == p.character and p.visual._attack() == p.attack
+		for id in p._visuals:
+			var v = p._visuals[id]
+			if v != p.visual:
+				own = own and not v.visible and v._attack() == null
+		seen.append([p.character, own])
+		for i in 70:
+			await physics_frame
+			await process_frame
+	_check(seen == [["echo", true], ["sable", true], ["echo", true], ["sable", true]],
+			"SABLE + ECHO tags mid-attack: each visual reads only its own attack module (%s)" % str(seen))
 	await _free(w)
 
 

@@ -12,6 +12,8 @@ const Layers = preload("res://scripts/core/layers.gd")
 const Explosion = preload("res://scripts/fx/explosion.gd")
 
 const ORDER := ["refraction_beam", "gravity_wing", "heat_mirage", "freeze_lance", "core_drill", "pulse_ring"]
+## Weapons that end on the level (walls, floors, cracked blocks).
+const SOLID_STOP := ["heat_mirage", "freeze_lance", "core_drill"]
 const MAX_ENERGY := 28.0
 const INFO := {
 	"refraction_beam": {"name": "REFRACTION BEAM", "cost": 1.0, "max": 3, "color": Color("b78af3")},
@@ -35,9 +37,13 @@ var source = null
 var _t := 0.0
 ## Extra depth below the shot (px): weapons fired from IX's drawn muzzle keep the old,
 ## lower shot line in reach (see player_shot.gd). Set before the shot enters the tree.
+## Weapons the level stops (SOLID_STOP) reach down through an enemy-only area, so a
+## shot fired from a crouch (reach down to the floor) is not stopped by the floor.
 var reach := 0.0
 var _last_hit := {}
 var _shape: CollisionShape2D
+## Enemy-only hit area for `reach` below a SOLID_STOP weapon (null without reach).
+var _low: Area2D
 var _done := false
 
 
@@ -77,7 +83,7 @@ func _ready() -> void:
 	add_to_group("weapon_" + kind)
 	collision_layer = Layers.PLAYER_SHOT
 	collision_mask = Layers.ENEMY | Layers.ENEMY_SHOT
-	if kind in ["heat_mirage", "freeze_lance", "core_drill"]:
+	if kind in SOLID_STOP:
 		collision_mask |= Layers.WORLD
 	_shape = CollisionShape2D.new()
 	match kind:
@@ -100,7 +106,20 @@ func _ready() -> void:
 					rect.size = Vector2(12, 10)
 				_:
 					rect.size = Vector2(8, 6)
-			if kind != "heat_mirage":
+			if kind in SOLID_STOP:
+				# The drawn shot meets the level; the reach below it only meets enemies.
+				if kind != "heat_mirage" and reach > 0.0:
+					_low = Area2D.new()
+					_low.collision_layer = 0
+					_low.collision_mask = Layers.ENEMY
+					var lcs := CollisionShape2D.new()
+					var lrect := RectangleShape2D.new()
+					lrect.size = Vector2(rect.size.x, rect.size.y + reach)
+					lcs.shape = lrect
+					lcs.position = Vector2(0, reach * 0.5)
+					_low.add_child(lcs)
+					add_child(_low)
+			else:
 				rect.size.y += reach
 				_shape.position = Vector2(0, reach * 0.5)
 			_shape.shape = rect
@@ -156,7 +175,12 @@ func _pull_shots(delta: float) -> void:
 
 func _apply_hits() -> void:
 	var interval := 0.12 if kind in ["core_drill", "gravity_wing", "plasma"] else 999.0
-	for b in get_overlapping_bodies():
+	var bodies := get_overlapping_bodies()
+	if _low != null:
+		for b in _low.get_overlapping_bodies():
+			if not bodies.has(b):
+				bodies.append(b)
+	for b in bodies:
 		if b.is_in_group("enemy"):
 			if _last_hit.has(b) and _t - _last_hit[b] < interval:
 				continue
