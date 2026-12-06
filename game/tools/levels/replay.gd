@@ -119,6 +119,19 @@ func _press_jump() -> void:
 	p.in_jump = true
 
 
+## Dash and jump pressed on the same frame with no direction: a vertical jump that keeps
+## dash momentum (player.gd starts the dash, then _jump() reads state == DASH).
+func _dash_jump_up() -> void:
+	p.in_jump = false
+	p.in_dash = false
+	p.in_dir = 0
+	await _frame()
+	p.in_jump = true
+	p.in_dash = true
+	await _frame()
+	p.in_dash = false
+
+
 func _cell_x(c: Vector2i) -> float:
 	return c.x * T + T / 2.0
 
@@ -154,20 +167,28 @@ func _mover_under():
 
 
 func walk_to(tx: float) -> bool:
-	for i in 900:
+	# 1.2 px a frame at the slowest walk, plus time to wait for timed floors.
+	var budget := int(absf(tx - _feet().x) / 1.2) + 900
+	for i in budget:
 		if _dead():
 			return false
 		var mv = _mover_under() if p.is_on_floor() else null
 		if mv != null:
-			# Riding: walk toward the target only inside the platform, else let it carry us.
-			var left: float = mv.position.x + 6.0
-			var right: float = mv.position.x + mv.rect.size.x - 6.0
-			var goal := clampf(tx, left, right)
-			var dm := goal - _feet().x
+			# Riding: step off when a real floor is ahead toward the target, otherwise walk
+			# only inside the platform and let it carry us.
 			if absf(tx - _feet().x) < 3.0:
 				p.in_dir = 0
 				return true
-			p.in_dir = 0 if absf(dm) < 2.0 else int(signf(dm))
+			var dir := int(signf(tx - _feet().x))
+			var probe := _feet() + Vector2(dir * 9.0, 3.0)
+			var on_it := Rect2(mv.position, mv.rect.size).grow(1.0).has_point(probe)
+			if not on_it and _physical_floor_at(probe):
+				p.in_dir = dir
+			else:
+				var left: float = mv.position.x + 6.0
+				var right: float = mv.position.x + mv.rect.size.x - 6.0
+				var dm := clampf(tx, left, right) - _feet().x
+				p.in_dir = 0 if absf(dm) < 2.0 else int(signf(dm))
 			await _frame()
 			continue
 		var d := tx - _feet().x
@@ -178,6 +199,11 @@ func walk_to(tx: float) -> bool:
 				await _frame()
 			return true
 		p.in_dir = int(signf(d))
+		# A timed floor ahead (mover sweep, hologram): wait at the edge until a body is there.
+		if p.is_on_floor() and not _floor_ahead_ready(int(signf(d))):
+			p.in_dir = 0
+			await _frame()
+			continue
 		# Crumbling floor falls 0.52 s after it is stood on: dash across it.
 		var under: String = lv.cell_at(_feet() + Vector2(0, 2))
 		p.in_dash = under == "c" and absf(d) > 24.0 and (i % 24) != 0
@@ -187,18 +213,61 @@ func walk_to(tx: float) -> bool:
 	return false
 
 
+## A body (static solid, crumble, one-way, mover, solid hologram) is under `pt` now.
+func _physical_floor_at(pt: Vector2) -> bool:
+	var g: String = lv.cell_at(pt)
+	if lv.is_solid(floori(pt.x / T), floori(pt.y / T)) or g in ["c", "-", "x"]:
+		return true
+	for node in lv.get_children():
+		if node.get_script() == Mover and Rect2(node.position, node.rect.size).grow(1.0).has_point(pt):
+			return true
+		if node.get_script() == BlinkPlatform and node.solid:
+			for r in node.rects:
+				if r.has_point(pt):
+					return true
+	return false
+
+
+## False while the floor just ahead of the body is a timed platform that is not there.
+func _floor_ahead_ready(dir: int) -> bool:
+	var f := _feet()
+	var probe := Vector2(f.x + dir * 8.0, f.y + 3.0)
+	var c := Vector2i(floori(probe.x / T), floori(probe.y / T))
+	if not planner.inside(c.x, c.y) or planner.blk[planner.idx(c.x, c.y)] == 1:
+		return true
+	if planner.std[planner.idx(c.x, c.y)] == 0:
+		return true   # no floor at all: a planned run-off, not a wait
+	for node in lv.get_children():
+		if node.get_script() == Mover:
+			if Rect2(node.position, node.rect.size).grow(1.0).has_point(probe):
+				return true
+		elif node.get_script() == BlinkPlatform:
+			for r in node.rects:
+				if r.has_point(probe):
+					return node.solid and node._time_left_on() > 0.5
+	# A one-way or crumble floor ahead is physical; only sweeps / holograms wait.
+	var g: String = lv.cell(c.x, c.y)
+	return g == "-" or g == "c" or g == "#"
+
+
 ## One airborne move toward the stand cell `to`. variant: walk | rise | dash | dashrise | off.
 func air_to(to: Vector2i, variant: String, mode: int) -> bool:
 	var tx := _cell_x(to)
 	var tf := (to.y + 1) * T
 	var dir := int(signf(tx - _feet().x))
-	if variant.begins_with("dash"):
+	var jumped := false
+	if variant == "dashrise" and p.is_on_floor():
+		await _dash_jump_up()
+		jumped = true
+	elif variant.begins_with("dash"):
 		p.in_dash = false
 		p.in_dir = dir if dir != 0 else p.facing
 		await _frame()
 		p.in_dash = true
 		await _frame()
-	if variant == "off":
+	if jumped:
+		pass
+	elif variant == "off":
 		# Walk (or keep walking) off the edge toward the target, no jump.
 		for i in 120:
 			p.in_dir = dir if dir != 0 else p.facing
@@ -236,14 +305,25 @@ func air_to(to: Vector2i, variant: String, mode: int) -> bool:
 func climb_to(c: Vector2i, side: int, kf: float, variant := "walk") -> bool:
 	var lock := 0
 	var col_x := _cell_x(c)
+	var rising := false
 	for i in 900:
 		if _dead():
 			return false
 		var f := _feet()
 		if p.is_on_floor():
-			# Jump (dash jump when far) toward the column beside the face.
+			# Jump (dash jump when far) toward the column beside the face; the "rise"
+			# variants go straight up first (out from under a lip next to the face).
 			var far := absf(col_x - f.x) > 40.0
 			p.in_dir = int(signf(col_x - f.x)) if absf(col_x - f.x) > 2.0 else side
+			if variant.ends_with("rise"):
+				rising = true
+				if variant.begins_with("dash"):
+					await _dash_jump_up()
+				else:
+					p.in_dir = 0
+					await _press_jump()
+				await _frame()
+				continue
 			if far or variant.begins_with("dash"):
 				p.in_dash = false
 				await _frame()
@@ -253,6 +333,13 @@ func climb_to(c: Vector2i, side: int, kf: float, variant := "walk") -> bool:
 			await _frame()
 			p.in_dash = false
 			continue
+		if rising:
+			if p.velocity.y < -60.0 and p.wall_dir != side:
+				p.in_dir = 0
+				p.in_jump = true
+				await _frame()
+				continue
+			rising = false
 		if p.wall_dir == side:
 			if f.y <= kf + 4.0:
 				return true

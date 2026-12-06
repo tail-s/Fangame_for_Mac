@@ -537,7 +537,7 @@ func _cover_regions(lay) -> int:
 func check_roof() -> void:
 	var pl = planner_for({})
 	if roof_gap_px <= 0.0:
-		_add(1, "roof strip (E1)", "pass", "the engine ceiling is flush with row 0 (or not measured)")
+		_add(0, "roof strip (E1)", "pass", "the engine ceiling is flush with row 0 (or not measured)")
 		executed += 1
 		return
 	# Where can an adversary stand or kick at row 0-1 next to a solid that reaches row 0?
@@ -553,9 +553,9 @@ func check_roof() -> void:
 						if not spots.has(c):
 							spots.append(c)
 	if spots.is_empty():
-		_add(1, "roof strip (E1)", "pass", "no reachable wall reaches row 0 (engine ceiling %d px above the map)" % int(roof_gap_px))
+		_add(0, "roof strip (E1)", "pass", "no reachable wall reaches row 0 (engine ceiling %d px above the map)" % int(roof_gap_px))
 	else:
-		_add(1, "roof strip (E1)", "fail", "the engine's invisible ceiling is %d px above row 0, so a body that climbs to row 0 walks on the roof out of view; reachable at %s (E1 moves the ceiling flush)" % [int(roof_gap_px), _runs_text(spots, 6)])
+		_add(0, "roof strip (E1)", "fail", "the engine's invisible ceiling is %d px above row 0, so a body that climbs to row 0 walks on the roof out of view; reachable at %s (E1 moves the ceiling flush)" % [int(roof_gap_px), _runs_text(spots, 6)])
 	executed += 1
 
 

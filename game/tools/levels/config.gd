@@ -216,7 +216,9 @@ func profile(metrics: Dictionary) -> Dictionary:
 				"IX_BRAVE":
 					pr.bonus = float(ab.air_dash_px.brave)
 					pr.shots = ["brave"]
-					pr.dive = true
+					# The bible says Brave Dive descends lifts; measured on player.gd it does
+					# not, so a key holder only gets what was measured (the adversary keeps it).
+					pr.dive = bool(metrics.measured.get("brave_dive_descends_lift", false))
 				"IX_DEFENSE":
 					pr.shots = ["defense"]
 				"IX_BOOST":

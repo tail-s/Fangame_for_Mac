@@ -109,7 +109,7 @@ static func _summary_line(s: Dictionary) -> String:
 
 static func format_report(ck, path: String, ms: int) -> String:
 	var out := ["", "== %s (%s) ==" % [ck.id, path]]
-	var names := {0: "lint", 1: "required route", 2: "keyed reachability", 3: "exclusion", 4: "hiddenness",
+	var names := {0: "lint and sealed roof (E1)", 1: "required route", 2: "keyed reachability", 3: "exclusion", 4: "hiddenness",
 			5: "exit / soft-lock", 6: "cross-stage", 7: "arena contract", 8: "metrics lint", 9: "rhythm",
 			10: "budget", 11: "beauty (warnings)", 12: "shortcuts", 13: "exams", 14: "beams"}
 	for n in range(0, 15):
@@ -148,6 +148,22 @@ static func _jsonable(v):
 ## Check 1 confirmation: the real player.gd along the BASIC_MIN route, every layout,
 ## IX (neutral armor), SABLE and ECHO alone.
 func run_replays(ck, path: String) -> void:
+	# Physics ticks are fixed 1/60 s either way, but without --fixed-fps the headless loop
+	# paces them in real time (Engine.time_scale would change the physics step, so it is
+	# not an option): same result, about 30x slower. Say so once.
+	var t0 := Time.get_ticks_msec()
+	for i in 30:
+		await physics_frame
+	if Time.get_ticks_msec() - t0 > 300 and not _warned:
+		_warned = true
+		print("note: physics is running in real time; add --fixed-fps 60 before --path for a fast --replay")
+	await _replay_layouts(ck, path)
+
+
+var _warned := false
+
+
+func _replay_layouts(ck, path: String) -> void:
 	for name in ck.required:
 		var info: Dictionary = ck.required[name]
 		var met: Dictionary = {} if name == "BEFORE" else ck.met_after()
