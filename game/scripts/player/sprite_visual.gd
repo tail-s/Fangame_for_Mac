@@ -184,7 +184,10 @@ func _pick(p, delta: float) -> void:
 		base = "dive_rise" if p.special_phase == 0 else "dive"
 	elif p.is_wall_sliding():
 		base = "wall_slide"
-	elif on_floor and _field(p, "crouching", false) and _sheet.meta.anims.has("crouch"):
+	elif on_floor and (_field(p, "crouching", false) or (_mini == null and _field(p, "mini", false))) \
+			and _sheet.meta.anims.has("crouch"):
+		# Crouching, or ducked in ECHO's small body (a partner that came in for ECHO
+		# inside a crawl space; this character has no crawler sprite).
 		base = "crouch"
 		# Crouch slash (saber_attack.gd `low`): the kneeling thrust.
 		var low_atk = _field(p, "attack", null)
@@ -225,7 +228,14 @@ func _pick(p, delta: float) -> void:
 	if CLIPS.has(anim) and base in CLIPS[anim] and not _anim_done():
 		next = anim
 	if next != anim:
+		var was := anim
 		_play(next)
+		if was == "crouch_slash" and next == "crouch":
+			# Already down: straight to the held crouch, not standing up into it again.
+			_anim_t = 99.0
+		elif was == "down_wall" and next == "getup":
+			# Slumped sitting (wall or edge behind): no room for the sit-up frame.
+			_anim_t = 1.0 / float(anims.getup.fps)
 	else:
 		_anim_t += delta
 	# The flinch plays once: the recoil frame, then the recovery frame held (the sheet
@@ -459,16 +469,18 @@ func _spawn(name: String, offset: Vector2, world: bool, speed := 18.0) -> void:
 
 func _tint(p) -> void:
 	var frame_n := Engine.get_physics_frames()
-	# Invincibility: once control is back the whole figure flickers on and off, 3 frames
-	# each ("reduce flashes": a steady dim instead). The hit reaction itself stays solid
-	# so its pose can be read.
+	# Invincibility. After a hit (player.gd hit_blink) the body flickers on and off, 3
+	# frames each, once control is back and the white hit flash is over, so the hit
+	# reaction itself stays readable. The short windows after a tag, a parry or a special
+	# only shimmer translucent. "Reduce flashes": a steady dim for both. Only the body
+	# rig fades: slash trails, auras and the other effects this node draws stay solid.
 	var alpha := 1.0
-	if p.invuln_timer > 0.0 and not p.is_hurt():
-		if not Autoloads.flashes():
-			alpha = 0.5
-		elif frame_n % 6 >= 3:
-			alpha = 0.0
-	modulate.a = alpha
+	if p.invuln_timer > 0.0 and not p.is_hurt() and _field(p, "hit_flash", 0.0) <= 0.0:
+		if _field(p, "hit_blink", false):
+			alpha = 0.5 if not Autoloads.flashes() else (0.0 if frame_n % 6 >= 3 else 1.0)
+		else:
+			alpha = 0.6 if not Autoloads.flashes() else (0.35 if frame_n % 4 < 2 else 1.0)
+	_rig.modulate.a = alpha
 	var amount := 0.0
 	var tint := Color.WHITE
 	if _field(p, "hit_flash", 0.0) > 0.0:

@@ -464,6 +464,7 @@ func _update_beam() -> void:
 	if _beam == null or not is_instance_valid(_beam):
 		return
 	_beam.collision_layer = Layers.HAZARD if _beam_hot else 0
+	_beam.from_x = global_position.x  # a shallow beam throws the player away from the core
 	for i in 2:
 		var cs: CollisionShape2D = _beam.get_child(i)
 		var d: Vector2 = _beam_dirs[i]

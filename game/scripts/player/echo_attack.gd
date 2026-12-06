@@ -56,6 +56,12 @@ func deactivate() -> void:
 		form = ""
 
 
+## ECHO is KO'd in a copy form (player.gd _leave_character()): the form ends with it.
+func drop_form() -> void:
+	form = ""
+	form_t = 0.0
+
+
 func on_copy_kill(kind: String) -> void:
 	if COPY_NAMES.has(kind):
 		copy = kind

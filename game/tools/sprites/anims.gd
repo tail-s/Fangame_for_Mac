@@ -217,15 +217,17 @@ static func build() -> Dictionary:
 				"ns": 2.95, "ne": 0.05, "fs": -0.3, "fe": -0.3, "root": Vector2(-6.0, 27.0)},
 	], 14.0, false)
 
-	# Get up: sits up pushing off the ground, comes forward into a crouch, stands.
+	# Get up: sits up on the ground, propped on the near hand, legs out in front; comes
+	# forward into a squat with the weight over the feet (hips back, shins upright, so
+	# the boots stay flat on the floor); stands.
 	add.call("getup", [
-		{"nh": 2.0, "nk": 1.0, "nf": 0.5, "fh": 1.6, "fk": 0.3, "ff": 0.4, "lean": -0.3, "head": 0.3,
-				"ns": -0.55, "ne": -0.45, "fs": 1.3, "fe": 0.5, "root": Vector2(-5.0, 26.0)},
-		stand({"na": Vector2(4.4, ANKLE_Y), "fa": Vector2(-3.6, ANKLE_Y), "ff": -0.2, "root": Vector2(-1.0, 18.0),
-				"lean": 0.5, "head": -0.25, "ns": 0.2, "ne": 0.7, "fs": 0.6, "fe": 0.6}),
-		stand({"na": Vector2(3.8, ANKLE_Y), "fa": Vector2(-3.6, ANKLE_Y), "root": Vector2(0, 7.0), "lean": 0.2,
+		{"nh": 2.15, "nk": 0.8, "fh": 1.95, "fk": 0.5, "lean": -0.45, "head": 0.35,
+				"ns": 0.1, "ne": 0.1, "fs": 1.3, "fe": 0.5, "root": Vector2(-5.0, 37.0)},
+		stand({"na": Vector2(2.4, ANKLE_Y), "fa": Vector2(-0.6, ANKLE_Y), "root": Vector2(-9.0, 17.0),
+				"lean": 0.6, "head": -0.3, "ns": 0.2, "ne": 0.7, "fs": 0.6, "fe": 0.6}),
+		stand({"na": Vector2(3.2, ANKLE_Y), "fa": Vector2(-1.6, ANKLE_Y), "root": Vector2(-4.0, 7.0), "lean": 0.25,
 				"head": -0.1, "ns": -0.2, "ne": 0.7, "fs": 0.3, "fe": 0.5}),
-	], 12.0, false)
+	], 14.0, false)
 
 	# Crouch slash (saber attack from a crouch): down on the far knee, torso upright
 	# and low, so the sword arm thrusts along the floor.
@@ -234,11 +236,11 @@ static func build() -> Dictionary:
 				"lean": 0.0, "head": -0.05, "ns": 1.3, "ne": 0.2, "fs": -0.7, "fe": 0.6}),
 	], 10.0, false)
 
-	# Down against a wall (heavy hit, no room to lie flat): slumped sitting with the
-	# back to the wall, head hanging, legs out in front.
+	# Down without room to lie flat (heavy hit, a wall or the edge of the floor behind):
+	# slumped sitting on the ground, back upright, head hanging, legs out in front.
 	add.call("down_wall", [
-		{"nh": 2.0, "nk": 1.0, "nf": 0.5, "fh": 1.6, "fk": 0.3, "ff": 0.4, "lean": -0.12, "head": 0.45,
-				"ns": 1.0, "ne": 0.7, "fs": 0.8, "fe": 0.7, "root": Vector2(2.0, 27.0)},
+		{"nh": 2.15, "nk": 0.8, "fh": 1.95, "fk": 0.5, "lean": -0.12, "head": 0.45,
+				"ns": 1.0, "ne": 0.7, "fs": 0.8, "fe": 0.7, "root": Vector2(2.0, 37.0)},
 	], 10.0, false)
 
 	# Cape / coat swing per animation (radians backwards; falling lifts it up).

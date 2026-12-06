@@ -57,9 +57,16 @@ const TAG_WINDOW := 0.6
 const KNOCK_DAMAGE_CAP := 8
 ## Seconds the figure flashes white when a hit lands (sprite_visual.gd).
 const HIT_FLASH := 0.12
-## Room (px) the tumbling and lying poses need behind the body. With a wall closer
-## than this the thrown body is shown upright against it instead (hurt_anim()).
+## Room (px) the lying pose needs behind the body. Without it (a wall, or the edge of
+## the floor) the thrown body ends up slumped sitting instead (hurt_anim()).
 const LIE_ROOM := 16.0
+## Braking of a thrown body that skids along the ground (px/s^2).
+const KNOCK_BRAKE := 900.0
+## Shortest time on the ground (lying + getting up) after a long fall, in seconds.
+const KNOCK_MIN_GROUND := 0.2
+## A damage zone throws sideways only when its middle line is at least this far (px)
+## to one side of the body (_zone_from_x()).
+const ZONE_SIDE := 2.0
 const SWAP_COOLDOWN := 1.0
 ## [size, offset facing right] of the strike area per special; the effects drawn round
 ## IX (sprite_visual.gd) fill about this much.
@@ -121,8 +128,12 @@ const SPECIAL_BOX := {
 @export var knock_air_time := 0.6
 ## Heavy hit: seconds lying on the ground, then seconds getting up. A fresh jump or
 ## dash press during the get-up skips the rest of it.
-@export var down_time := 0.18
-@export var getup_time := 0.26
+@export var down_time := 0.16
+@export var getup_time := 0.22
+## Longest heavy-hit reaction that ends on the ground, from the hit to control back.
+## On flat ground it is shorter (about 0.77 s); after a longer fall the time lying
+## and getting up shrinks to fit (never under KNOCK_MIN_GROUND).
+@export var knock_max_time := 0.8
 ## Invincibility left at the moment control returns after a heavy hit.
 @export var heavy_invuln_time := 1.5
 ## Defense armor braced against a heavy hit: slide speed (px/s) instead of a knockdown.
@@ -222,9 +233,22 @@ var wall_dir := 0
 ## counts the air time up).
 var hurt_phase := Hurt.NONE
 var hurt_timer := 0.0
-## Heavy hit: something solid is within LIE_ROOM behind the thrown body.
-var hurt_wall := false
+## Heavy hit: seconds since it landed, and how much of down_time / getup_time is
+## played (1 = all of it; less after a long fall, see knock_max_time).
+var hurt_clock := 0.0
+var hurt_scale := 1.0
+## Heavy hit: no room for the tumbling / lying poses. Set when the flying body runs
+## into a wall, and decided once more when it lands (a wall or the edge of the floor
+## within LIE_ROOM behind it): hurt_anim() then shows it upright and slumped sitting.
+var hurt_tight := false
+## Light hit: the side the flinching figure is turned to (the source), or 0. Only the
+## look changes (visual_facing()); `facing` stays as the player left it.
+var flinch_face := 0
 var invuln_timer := 0.0
+## The invincibility running now comes from a hit or a KO hand-over: the figure
+## blinks (sprite_visual.gd). False during the short windows after a tag, a special
+## or a parry, which do not blink.
+var hit_blink := false
 ## Strength of the last hit that got through (Hit.LIGHT / Hit.HEAVY), for tests and HUD.
 var last_hit := Hit.LIGHT
 ## Seconds left of the white hit flash.
@@ -295,19 +319,25 @@ func _physics_process(delta: float) -> void:
 			return
 		State.HURT:
 			_process_hurt(delta)
-			# Knocked down: the partner can tag in as soon as the body is on the ground.
+			# Knocked down: the partner can tag in as soon as the body is on the ground
+			# (a rescue: see swap()).
 			if state == State.HURT and tag_pressed and can_swap():
 				swap()
 		State.SPECIAL:
 			_process_special(delta)
 		_:
+			if mini and character != "echo":
+				# Came in for ECHO inside a crawl space (_leave_character()): stands up
+				# at the first spot with headroom.
+				set_mini(false)
 			_process_move(delta)
 			_process_attack(delta)
 			if tag_pressed and can_swap():
 				swap()
 	_regen_core(delta)
 	_regen_partner(delta)
-	if _brace != 0.0:
+	var braced := _brace != 0.0
+	if braced:
 		# Defense armor braced against a heavy hit: it slides back but keeps control.
 		move_and_collide(Vector2(_brace * delta, 0.0))
 		_brace = move_toward(_brace, 0.0, brace_push * 4.0 * delta)
@@ -318,7 +348,7 @@ func _physics_process(delta: float) -> void:
 		Autoloads.sfx("land")
 	if state == State.SPECIAL:
 		_special_after_move()
-	elif state == State.HURT:
+	elif state == State.HURT or braced:
 		_keep_in_level()
 	if global_position.y > kill_y:
 		die()
@@ -353,13 +383,21 @@ func can_swap() -> bool:
 			and (state in [State.NORMAL, State.DASH, State.WALL_SLIDE] or is_down()) and not mini
 
 
+## Tags the partner in. From a knockdown it is a rescue: the partner skips the rest of
+## the get-up but comes in like after any tag — the short tag invincibility instead of
+## the downed character's long one, and no TAG COMBO.
 func swap() -> void:
-	var combo := anim_time - last_hit_time < TAG_WINDOW
+	var rescue := is_down()
+	var combo := anim_time - last_hit_time < TAG_WINDOW and not rescue
 	party[active].hp = hp
 	_leave_character()
 	_activate(1 - active)
 	swap_cooldown = SWAP_COOLDOWN
-	invuln_timer = maxf(invuln_timer, 0.3)
+	if rescue:
+		invuln_timer = 0.3
+		hit_blink = false
+	else:
+		invuln_timer = maxf(invuln_timer, 0.3)
 	_puff(Color("3de0ee"))
 	Autoloads.sfx("tag")
 	if combo:
@@ -412,6 +450,14 @@ func _leave_character() -> void:
 	_set_crouch(false)
 	if attack != null:
 		attack.deactivate()
+	if mini:
+		# ECHO goes down in its crawler form: the form ends with it, the partner comes
+		# in full size. Inside a crawl space there is no room for that: the partner
+		# stays ducked in the small body (it can crawl on) until there is headroom
+		# (_physics_process()).
+		if attack != null and attack.has_method("drop_form"):
+			attack.drop_form()
+		set_mini(false)
 
 
 func _visual_for(id: String) -> Node2D:
@@ -510,7 +556,9 @@ func take_damage(amount: int, from_x: float, strength: int = Hit.AUTO) -> void:
 		heavy = false
 	last_hit = Hit.HEAVY if heavy else Hit.LIGHT
 	hp = maxi(hp - lost, 0)
-	get_tree().call_group("shaker", "hitstop", 0.1 if heavy else 0.07)
+	# The same short hit-stop for both (it adds real time to the loss of control); a
+	# heavy hit shakes the screen as well.
+	get_tree().call_group("shaker", "hitstop", 0.07)
 	if heavy:
 		get_tree().call_group("shaker", "shake", 2.5, 0.2)
 	hp_changed.emit(hp, max_hp)
@@ -519,6 +567,8 @@ func take_damage(amount: int, from_x: float, strength: int = Hit.AUTO) -> void:
 		_character_down()
 		return
 	hit_flash = HIT_FLASH
+	hit_blink = true
+	flinch_face = 0
 	flying = false
 	hovering = false
 	gliding = false
@@ -543,7 +593,9 @@ func take_damage(amount: int, from_x: float, strength: int = Hit.AUTO) -> void:
 	if heavy:
 		hurt_phase = Hurt.KNOCKBACK
 		hurt_timer = 0.0
-		hurt_wall = false
+		hurt_clock = 0.0
+		hurt_scale = 1.0
+		hurt_tight = false
 		invuln_timer = heavy_invuln_time
 		# Thrown back first: the body turns to face what hit it.
 		facing = -int(away)
@@ -556,6 +608,9 @@ func take_damage(amount: int, from_x: float, strength: int = Hit.AUTO) -> void:
 		hurt_phase = Hurt.FLINCH
 		hurt_timer = hurt_time
 		invuln_timer = invuln_time
+		# The flinching figure turns to what hit it (a recoil away from a blow in the
+		# back would read as a hit from the front); `facing` itself is left alone.
+		flinch_face = -int(away)
 		velocity = Vector2(away * flinch_push, maxf(velocity.y, 0.0))
 
 
@@ -636,6 +691,9 @@ func die() -> void:
 func freeze() -> void:
 	state = State.FROZEN
 	hurt_phase = Hurt.NONE
+	# Nothing can hurt a frozen player: no invincibility left to show on the clear pose.
+	invuln_timer = 0.0
+	hit_blink = false
 	velocity = Vector2.ZERO
 	charging = false
 	flying = false
@@ -697,15 +755,16 @@ func is_down() -> bool:
 
 
 ## Animation of the current hit reaction (sprite_visual.gd plays it while is_hurt()):
-## "hurt" (flinch), "knockback" (tumble), "down" (flat on the ground), "getup". Thrown
-## against a wall there is no room to tumble or lie flat: the body slams upright into
-## it ("hurt") and slumps sitting against it ("down_wall").
+## "hurt" (flinch), "knockback" (tumble), "down" (flat on the ground), "getup". Without
+## room for that (hurt_tight): a body that flew into a wall drops down it upright
+## ("hurt"), and one that lands at a wall or at the edge of the floor slumps sitting
+## ("down_wall") instead of lying across them.
 func hurt_anim() -> String:
 	match hurt_phase:
 		Hurt.KNOCKBACK:
-			return "hurt" if hurt_wall else "knockback"
+			return "hurt" if hurt_tight else "knockback"
 		Hurt.DOWN:
-			return "down_wall" if hurt_wall else "down"
+			return "down_wall" if hurt_tight else "down"
 		Hurt.GETUP:
 			return "getup"
 	return "hurt"
@@ -726,9 +785,14 @@ func charge_level() -> int:
 	return 0
 
 
-## Direction the body (and weapon) points: away from the wall while sliding.
+## Direction the body (and weapon) points: away from the wall while sliding, towards
+## the blow during a flinch.
 func visual_facing() -> int:
-	return -wall_dir if state == State.WALL_SLIDE else facing
+	if state == State.WALL_SLIDE:
+		return -wall_dir
+	if state == State.HURT and hurt_phase == Hurt.FLINCH and flinch_face != 0:
+		return flinch_face
+	return facing
 
 
 func special_ready() -> bool:
@@ -797,6 +861,8 @@ func _tick_timers(delta: float) -> void:
 	jump_buffer_timer = maxf(jump_buffer_timer - delta, 0.0)
 	wall_lock_timer = maxf(wall_lock_timer - delta, 0.0)
 	invuln_timer = maxf(invuln_timer - delta, 0.0)
+	if invuln_timer <= 0.0:
+		hit_blink = false
 	hit_flash = maxf(hit_flash - delta, 0.0)
 	barrier_timer = maxf(barrier_timer - delta, 0.0)
 	shoot_pose_timer = maxf(shoot_pose_timer - delta, 0.0)
@@ -932,8 +998,11 @@ func _process_move(delta: float) -> void:
 ##   KNOCKBACK  heavy hit: flies on the launch velocity under gravity until it lands
 ##              (-> DOWN). Walls stop the flight and the body drops down them; after
 ##              knock_air_time in the air control comes back there.
-##   DOWN       lies where it landed for down_time (skidding to a stop), then GETUP.
+##   DOWN       lies where it landed for down_time (skidding to a stop, never off the
+##              edge of its floor), then GETUP.
 ##   GETUP      gets up for getup_time; a fresh jump or dash press ends it at once.
+## After a fall longer than the flat-ground arc DOWN and GETUP are shortened so the
+## whole reaction stays within knock_max_time (_knock_land()).
 ## Invincibility is held at heavy_invuln_time through all heavy phases, so the full
 ## time is still left when control returns.
 func _process_hurt(delta: float) -> void:
@@ -944,29 +1013,32 @@ func _process_hurt(delta: float) -> void:
 		velocity.y = minf(velocity.y + grav * delta, max_fall_speed)
 	if hurt_phase != Hurt.FLINCH:
 		invuln_timer = maxf(invuln_timer, heavy_invuln_time)
-		hurt_wall = test_move(global_transform, Vector2(-facing * LIE_ROOM, 0.0))
+		hurt_clock += delta
 	match hurt_phase:
 		Hurt.KNOCKBACK:
 			hurt_timer += delta
+			if is_on_wall() and get_wall_normal().x * facing > 0.0:
+				# Flew back first into a wall: upright against it for the rest of the fall.
+				hurt_tight = true
 			if on_floor and velocity.y >= 0.0:
-				hurt_phase = Hurt.DOWN
-				hurt_timer = down_time
-				Autoloads.sfx("land")
-				_land_dust()
+				_knock_land()
 			elif hurt_timer >= knock_air_time:
 				_end_hurt()
 		Hurt.DOWN, Hurt.GETUP:
-			velocity.x = move_toward(velocity.x, 0.0, 900.0 * delta)
+			velocity.x = move_toward(velocity.x, 0.0, KNOCK_BRAKE * delta)
+			if velocity.x != 0.0 and not _floor_at(signf(velocity.x)):
+				# The skid stops at the edge of the floor.
+				velocity.x = 0.0
 			hurt_timer -= delta
 			if not on_floor:
-				# The floor is gone (slid off a ledge, crumbled): tumbling again, but
+				# The floor is gone (it crumbled or moved away): tumbling again, but
 				# not for long.
 				hurt_phase = Hurt.KNOCKBACK
 				hurt_timer = knock_air_time * 0.5
 			elif hurt_phase == Hurt.DOWN:
 				if hurt_timer <= 0.0:
 					hurt_phase = Hurt.GETUP
-					hurt_timer = getup_time
+					hurt_timer = getup_time * hurt_scale
 			elif hurt_timer <= 0.0:
 				_end_hurt()
 			elif jump_buffer_timer > 0.0 or dash_pressed:
@@ -987,6 +1059,37 @@ func _process_hurt(delta: float) -> void:
 				_end_hurt()
 
 
+## A thrown body lands: KNOCKBACK -> DOWN. Decides once how it comes to rest (lying
+## flat, or slumped where there is no room for that) and how long it stays down: all
+## of down_time + getup_time, or less when the fall was long (knock_max_time).
+func _knock_land() -> void:
+	hurt_phase = Hurt.DOWN
+	var full := maxf(down_time + getup_time, 0.01)
+	hurt_scale = minf(maxf(knock_max_time - hurt_clock, KNOCK_MIN_GROUND), full) / full
+	hurt_timer = down_time * hurt_scale
+	hurt_tight = not _room_to_lie()
+	Autoloads.sfx("land")
+	_land_dust()
+
+
+## Room to lie flat where a landing body skids to rest: no wall within LIE_ROOM behind
+## that spot, and floor under where the head would lie.
+func _room_to_lie() -> bool:
+	var back := -float(facing)
+	var reach := LIE_ROOM + velocity.x * velocity.x / (2.0 * KNOCK_BRAKE)
+	if test_move(global_transform, Vector2(back * reach, 0.0)):
+		return false
+	return _floor_at(back * (BODY_SIZE.x / 2.0 + reach))
+
+
+## True when there is ground right under the point `dx` px to the side of the feet.
+func _floor_at(dx: float) -> bool:
+	var query := PhysicsPointQueryParameters2D.new()
+	query.position = global_position + Vector2(dx, 2.0)
+	query.collision_mask = Layers.WORLD
+	return not get_world_2d().direct_space_state.intersect_point(query, 1).is_empty()
+
+
 ## Dust kicked up where a thrown body hits the ground.
 func _land_dust() -> void:
 	if get_parent() == null:
@@ -1002,6 +1105,7 @@ func _end_hurt() -> void:
 	state = State.NORMAL
 	hurt_phase = Hurt.NONE
 	hurt_timer = 0.0
+	flinch_face = 0
 
 
 ## A thrown body never leaves the stage sideways. Walls and closed boss doors stop it
@@ -1116,7 +1220,7 @@ func _check_damage() -> void:
 		return
 	for area in hurtbox.get_overlapping_areas():
 		if area.is_in_group("damaging"):
-			take_damage(area.damage, global_position.x + signf(velocity.x) * 8.0, hit_strength_of(area))
+			take_damage(area.damage, _zone_from_x(area), hit_strength_of(area))
 			return
 		if area.is_in_group("enemy_shot"):
 			if shield_blocks(area.global_position.x):
@@ -1131,6 +1235,38 @@ func _check_damage() -> void:
 				and body.get_contact_damage() > 0:
 			take_damage(body.get_contact_damage(), body.global_position.x, hit_strength_of(body))
 			return
+
+
+## Where a damage zone's blow comes from, so the body is pushed away from the zone: the
+## nearest point on the middle line of its closest collision rectangle (the axis of a
+## pillar, column or slanted beam; the centre of other shapes). Straight over or under
+## that line the zone has no side (floor lanes, beams along the ground): then its
+## emitter decides, if it names one (`from_x`, the mouth of a boss's beam), and else
+## the body's own motion (pushed back the way it came; standing still, backwards).
+func _zone_from_x(zone: Node2D) -> float:
+	var centre: Vector2 = _body_shape.global_position
+	var best := INF
+	var from_x := centre.x
+	for cs in zone.get_children():
+		if not (cs is CollisionShape2D) or cs.disabled or cs.shape == null:
+			continue
+		var xf: Transform2D = cs.global_transform
+		var spine := Vector2.ZERO
+		if cs.shape is RectangleShape2D:
+			var half: Vector2 = cs.shape.size / 2.0
+			spine = Vector2(maxf(half.x - half.y, 0.0), maxf(half.y - half.x, 0.0))
+		var local: Vector2 = xf.affine_inverse() * centre
+		var at: Vector2 = xf * Vector2(clampf(local.x, -spine.x, spine.x), clampf(local.y, -spine.y, spine.y))
+		var d := at.distance_squared_to(centre)
+		if d < best:
+			best = d
+			from_x = at.x
+	if absf(from_x - centre.x) >= ZONE_SIDE:
+		return from_x
+	var emitter = zone.get("from_x")
+	if typeof(emitter) == TYPE_FLOAT and not is_nan(emitter) and absf(emitter - centre.x) >= ZONE_SIDE:
+		return emitter
+	return global_position.x + signf(velocity.x) * 8.0
 
 
 ## Where an enemy shot's blow comes from: behind the shot along its flight, so a shot
@@ -1288,6 +1424,7 @@ func _character_down() -> void:
 	hurt_phase = Hurt.NONE
 	_activate(1 - active)
 	invuln_timer = 1.5
+	hit_blink = true
 	swap_cooldown = SWAP_COOLDOWN
 	notice.emit("%s 다운 — %s 교대" % [character_name(down_id), character_name()])
 

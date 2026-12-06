@@ -622,6 +622,7 @@ class Beam extends "res://scripts/level/damage_zone.gd":
 
 	func _physics_process(delta: float) -> void:
 		_t += delta
+		from_x = global_position.x  # the eye: a shallow beam throws the player away from it
 		queue_redraw()
 
 	func _draw() -> void:
