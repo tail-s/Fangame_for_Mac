@@ -44,7 +44,7 @@ static func draw_order(accessories: Dictionary) -> Array:
 ## accessories (with optional "fill" polygons), extend (px, default 9; or {part: px,
 ## "": default}), head_reach ({part: px} a part may continue into the removed head,
 ## default none), line_cost (default 24), smooth (mode filter passes, default 2), thin
-## (strip half width, default 2), speck (px, default 60).
+## (strip half width, default 2), speck (px, default 60), island (px, default 400).
 ## Returns {"order": names back to front, "parts": {name: Image (canvas size)},
 ## "owner": PackedInt32Array (index into order per pixel, -1 = no figure),
 ## "extended": {name: px added}, "ext_masks": {name: mask of the added pixels},
@@ -141,7 +141,7 @@ static func cut(fig: Image, spec: Dictionary) -> Dictionary:
 	for pass_i in int(spec.get("smooth", 2)):
 		_mode_filter(owner, locked, w, h, head)
 	_thin_strips(owner, locked, w, h, order.size(), head, float(spec.get("thin", 2.0)))
-	_merge_specks(owner, w, h, order.size(), int(spec.get("speck", 60)), head)
+	_merge_specks(owner, locked, w, h, order.size(), int(spec.get("speck", 60)), head, int(spec.get("island", 400)))
 	var line_col := _outline_colour(px, w, h)
 	# Part images.
 	var parts := {}
@@ -407,7 +407,11 @@ static func _thin_strips(owner: PackedInt32Array, locked: PackedByteArray, w: in
 
 ## Small islands of a part (cut off by an outline or by the bone rule) join the part
 ## they touch most, so nothing trails behind a moving limb and no pixel is lost.
-static func _merge_specks(owner: PackedInt32Array, w: int, h: int, count: int, speck: int, head: int) -> void:
+## Bigger islands (up to `island` px) join the part round them when that one part holds
+## at least 60 % of their rim (the background counts against it): a piece drawn inside
+## another part moves with it instead of floating off when the limb turns.
+static func _merge_specks(owner: PackedInt32Array, locked: PackedByteArray, w: int, h: int, count: int, speck: int, head: int,
+		island := 400) -> void:
 	var n := w * h
 	for k in count:
 		if k == head:
@@ -423,18 +427,23 @@ static func _merge_specks(owner: PackedInt32Array, w: int, h: int, count: int, s
 		for id in comp.size.size():
 			if comp.size[id] > comp.size[biggest]:
 				biggest = id
-		# Votes of the neighbouring owners per island.
+		# Votes of the neighbouring owners per island, and the length of its rim.
 		var votes := {}
+		var rim := {}
+		var pinned := {}  # islands an outline gave to an accessory: they stay
 		for i in n:
 			var id: int = comp.label[i]
-			if id < 0 or id == biggest or comp.size[id] > speck:
+			if id < 0 or id == biggest or comp.size[id] > island:
 				continue
+			if locked[i] != 0:
+				pinned[id] = true
 			var x := i % w
 			for q in [i - 1, i + 1, i - w, i + w]:
-				if q < 0 or q >= n or absi(q % w - x) > 1:
+				if q < 0 or q >= n or absi(q % w - x) > 1 or owner[q] == k:
 					continue
+				rim[id] = rim.get(id, 0) + 1
 				var o := owner[q]
-				if o >= 0 and o != k and o != head:
+				if o >= 0 and o != head:
 					if not votes.has(id):
 						votes[id] = {}
 					votes[id][o] = votes[id].get(o, 0) + 1
@@ -444,7 +453,8 @@ static func _merge_specks(owner: PackedInt32Array, w: int, h: int, count: int, s
 			for o in votes[id]:
 				if best < 0 or votes[id][o] > votes[id][best]:
 					best = o
-			target[id] = best
+			if comp.size[id] <= speck or (not pinned.has(id) and votes[id][best] >= 0.6 * float(rim[id])):
+				target[id] = best
 		for i in n:
 			var id: int = comp.label[i]
 			if id >= 0 and target.has(id):
@@ -499,6 +509,19 @@ static func _extend(out: PackedByteArray, px: PackedByteArray, mine: PackedByteA
 				if q >= 0 and q < n and absi(q % w - x) <= 1 and (prev[q] != 0 or mine[q] != 0):
 					cnt += 1
 			added[i] = 1 if cnt >= 5 else 0
+	# The vote can cut a thin neck: a lobe of extension that no longer touches the part
+	# would float off when the part in front of it moves. Only what still hangs on goes.
+	var body := PackedByteArray()
+	body.resize(n)
+	var starts := PackedInt32Array()
+	for i in n:
+		body[i] = 1 if (mine[i] != 0 or added[i] != 0) else 0
+		if mine[i] != 0:
+			starts.append(i)
+	var hangs := Grid.flood(body, w, h, starts, true)
+	for i in n:
+		if added[i] != 0 and hangs[i] == 0:
+			added[i] = 0
 	# Colour sources: the part's solid pixels well inside it.
 	var other := PackedByteArray()
 	other.resize(n)

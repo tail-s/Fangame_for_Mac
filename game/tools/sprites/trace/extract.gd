@@ -22,6 +22,17 @@ extends RefCounted
 ##      the most transparent colour that explains it, up to `soft_reach` rings deep.
 ##      Colours are un-mixed from the background, so the figure over the sheet's navy
 ##      gives the sheet back and no navy halo shows on another backdrop.
+## Background pieces the figure encloses (not on the panel's edge) of at most
+## `hole_fill` px and outside the glow are given back to the figure before step 3: the
+## body's darkest paint (the bodysuit between plates, a crotch, the inside of a fist)
+## is as dark as the background. The big ones are real gaps (arm / body, legs); a small
+## real gap is named by a point in `gaps`.
+## The body in front of a glow must be fenced off with `hard` polygons: inside `soft`
+## a dark bodysuit would be peeled as if it were glow. The background a glow lights up
+## between such a polygon's edge and the body's outline is still peeled as glow,
+## `hard_margin` px deep at most, until a sharp step down (the outline).
+## Nothing here compares with the sheet: look at build_ix.gd's _vs.png (the result
+## next to the sheet on backdrops that are not its navy).
 
 const Grid = preload("res://tools/sprites/trace/grid.gd")
 
@@ -38,14 +49,21 @@ const DEFAULTS := {
 	"soft": [],          # polygons with glow: peeled up to `soft_reach` rings
 	"hard": [],          # polygons taken out of `soft` again (the body in front of wings)
 	"soft_reach": 14,
-	"glow_step": 8,      # a pixel this much darker than the glow pixel before it is solid
+	"glow_step": 8,      # a pixel this much darker than the glow pixel before it is solid ...
+	"glow_dark": 10,     # ... when it is at most this much above the background (an outline)
+	"hard_margin": 0,    # px the glow peel may go on into a hard polygon (lit background) ...
+	"edge_step": 16,     # ... until a pixel this much darker than the one before it (the body's edge)
+	"edge_fade": 0,      # glow alpha fades to 0 over this many px at the panel's edge
+	"hole_fill": 200,    # enclosed background pieces up to this size (px) are the body's paint
+	"gaps": [],          # points in enclosed background pieces that are real gaps (never filled)
 	"keep": [],          # polygons forced to be figure
 	"drop": [],          # polygons forced to be background
 }
 
 
 ## Returns {"img": the panel with the background removed (RGBA8, panel size),
-## "rect": bounding box of the figure in the panel, "bg": background colour}.
+## "rect": bounding box of the figure in the panel, "bg": background colour, "holes":
+## the enclosed background pieces, [{"rect", "size", "filled", "at"}]}.
 ## Polygons are in panel pixels.
 static func figure(sheet: Image, panel: Rect2i, options := {}) -> Dictionary:
 	var o := DEFAULTS.duplicate()
@@ -112,6 +130,10 @@ static func figure(sheet: Image, panel: Rect2i, options := {}) -> Dictionary:
 					is_bg[q] = 1
 					grown.append(q)
 		front = grown
+	# Background pieces the figure encloses: the small ones away from any glow are the
+	# body's own darkest paint (bodysuit, shading as dark as the navy), the big ones the
+	# gaps between an arm and the body or between the legs.
+	var holes := _holes(is_bg, drop, soft, int(o.hole_fill), o.gaps, w, h)
 	var fig := PackedByteArray()
 	fig.resize(n)
 	for i in n:
@@ -159,23 +181,39 @@ static func figure(sheet: Image, panel: Rect2i, options := {}) -> Dictionary:
 			seen[i] = 1
 	var reach: int = int(o.soft_reach)
 	var span := float(int(o.solid_up) - int(o.bg_up))
+	# How far (px) the glow peel has gone into a hard area: the background a glow lights
+	# up between a hard polygon's edge and the body's outline is peeled as glow too.
+	var entered := PackedInt32Array()
+	entered.resize(n)
+	entered.fill(0)
 	for ring in maxi(int(o.rings), reach):
 		var next := PackedInt32Array()
 		var lowered := PackedInt32Array()
 		for i in frontier:
-			if ring >= (reach if soft[i] != 0 else int(o.rings)):
+			var j := came_from[i]
+			var from_glow := int(o.hard_margin) > 0 and j >= 0 and (soft[j] != 0 or entered[j] > 0)
+			if soft[i] == 0 and from_glow:
+				if entered[j] >= int(o.hard_margin) or ring >= reach:
+					continue
+			elif ring >= (reach if soft[i] != 0 else int(o.rings)):
 				continue
 			var a := clampf((dn[i] - 11) / 6.0, 0.0, 1.0) * clampf(2.5 - to_clear[i], 0.0, 1.0)
-			if soft[i] != 0:
+			if soft[i] != 0 or from_glow:
 				# Glow: the most transparent colour that explains the pixel. A glow is
-				# smooth: a pixel clearly darker than the one before it is the edge of
-				# something solid (a body outline seen against the glow).
+				# smooth: a pixel clearly darker than the one before it and nearly as dark
+				# as the background is the edge of something solid (a body outline seen
+				# against the glow). A dimmer glow (the gap between two glowing blades)
+				# goes on being peeled. Inside a hard area any sharp step down is the
+				# body's edge.
 				var r := float(px[i * 4])
 				var g := float(px[i * 4 + 1])
 				var b := float(px[i * 4 + 2])
 				a = maxf(a, maxf(maxf((r - br) / (255.0 - br), (g - bgc) / (255.0 - bgc)), (b - bb) / (255.0 - bb)))
-				var j := came_from[i]
-				if j >= 0 and up[i] <= up[j] - int(o.glow_step) and a < 0.5:
+				if soft[i] == 0:
+					entered[i] = entered[j] + 1
+					if up[i] <= up[j] - int(o.edge_step):
+						a = 1.0
+				elif j >= 0 and up[i] <= up[j] - int(o.glow_step) and up[i] <= int(o.glow_dark) and a < 0.5:
 					edge_glow[i] = a
 					a = 1.0
 			else:
@@ -242,6 +280,7 @@ static func figure(sheet: Image, panel: Rect2i, options := {}) -> Dictionary:
 	var y0 := h
 	var x1 := -1
 	var y1 := -1
+	var fade := float(o.edge_fade)
 	for i in n:
 		if solid[i] == 0:
 			continue
@@ -250,13 +289,63 @@ static func figure(sheet: Image, panel: Rect2i, options := {}) -> Dictionary:
 		out[i * 4] = int(round(clampf(br + (px[i * 4] - br) / a, 0.0, 255.0)))
 		out[i * 4 + 1] = int(round(clampf(bgc + (px[i * 4 + 1] - bgc) / a, 0.0, 255.0)))
 		out[i * 4 + 2] = int(round(clampf(bb + (px[i * 4 + 2] - bb) / a, 0.0, 255.0)))
+		# A glow the panel's edge cuts off fades out towards it instead of ending in a line.
+		if fade > 0.0 and soft[i] != 0:
+			var x := i % w
+			var y := i / w
+			a *= clampf((mini(mini(x, w - 1 - x), mini(y, h - 1 - y)) + 0.5) / fade, 0.0, 1.0)
 		out[i * 4 + 3] = int(round(a * 255.0))
 		x0 = mini(x0, i % w)
 		y0 = mini(y0, i / w)
 		x1 = maxi(x1, i % w)
 		y1 = maxi(y1, i / w)
 	var img := Image.create_from_data(w, h, false, Image.FORMAT_RGBA8, out)
-	return {"img": img, "rect": Rect2i(x0, y0, x1 - x0 + 1, y1 - y0 + 1), "bg": Color8(br, bgc, bb)}
+	return {"img": img, "rect": Rect2i(x0, y0, x1 - x0 + 1, y1 - y0 + 1), "bg": Color8(br, bgc, bb), "holes": holes}
+
+
+## Background pieces the figure encloses (not connected to the panel's edge). Pieces of
+## at most `fill` px with no pixel in a glow (`soft`) or `drop` area and none of the
+## `gaps` points are given back to the figure (is_bg cleared). Returns [{"rect":
+## Rect2i, "size": px, "filled": bool, "at": its first pixel (row by row)}].
+static func _holes(is_bg: PackedByteArray, drop: PackedByteArray, soft: PackedByteArray, fill: int, gaps: Array,
+		w: int, h: int) -> Array:
+	var comp := Grid.components(is_bg, w, h, true)
+	var edge := {}  # pieces on the panel's edge: the open background
+	for i in Grid.border(w, h):
+		if comp.label[i] >= 0:
+			edge[comp.label[i]] = true
+	var blocked := {}  # pieces touching a glow or drop area, or named as gaps
+	for p in gaps:
+		var at := int(p[1]) * w + int(p[0])
+		if comp.label[at] >= 0:
+			blocked[comp.label[at]] = true
+		else:
+			push_warning("extract: gap point %s is not on an enclosed background piece" % [p])
+	var boxes := {}
+	var first := {}
+	for i in w * h:
+		var id: int = comp.label[i]
+		if id < 0 or edge.has(id):
+			continue
+		if soft[i] != 0 or drop[i] != 0:
+			blocked[id] = true
+		var p := Vector2i(i % w, i / w)
+		if not boxes.has(id):
+			first[id] = p
+		boxes[id] = (boxes[id] as Rect2i).expand(p) if boxes.has(id) else Rect2i(p, Vector2i.ZERO)
+	var out := []
+	var fill_ids := {}
+	for id in boxes:
+		var r: Rect2i = boxes[id]
+		var filled: bool = not blocked.has(id) and comp.size[id] <= fill
+		out.append({"rect": Rect2i(r.position, r.size + Vector2i.ONE), "size": comp.size[id], "filled": filled,
+				"at": first[id]})
+		if filled:
+			fill_ids[id] = true
+	for i in w * h:
+		if fill_ids.has(comp.label[i]):
+			is_bg[i] = 0
+	return out
 
 
 ## Median colour of the panel's edge pixels: [r, g, b] in 0..255.

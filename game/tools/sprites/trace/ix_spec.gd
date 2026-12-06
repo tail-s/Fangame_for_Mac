@@ -33,6 +33,21 @@ extends RefCounted
 
 const ARMORS := ["neutral", "brave", "boost", "defense", "ranger", "ultimate"]
 
+## Ultimate's body silhouette (canvas px), just outside its drawn outline where the
+## crystal fan touches it, loose where only the background does: inside it the
+## extraction treats the paint as solid (`hard`), outside it as glow; the cut gives
+## everything outside it to the wings.
+const ULTIMATE_BODY := [[79.0, 116.0], [92.0, 114.0], [106.0, 116.0], [120.0, 120.0], [150.0, 122.0], [164.0, 120.0],
+	[172.0, 122.0], [181.0, 125.0], [183.0, 135.0], [180.0, 145.0], [177.0, 151.0], [180.0, 157.0], [185.0, 167.0],
+	[191.0, 179.0], [197.0, 191.0], [201.0, 201.0], [203.0, 212.0], [202.0, 223.0], [198.0, 231.0], [196.0, 236.0],
+	[196.0, 285.0], [188.0, 287.0], [181.0, 289.0], [181.0, 300.0], [186.0, 315.0], [190.0, 330.0], [197.0, 341.0],
+	[205.0, 352.0], [218.0, 367.0], [227.0, 381.0], [229.0, 402.0], [35.0, 402.0], [39.0, 380.0], [41.0, 355.0],
+	[43.0, 337.0], [47.0, 325.0], [52.0, 312.0], [58.0, 302.0], [65.0, 298.0], [65.0, 287.0], [67.0, 281.0],
+	[70.0, 277.0], [73.0, 272.0], [77.0, 268.0], [78.0, 262.0], [79.0, 245.0], [85.0, 240.0], [86.0, 237.0],
+	[77.0, 236.0], [68.0, 235.0], [63.0, 233.0], [61.0, 228.0], [59.0, 215.0], [60.0, 200.0], [62.0, 188.0],
+	[64.0, 180.0], [65.0, 170.0], [63.0, 165.0], [67.0, 157.0], [78.0, 147.0], [72.0, 142.0], [70.0, 133.0],
+	[72.0, 124.0]]
+
 const FIGURES := {
 	"neutral": {
 		"panel": [4, 124, 228, 350],
@@ -69,29 +84,45 @@ const FIGURES := {
 		"head_at": [148.3, 104.4],
 		"head_box": [101.0, 42.0, 73.0, 62.0],
 		"outlines": [
-			["head", [[60.0, 0.0], [200.0, 0.0], [200.0, 80.0], [172.0, 96.0], [163.0, 101.0], [152.0, 105.0], [140.0, 104.0],
-				[130.0, 100.5], [122.0, 97.0], [112.0, 96.0], [104.0, 92.0], [97.0, 85.0], [70.0, 46.0], [60.0, 30.0]]],
+			# (Under the chin down to the collar: no skin or jaw shadow may stay on the scarf.)
+			["head", [[60.0, 0.0], [200.0, 0.0], [200.0, 80.0], [172.0, 96.0], [163.0, 101.0], [159.0, 105.0], [154.0, 107.5],
+				[148.0, 108.0], [143.0, 106.5], [139.0, 104.0], [130.0, 100.5], [122.0, 97.0], [112.0, 96.0], [104.0, 92.0],
+				[97.0, 85.0], [70.0, 46.0], [60.0, 30.0]]],
 			["cape", [[-1.2, 167.0], [54.4, 135.7], [82.3, 135.7], [78.8, 153.1], [75.3, 187.8], [64.9, 222.6], [51.0, 250.4],
 				[33.6, 271.3], [-1.2, 271.3]]],
 			["cape", [[-1.2, 173.9], [61.4, 132.2], [96.2, 132.2], [85.7, 153.1], [82.3, 194.8], [75.3, 236.5], [68.4, 264.3],
 				[40.5, 285.2], [-1.2, 264.3]], {"hue": [0.655, 0.75], "sat": 0.4, "val": 0.5}],
-			# The cape's hem behind the legs (seen between them and right of the far leg):
-			# its own piece hanging from the waist, so it does not fly off with the cape.
+			# The cape's hem behind the legs, in two pieces that do not fly off with the
+			# cape: between the legs (cape2, hanging from the waist; its fill joins the bits
+			# seen between the thighs and shins into one sheet behind them) and right of
+			# the far leg (cape3, hanging from behind the far thigh).
 			["cape2", [[100.0, 184.0], [152.0, 184.0], [152.0, 300.0], [100.0, 300.0]],
 				{"hue": [0.655, 0.75], "sat": 0.5, "val": 0.25}],
-			["cape2", [[174.0, 214.0], [206.0, 214.0], [206.0, 268.0], [174.0, 268.0]],
+			["cape3", [[174.0, 214.0], [206.0, 214.0], [206.0, 268.0], [174.0, 268.0]],
 				{"hue": [0.655, 0.75], "sat": 0.5, "val": 0.25}],
+			# The hem's pale tip between the shins.
+			["cape2", [[119.0, 272.0], [132.0, 272.0], [132.0, 298.0], [119.0, 298.0]]],
 		],
 		"accessories": {
 			"cape": {"layer": "wings", "attach": "torso", "hinge": [120.5, 156.6], "move": "flow", "amount": 1.0,
 				"fill": [[75.3, 135.7], [110.1, 128.7], [130.9, 146.1], [130.9, 173.9], [96.2, 201.7], [75.3, 194.8]]},
-			"cape2": {"layer": "wings", "attach": "torso", "hinge": [141.0, 186.0], "move": "flow", "amount": 0.3,
-				"fill": [[112.0, 184.0], [190.0, 184.0], [190.0, 230.0], [150.0, 240.0], [112.0, 240.0]]},
+			"cape2": {"layer": "wings", "attach": "torso", "hinge": [128.0, 188.0], "move": "flow", "amount": 0.2,
+				"fill": [[106.0, 184.0], [150.0, 184.0], [150.0, 300.0], [106.0, 300.0]]},
+			"cape3": {"layer": "wings", "attach": "torso", "hinge": [182.0, 224.0], "move": "flow", "amount": 0.2,
+				"fill": [[166.0, 208.0], [190.0, 208.0], [190.0, 236.0], [166.0, 236.0]]},
 		},
 	},
 	"boost": {
 		"panel": [1176, 124, 232, 350],
-		"extract": {"shadow_from": 292, "soft": [[[0, 70], [100, 70], [100, 250], [0, 250]]]},
+		# The wings glow; the near arm, its fist and the knee spike in front of them are
+		# solid paint (`hard`), except the gap between the upper arm and the chest where
+		# a blade shows. The glow between the blades is peeled all the way.
+		"extract": {"shadow_from": 292, "soft_reach": 90, "soft": [[[0, 70], [100, 70], [100, 250], [0, 250]]],
+			"gaps": [[114, 146]],
+			"hard": [[[84.0, 100.0], [101.0, 100.0], [101.0, 146.0], [98.0, 160.0], [96.0, 172.0], [93.0, 182.0],
+				[101.0, 186.0], [101.0, 262.0], [43.0, 262.0], [43.0, 248.0], [55.0, 236.0], [67.0, 222.0], [79.0, 208.0],
+				[81.0, 203.0], [66.0, 202.0], [60.0, 194.0], [59.0, 180.0], [61.0, 171.0], [67.0, 165.0], [68.0, 150.0],
+				[70.0, 140.0], [73.0, 131.0], [76.0, 123.0], [78.0, 112.0], [81.0, 104.0]]]},
 		"from_2x": {"scale": 3.389, "offset": [-23.65, -19.9], "residual": 14.11},
 		"density": 6.778,
 		"ground": 329.2,
@@ -105,11 +136,12 @@ const FIGURES := {
 			["head", [[50.9, 0.0], [193.2, 0.0], [193.2, 102.1], [162.7, 108.9], [139.0, 112.3], [118.7, 112.3],
 				[98.4, 102.1], [78.0, 95.3], [50.9, 75.0]]],
 			# Crystals left of the near arm (their teal roots included), and the blade seen
-			# between the upper arm and the chest (pale green only: the arm is navy).
+			# between the upper arm and the chest with its dark teal rim (green hues only:
+			# the arm is navy).
 			["wings", [[-16.9, 88.5], [84.0, 88.5], [84.0, 124.0], [83.0, 136.0], [70.0, 142.0], [64.0, 150.0], [61.1, 183.4],
 				[40.7, 237.7], [-16.9, 237.7]]],
 			["wings", [[92.0, 132.0], [114.0, 132.0], [114.0, 172.0], [92.0, 172.0]],
-				{"hue": [0.15, 0.45], "sat": 0.12, "val": 0.35}],
+				{"hue": [0.15, 0.5], "sat": 0.12, "val": 0.15}],
 		],
 		"accessories": {
 			"wings": {"layer": "wings", "attach": "torso", "hinge": [98.4, 132.6], "move": "wing", "amount": 0.4, "scale": 1.45,
@@ -118,7 +150,8 @@ const FIGURES := {
 	},
 	"defense": {
 		"panel": [2, 636, 238, 400],
-		"extract": {"shadow_from": 344},
+		# (A dark speck of paint in the gap between the boots goes.)
+		"extract": {"shadow_from": 344, "drop": [[[94.0, 309.0], [103.0, 309.0], [103.0, 322.0], [94.0, 322.0]]]},
 		"from_2x": {"scale": 4.062, "offset": [-20.54, -27.48], "residual": 11.21},
 		"density": 8.124,
 		"ground": 378.7,
@@ -178,7 +211,13 @@ const FIGURES := {
 	},
 	"ultimate": {
 		"panel": [1176, 626, 250, 410],
-		"extract": {"shadow_from": 354, "soft_reach": 90, "soft": [[[0, 0], [250, 0], [250, 410], [0, 410]]]},
+		# The whole panel glows except the body (a dark bodysuit would be peeled as glow).
+		# The sheet helmet's crest blade is removed with the head: its glow above the
+		# blade goes too (`drop`), so no ghost of it stays over the crystals.
+		"extract": {"shadow_from": 354, "soft_reach": 90, "soft": [[[0, 0], [250, 0], [250, 410], [0, 410]]],
+			"hard": [ULTIMATE_BODY], "hard_margin": 4, "edge_fade": 4,
+			"drop": [[[56.0, 2.0], [88.0, 4.0], [112.0, 22.0], [128.0, 33.0], [120.0, 41.0], [102.0, 28.0], [84.0, 13.0],
+				[68.0, 10.0], [68.0, 20.0], [58.0, 16.0]]]},
 		"from_2x": {"scale": 4.158, "offset": [-33.29, -39.55], "residual": 20.56},
 		"density": 8.316,
 		"ground": 392.9,
@@ -195,13 +234,13 @@ const FIGURES := {
 				[150.0, 124.5], [130.0, 124.5], [120.0, 118.0], [110.0, 108.0], [99.0, 104.0], [92.0, 95.0], [91.0, 76.0],
 				[94.0, 62.0], [91.0, 48.0], [80.0, 35.0], [68.0, 20.0]]],
 			# The body's silhouette (to the bones); every other pixel is a crystal of the wings.
-			["_bone", [[90.0, 116.0], [186.0, 116.0], [182.0, 128.0], [180.0, 155.0], [185.0, 165.0], [198.0, 190.0],
-				[204.0, 205.0], [205.0, 222.0], [200.0, 230.0], [195.0, 240.0], [193.0, 260.0], [191.0, 300.0], [192.0, 330.0],
-				[200.0, 350.0], [212.0, 370.0], [222.0, 397.0], [37.0, 397.0], [45.0, 360.0], [50.0, 330.0], [56.0, 310.0],
-				[60.0, 290.0], [66.0, 265.0], [64.0, 240.0], [61.0, 228.0], [59.0, 200.0], [62.0, 168.0], [70.0, 160.0],
-				[73.0, 135.0], [80.0, 122.0]]],
+			["_bone", ULTIMATE_BODY],
 			["wings", [[-33.3, -39.5], [274.4, -39.5], [274.4, 397.1], [-33.3, 397.1]]],
 		],
+		# The crystals reach the limbs only through their glow: extended under the limbs
+		# they would leave thin outlined strands when an arm or leg turns away. They are
+		# extended only behind the torso (their `fill`).
+		"extend": {"wings": 0.0},
 		"accessories": {
 			"wings": {"layer": "wings", "attach": "torso", "hinge": [145.5, 151.8], "move": "wing", "amount": 0.15, "scale": 1.3,
 				"fill": [[79.0, 126.8], [199.6, 126.8], [203.7, 218.3], [166.3, 234.9], [116.4, 234.9], [74.8, 210.0]]},

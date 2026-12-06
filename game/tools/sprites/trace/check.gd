@@ -104,6 +104,55 @@ static func match_sheet(panel: Image, figure: Image, bg: Color) -> Image:
 	return row([panel, mine, diff])
 
 
+## The sheet panel next to the composite over a light grey and over magenta, and over
+## white with the enclosed see-through pixels (enclosed()) in red: what the sheet's
+## navy hides (a body part made transparent) shows on these backdrops.
+static func vs_sheet(panel: Image, comp: Image, from_y: int) -> Image:
+	var marked := over(comp, Color(1, 1, 1))
+	var mask := enclosed(comp, from_y)
+	for y in comp.get_height():
+		for x in comp.get_width():
+			if mask[y * comp.get_width() + x] != 0:
+				marked.set_pixel(x, y, Color(1, 0, 0))
+	return row([panel, over(comp, Color(0.8, 0.82, 0.85)), over(comp, Color(1, 0, 1)), marked])
+
+
+## Pixels below row `from_y` that are mostly see-through (alpha < 0.5) while all eight
+## rays from them meet a solid pixel (alpha >= 0.9) within `reach` px: holes in the
+## body, or real gaps (between an arm and the body, between the legs), which the sheet
+## must show as background too.
+static func enclosed(img: Image, from_y: int, reach := 30) -> PackedByteArray:
+	var w := img.get_width()
+	var h := img.get_height()
+	var px := img.get_data()
+	var out := PackedByteArray()
+	out.resize(w * h)
+	out.fill(0)
+	var dirs := [Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1), Vector2i(1, 1), Vector2i(-1, 1),
+			Vector2i(1, -1), Vector2i(-1, -1)]
+	for y in range(maxi(from_y, 0), h):
+		for x in w:
+			if px[(y * w + x) * 4 + 3] >= 128:
+				continue
+			var shut := true
+			for d in dirs:
+				var hit := false
+				for k in range(1, reach + 1):
+					var qx: int = x + d.x * k
+					var qy: int = y + d.y * k
+					if qx < 0 or qy < 0 or qx >= w or qy >= h:
+						break
+					if px[(qy * w + qx) * 4 + 3] >= 230:
+						hit = true
+						break
+				if not hit:
+					shut = false
+					break
+			if shut:
+				out[y * w + x] = 1
+	return out
+
+
 ## Every part on its own checkerboard, `cols` per row, a coloured bar above each
 ## (the same colour as in owner_map()).
 static func parts_sheet(parts: Dictionary, order: Array, cols := 6) -> Image:

@@ -10,11 +10,18 @@ extends SceneTree
 ##   ix_<armor>.png        all parts composited: the headless body (look-dev)
 ##   ix_<armor>.json       density, canvas, ground, joints, parts (back to front),
 ##                         accessories, rigid, muzzle, head_at, head_box (see ix_spec.gd),
+##                         head_cut ([x, y, w, h] of everything removed with the sheet's
+##                         head, fins and crest included: what IX's own head must cover),
 ##                         source (panel and registration, for reference)
 ## Printed per armor: pixels that differ between the parts' composite and the figure,
-## figure pixels no part holds and part pixels outside the figure (all must be 0).
-## --check also writes look-dev renders: <armor>_match.png (sheet | figure over the
-## sheet's navy | difference, x2), _light.png (the headless body over a light backdrop,
+## figure pixels no part holds and part pixels outside the figure (all must be 0: the
+## cut against the extraction, NOT against the sheet), and the background pieces the
+## figure encloses (filled = given back to the body as its own dark paint).
+## --check also writes look-dev renders: <armor>_vs.png (sheet | the headless body over
+## light grey | over magenta | over white with enclosed see-through pixels red, x2: the
+## one that shows a body part the extraction lost; the count is printed),
+## _match.png (sheet | figure over the sheet's navy | difference, x2: the navy hides
+## lost dark paint, use _vs for that), _light.png (the headless body over a light backdrop,
 ## x2), _head.png (the removed head's box, head_at and the neck joint, x3), _parts.png
 ## (every part on a checkerboard), _detail.png (every part cut out, plain and with its
 ## extension tinted), _owner.png (who owns what, bones and joints, x3), _grid_a /
@@ -85,6 +92,7 @@ func _build(sheet: Image, armor: String, check_dir: String, dry: bool) -> void:
 	var removed := 0
 	var lost := 0
 	var spill := 0
+	var head_cut := Rect2i()
 	for y in h:
 		for x in w:
 			var o: int = res.owner[y * w + x]
@@ -93,6 +101,7 @@ func _build(sheet: Image, armor: String, check_dir: String, dry: bool) -> void:
 			if o == head or o < 0:
 				if o == head:
 					removed += 1
+					head_cut = head_cut.expand(Vector2i(x, y)) if removed > 1 else Rect2i(x, y, 0, 0)
 				elif b.a > 0.0:
 					lost += 1
 				# (A part allowed into the removed head by `head_reach` may show there.)
@@ -107,9 +116,15 @@ func _build(sheet: Image, armor: String, check_dir: String, dry: bool) -> void:
 	for name in order:
 		var used: Rect2i = parts[name].get_used_rect()
 		sizes.append("%s %dx%d+%d" % [name, used.size.x, used.size.y, res.extended[name]])
-	print("%s: canvas %dx%d, figure box %s, %d px in parts, %d px of head removed, %d px differ from the figure, %d lost, %d spilt, %d ms" % [
-			armor, w, h, ex.rect, owned, removed, wrong, lost, spill, Time.get_ticks_msec() - t0])
+	head_cut.size += Vector2i.ONE
+	print("%s: canvas %dx%d, figure box %s, %d px in parts, %d px of head removed (box %s), %d px differ from the figure, %d lost, %d spilt, %d ms" % [
+			armor, w, h, ex.rect, owned, removed, head_cut, wrong, lost, spill, Time.get_ticks_msec() - t0])
 	print("   parts (used box + extension px): ", ", ".join(sizes))
+	var hl := []
+	for hole in ex.holes:
+		var r: Rect2i = hole.rect
+		hl.append("%d,%d %dx%d %dpx%s" % [r.position.x, r.position.y, r.size.x, r.size.y, hole.size, " filled" if hole.filled else ""])
+	print("   enclosed background pieces: ", ", ".join(hl))
 	if not dry:
 		var dir := ProjectSettings.globalize_path(ART)
 		var atlas := Image.create(w * order.size(), h, false, Image.FORMAT_RGBA8)
@@ -119,11 +134,20 @@ func _build(sheet: Image, armor: String, check_dir: String, dry: bool) -> void:
 		atlas.save_png(dir.path_join("ix_%s_parts.png" % armor))
 		comp.save_png(dir.path_join("ix_%s.png" % armor))
 		var f := FileAccess.open(dir.path_join("ix_%s.json" % armor), FileAccess.WRITE)
-		f.store_string(JSON.stringify(_json(spec, order, w, h), " ", false) + "\n")
+		f.store_string(JSON.stringify(_json(spec, order, w, h, head_cut), " ", false) + "\n")
 		f.close()
 	if check_dir != "":
 		var bg: Color = ex.bg
 		Check.zoom(Check.match_sheet(sheet.get_region(panel), comp, bg), 2).save_png(check_dir.path_join("%s_match.png" % armor))
+		# Against the sheet on backdrops that are not its navy (a body part the
+		# extraction made see-through shows here, not in _match), x2.
+		var from_y := int(spec.head_at[1]) + 4
+		var shut := Check.enclosed(comp, from_y)
+		var n_shut := 0
+		for v in shut:
+			n_shut += v
+		print("   enclosed see-through px below the head: %d (gaps between limbs, or holes: see _vs.png)" % n_shut)
+		Check.zoom(Check.vs_sheet(sheet.get_region(panel), comp, from_y), 2).save_png(check_dir.path_join("%s_vs.png" % armor))
 		# The headless body over a light backdrop, x2 (no navy halo may show).
 		Check.zoom(Check.over(comp, Color(0.85, 0.87, 0.9)), 2).save_png(check_dir.path_join("%s_light.png" % armor))
 		# The removed head's box (red), head_at (green) and the neck joint (yellow) over
@@ -155,7 +179,9 @@ func _build(sheet: Image, armor: String, check_dir: String, dry: bool) -> void:
 
 
 ## The art JSON (D4 format; coordinates in canvas pixels, `density` of them per world unit).
-func _json(spec: Dictionary, order: Array, w: int, h: int) -> Dictionary:
+## `head_cut`: box of every pixel removed with the sheet's head (fins and crest
+## included, so larger than head_box): what IX's own head must cover.
+func _json(spec: Dictionary, order: Array, w: int, h: int, head_cut: Rect2i) -> Dictionary:
 	var acc := {}
 	# Accessories in drawing order, so key order = order inside a layer.
 	for name in order:
@@ -181,5 +207,6 @@ func _json(spec: Dictionary, order: Array, w: int, h: int) -> Dictionary:
 		out["muzzle"] = spec.muzzle
 	out["head_at"] = spec.head_at
 	out["head_box"] = spec.head_box
+	out["head_cut"] = [head_cut.position.x, head_cut.position.y, head_cut.size.x, head_cut.size.y]
 	out["source"] = {"panel": spec.panel, "from_2x": spec.get("from_2x", {})}
 	return out
