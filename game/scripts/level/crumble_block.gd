@@ -1,6 +1,8 @@
 extends StaticBody2D
-## Crumbling floor ('c', one object per horizontal run): shakes for SHAKE seconds
-## after the player stands on it, falls away, and returns after RESPAWN seconds.
+## Crumbling floor ('c', one object per horizontal run): shakes for `delay` seconds
+## after the player stands on it, falls away, and returns after `respawn` seconds
+## (`; @def ... c delay= respawn=`, E4; defaults SHAKE and RESPAWN). `respawn` 0: it
+## stays down until the level reloads.
 
 const Autoloads = preload("res://scripts/core/autoloads.gd")
 
@@ -13,6 +15,10 @@ const TEX = preload("res://art/devices/crumble.png")
 const TILE := 16.0
 
 var rect := Rect2()
+var delay := SHAKE
+var respawn := RESPAWN
+## Fell with `respawn` 0: gone until the level reloads.
+var gone_for_good := false
 var _timer := -1.0  # < 0 idle, counting down while shaking
 var _gone := 0.0
 var _t := 0.0
@@ -31,6 +37,8 @@ func _ready() -> void:
 
 func _physics_process(delta: float) -> void:
 	_t += delta
+	if gone_for_good:
+		return
 	if _gone > 0.0:
 		_gone -= delta
 		if _gone <= 0.0 and not _player_inside():
@@ -40,13 +48,16 @@ func _physics_process(delta: float) -> void:
 		queue_redraw()
 		return
 	if _timer < 0.0 and _player_on_top():
-		_timer = SHAKE
+		_timer = delay
 		Autoloads.sfx("crumble")
 	if _timer >= 0.0:
 		_timer -= delta
 		if _timer < 0.0:
 			collision_layer = 0
-			_gone = RESPAWN
+			if respawn <= 0.0:
+				gone_for_good = true
+			else:
+				_gone = respawn
 		queue_redraw()
 
 
@@ -64,6 +75,8 @@ func _player_inside() -> bool:
 
 
 func _draw() -> void:
+	if gone_for_good:
+		return
 	if _gone > 0.0:
 		# Dashed ghost where the slab will return.
 		var col := Color("9fc274", 0.18)
@@ -80,7 +93,7 @@ func _draw() -> void:
 	var shake := Vector2(roundf(sin(_t * 70.0)), 0.0) if shaking else Vector2.ZERO
 	var stage := 0
 	if shaking:
-		stage = 1 if _timer > SHAKE * 0.5 else 2
+		stage = 1 if _timer > delay * 0.5 else 2
 	var n := int(rect.size.x / TILE)
 	for i in n:
 		var piece := 0 if n == 1 else (1 if i == 0 else (3 if i == n - 1 else 2))
@@ -88,7 +101,7 @@ func _draw() -> void:
 				Rect2(piece * TILE, stage * TILE, TILE, TILE))
 	if shaking:
 		# Grit trickling out of the underside.
-		var fall := (SHAKE - _timer) * 40.0
+		var fall := (delay - _timer) * 40.0
 		for k in n * 2:
 			var gx := rect.position.x + float((k * 7 + 3) % int(rect.size.x))
 			var gy := rect.end.y + floorf(fmod(fall + k * 3.0, 9.0))

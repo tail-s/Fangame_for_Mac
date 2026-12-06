@@ -1,6 +1,8 @@
 extends Node2D
-## Laser emitter ('>' '<' 'v') whose beam follows mirrors ('/' '\') until it
-## hits a wall. Cycles: off -> warning -> on. Touching the beam deals damage.
+## Laser emitter ('>' '<' 'v') or heat vent ('u') whose beam follows mirrors ('/' '\')
+## until it hits a wall. Cycles: off -> warning -> on. Touching the beam deals damage.
+## Timing and phase are per emitter (`; @def`, E4); a cut emitter (its `cut=` switch
+## group fired, E6) stays off for good.
 
 const Layers = preload("res://scripts/core/layers.gd")
 const DamageZone = preload("res://scripts/level/damage_zone.gd")
@@ -17,7 +19,15 @@ const ON_TIME := 1.6
 
 var segments: Array = []  # [Vector2 from, Vector2 to] pairs in world space
 var emitter_rect := Rect2()
+## Seconds into the cycle at load (the cycle starts with the off time).
 var phase_offset := 0.0
+var off_time := OFF_TIME
+var warn_time := WARN_TIME
+var on_time := ON_TIME
+## Switched off for good by its `cut=` group (E6).
+var cut := false
+## The beam ends in open air (`reach=`): no splash at its end.
+var open_end := false
 var damage := 3
 ## True makes the beam throw the player (see damage_zone.gd); by default its damage decides.
 var heavy := false
@@ -29,12 +39,16 @@ var _t := 0.0
 
 
 func _ready() -> void:
-	_clock = phase_offset
+	_clock = fmod(phase_offset, off_time + warn_time + on_time)
 	_area = DamageZone.new()
 	_area.damage = damage
 	_area.heavy = heavy
-	_area.collision_layer = 0
+	# The zone stays on the hazard layer; switching it on makes it monitorable, which
+	# puts it back into the space as a new shape, so a player standing still in the
+	# beam is hit the moment it fires (F2: a layer change alone was not noticed).
+	_area.collision_layer = Layers.HAZARD
 	_area.collision_mask = 0
+	_area.monitorable = false
 	for seg in segments:
 		var a: Vector2 = seg[0]
 		var b: Vector2 = seg[1]
@@ -48,19 +62,29 @@ func _ready() -> void:
 
 
 func is_on() -> bool:
-	return _clock >= OFF_TIME + WARN_TIME
+	return not cut and _clock >= off_time + warn_time
+
+
+## Stops the emitter for good (its `cut=` group fired).
+func stop() -> void:
+	cut = true
+	if _area != null:
+		_area.set_deferred("monitorable", false)
+	queue_redraw()
 
 
 func _physics_process(delta: float) -> void:
 	_t += delta
-	_clock = fmod(_clock + delta, OFF_TIME + WARN_TIME + ON_TIME)
-	_area.collision_layer = Layers.HAZARD if is_on() else 0
+	_clock = fmod(_clock + delta, off_time + warn_time + on_time)
+	var on := is_on()
+	if on != _area.monitorable:
+		_area.set_deferred("monitorable", on)
 	queue_redraw()
 
 
 func _draw() -> void:
 	var on := is_on()
-	var warn := _clock >= OFF_TIME and not on
+	var warn := not cut and _clock >= off_time and not on
 	var blink := int(_t * 16.0) % 2 == 0
 	if on:
 		for seg in segments:
@@ -70,7 +94,7 @@ func _draw() -> void:
 				_beam(seg[0], seg[1])
 		for i in range(1, segments.size()):
 			_flare(segments[i][0])
-		if not segments.is_empty() and style != "flame":
+		if not segments.is_empty() and style != "flame" and not open_end:
 			_impact(segments[-1][0], segments[-1][1])
 	elif warn:
 		for seg in segments:
@@ -199,7 +223,7 @@ func _flame(a: Vector2, b: Vector2) -> void:
 
 ## Warning on a laser: a spark at the lens growing as the shot charges.
 func _charge(p: Vector2) -> void:
-	var k := clampf((_clock - OFF_TIME) / WARN_TIME, 0.0, 1.0)
+	var k := clampf((_clock - off_time) / maxf(warn_time, 0.001), 0.0, 1.0)
 	var r := 1.0 + floorf(k * 3.0)
 	draw_rect(Rect2(p - Vector2(r + 1.0, r + 1.0), Vector2(r + 1.0, r + 1.0) * 2.0), Color(BEAM[2], 0.35))
 	draw_rect(Rect2(p - Vector2(r, r), Vector2(r, r) * 2.0), BEAM[3])

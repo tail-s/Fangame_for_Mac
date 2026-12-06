@@ -1,6 +1,7 @@
 extends Node2D
 ## Electrified floor ('e' tiles are solid). On a fixed beat the surface charges:
-## off -> warning sparks -> on (touching the top surface deals damage).
+## off -> warning sparks -> on (touching the top surface deals damage). One node per
+## group (`; @def ... e group= phase=`, E4); a cut group (E6) stays off for good.
 
 const Layers = preload("res://scripts/core/layers.gd")
 const DamageZone = preload("res://scripts/level/damage_zone.gd")
@@ -11,6 +12,13 @@ const ON_TIME := 0.9
 const RAIL := [Color("4a3412"), Color("8a6d2a"), Color("c9a845"), Color("efcf5f"), Color("fff3a8")]
 
 var rects: Array[Rect2] = []
+## Seconds into the cycle at load, and the cycle's parts.
+var phase_offset := 0.0
+var off_time := OFF_TIME
+var warn_time := WARN_TIME
+var on_time := ON_TIME
+## Switched off for good by its `cut=` group (E6).
+var cut := false
 var damage := 3
 ## True makes the shock throw the player (see damage_zone.gd); by default its damage decides.
 var heavy := false
@@ -20,11 +28,15 @@ var _t := 0.0
 
 
 func _ready() -> void:
+	_clock = fmod(phase_offset, off_time + warn_time + on_time)
 	_zone = DamageZone.new()
 	_zone.damage = damage
 	_zone.heavy = heavy
-	_zone.collision_layer = 0
+	# Monitorable only while charged, so a player standing still on it is hit when it
+	# charges (F2; see laser.gd).
+	_zone.collision_layer = Layers.HAZARD
 	_zone.collision_mask = 0
+	_zone.monitorable = false
 	for r in rects:
 		var cs := CollisionShape2D.new()
 		var shape := RectangleShape2D.new()
@@ -36,19 +48,29 @@ func _ready() -> void:
 
 
 func is_on() -> bool:
-	return _clock >= OFF_TIME + WARN_TIME
+	return not cut and _clock >= off_time + warn_time
+
+
+## Switches the group off for good (its `cut=` group fired).
+func stop() -> void:
+	cut = true
+	if _zone != null:
+		_zone.set_deferred("monitorable", false)
+	queue_redraw()
 
 
 func _physics_process(delta: float) -> void:
 	_t += delta
-	_clock = fmod(_clock + delta, OFF_TIME + WARN_TIME + ON_TIME)
-	_zone.collision_layer = Layers.HAZARD if is_on() else 0
+	_clock = fmod(_clock + delta, off_time + warn_time + on_time)
+	var on := is_on()
+	if on != _zone.monitorable:
+		_zone.set_deferred("monitorable", on)
 	queue_redraw()
 
 
 func _draw() -> void:
 	var on := is_on()
-	var warn := _clock >= OFF_TIME and not on
+	var warn := not cut and _clock >= off_time and not on
 	var f := int(_t * 24.0)
 	var blink := int(_t * 16.0) % 2 == 0
 	# Segmented conductor rail over the top of the 'e' tiles: gold plates split by

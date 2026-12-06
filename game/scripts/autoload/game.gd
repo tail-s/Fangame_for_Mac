@@ -15,8 +15,13 @@ const WeaponShot = preload("res://scripts/combat/weapon_shot.gd")
 const CHARACTER_IDS := ["ix", "sable", "echo"]
 const DEFAULT_PARTY := ["ix", "sable"]
 
-const SAVE_VERSION := 1
+## 2: stable HP-tank ids (`@def ... + id=`), the `shortcuts` field, best times reset
+## (load_game() migrates older files, F5).
+const SAVE_VERSION := 2
 const BASE_HP := 16
+## HP-up per tank, and the load clamp on the bonus (16 tanks).
+const TANK_HP := 2
+const HP_BONUS_MAX := 32
 
 ## Options (separate from the save slot, GDD §8-2 phase 6 accessibility).
 const SETTINGS_PATH := "user://settings.cfg"
@@ -35,6 +40,9 @@ var stats := {}
 
 var checkpoint := Vector2.ZERO
 var has_checkpoint := false
+## Switch groups fired in this sortie, per stage id (level.gd E6). Like the checkpoint
+## they survive a death and are cleared by a stage start and by R (clear_checkpoint()).
+var _sortie_groups := {}
 var deaths := 0
 var settings := default_settings()
 
@@ -566,6 +574,8 @@ func default_data() -> Dictionary:
 		# Optional challenge records per stage (GDD §2-3: time pressure only as a
 		# chosen challenge): {"best": seconds, "nodmg": bool}
 		"records": {},
+		# Opened shortcut gates: stage id -> switch groups declared persist=1 (E6).
+		"shortcuts": {},
 	}
 
 
@@ -615,13 +625,24 @@ func load_game() -> bool:
 	if _valid_party(parsed.get("party")):
 		d["party"] = parsed["party"].duplicate()
 	d["ultimate"] = parsed.get("ultimate", false) == true
-	d["hp_bonus"] = clampi(int(parsed.get("hp_bonus", 0)), 0, 32)
+	d["hp_bonus"] = clampi(int(parsed.get("hp_bonus", 0)), 0, HP_BONUS_MAX)
 	if typeof(parsed.get("records")) == TYPE_DICTIONARY:
 		for id in parsed["records"]:
 			var r = parsed["records"][id]
 			if typeof(id) == TYPE_STRING and typeof(r) == TYPE_DICTIONARY \
 					and typeof(r.get("best")) in [TYPE_INT, TYPE_FLOAT] and float(r.best) > 0.0:
 				d["records"][id] = {"best": float(r.best), "nodmg": r.get("nodmg", false) == true}
+	if typeof(parsed.get("shortcuts")) == TYPE_DICTIONARY:
+		for id in parsed["shortcuts"]:
+			var groups = parsed["shortcuts"][id]
+			if typeof(id) == TYPE_STRING and typeof(groups) == TYPE_ARRAY:
+				var ok: Array = groups.filter(func(g): return typeof(g) == TYPE_STRING)
+				if not ok.is_empty():
+					d["shortcuts"][id] = ok
+	var version = parsed.get("version", 1)
+	var migrated: bool = typeof(version) not in [TYPE_INT, TYPE_FLOAT] or int(version) < SAVE_VERSION
+	if migrated:
+		_migrate_v2(d)
 	data = d
 	var worn = parsed.get("armor")
 	if parsed.get("frame") == "ultimate":
@@ -629,7 +650,22 @@ func load_game() -> bool:
 	if ArmorData.is_armor(worn) and is_armor_unlocked(worn):
 		data["armor"] = worn
 	_refresh()
+	if migrated:
+		save_game()
 	return true
+
+
+## SAVE_VERSION 1 -> 2 (F5). Tanks were keyed by tile ("<stage>_hp_<x>_<y>"), so any
+## tank that moved could be taken again: those ids are dropped and the HP bonus is
+## recounted from the tanks that remain (stable `id=` tanks; none in a version 1 file).
+## Best times are reset (the maps they were set on are gone); capsules, clears,
+## weapons and flags are kept, and the shortcuts start empty.
+func _migrate_v2(d: Dictionary) -> void:
+	d["collected"] = d["collected"].filter(func(id): return not "_hp_" in id)
+	d["hp_bonus"] = clampi(d["collected"].size() * TANK_HP, 0, HP_BONUS_MAX)
+	d["records"] = {}
+	d["shortcuts"] = {}
+	d["version"] = SAVE_VERSION
 
 
 # --- armor ------------------------------------------------------------------------
@@ -818,6 +854,34 @@ func set_checkpoint(pos: Vector2) -> void:
 
 func clear_checkpoint() -> void:
 	has_checkpoint = false
+	_sortie_groups = {}
+
+
+# --- switch groups (level.gd E6) ---------------------------------------------------
+
+## Groups fired in this sortie on `stage_id`.
+func sortie_groups(stage_id: String) -> Array:
+	return _sortie_groups.get(stage_id, [])
+
+
+## Shortcut groups opened for good on `stage_id` (saved).
+func shortcut_groups(stage_id: String) -> Array:
+	return data.get("shortcuts", {}).get(stage_id, [])
+
+
+## A switch group fired: remembered for the sortie, and saved when it is a shortcut.
+func remember_group(stage_id: String, group: String, persist: bool) -> void:
+	if not _sortie_groups.has(stage_id):
+		_sortie_groups[stage_id] = []
+	if not _sortie_groups[stage_id].has(group):
+		_sortie_groups[stage_id].append(group)
+	if persist and not shortcut_groups(stage_id).has(group):
+		if not data.has("shortcuts"):
+			data["shortcuts"] = {}
+		if not data["shortcuts"].has(stage_id):
+			data["shortcuts"][stage_id] = []
+		data["shortcuts"][stage_id].append(group)
+		save_game()
 
 
 # --- internals ----------------------------------------------------------------------

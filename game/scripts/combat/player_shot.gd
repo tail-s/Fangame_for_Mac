@@ -47,6 +47,8 @@ var source = null
 var _t := 0.0
 var _hit := {}
 var _done := false
+## The shot's own hit box (F3 asks the space what else it overlaps).
+var _box: CollisionShape2D
 
 
 func setup(lv: int, d: int, angle := 0.0, spread_piece := false) -> void:
@@ -130,6 +132,7 @@ func _ready() -> void:
 				add_to_group("player_shot_small")
 	cs.shape = rect
 	add_child(cs)
+	_box = cs
 	add_to_group("player_shot")
 	_start = position
 	body_entered.connect(_on_body_entered)
@@ -205,8 +208,27 @@ func _on_body_entered(body: Node) -> void:
 		_impact()
 
 
+## F3: a breaker shot breaks every cracked wall its box overlaps before it stops, not
+## only the first one the physics step reports (two walls side by side, a wall and the
+## plug above it).
+func _break_overlapping() -> void:
+	if _box == null or _box.shape == null or not is_inside_tree():
+		return
+	var q := PhysicsShapeQueryParameters2D.new()
+	q.shape = _box.shape
+	q.transform = _box.global_transform
+	q.collision_mask = Layers.WORLD
+	q.collide_with_areas = false
+	for hit in get_world_2d().direct_space_state.intersect_shape(q, 16):
+		var other = hit.get("collider")
+		if other != null and other.is_in_group("breakable"):
+			other.break_wall()
+
+
 func _impact() -> void:
 	_done = true
+	if breaker:
+		_break_overlapping()
 	_leave_plasma()
 	var fx := Explosion.new()
 	fx.size = 5.0
