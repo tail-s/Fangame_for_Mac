@@ -8,18 +8,16 @@ extends CanvasGroup
 ## first and the result is tinted and faded as one image (group_shader()). Fading the
 ## sprites one by one would show every joint twice as dark.
 
-## The heroes' shipped colours, per part sprite: the art's colour times itself (and the
-## inherited modulate once). The per-sprite flash shader of the frame-sheet days
-## (sprite_flash.gdshader) multiplied the texture in twice, because Godot 4's fragment
-## COLOR already holds it, so every hero has always been shown with squared, darker
-## colours: deep outlines, near-black accessory fills (cape / wing / coat roots). The
-## game keeps that look until it is changed on purpose (then drop this material and
-## paint the fills; the HUD badge already shows the true colours, as before).
-## Alpha is not squared, so the soft edges of high-density art keep their width.
+## The heroes' colours, per part sprite: the art's true colours times the inherited
+## modulate (Godot 4's fragment COLOR already holds the texel, so the shader adds
+## nothing). Until phase 17 the per-sprite flash shader of the frame-sheet days
+## multiplied the texture in a second time, which squared every colour (darker, deep
+## outlines, near-black cape and coat roots); the high-resolution art is shown as drawn,
+## like the design sheet and the HUD badge. The cape / coat roots behind the body are
+## regrown cloth in the art now (tools/sprites/trace/cut.gd), not flat fill patches.
 const PART_CODE := """shader_type canvas_item;
 
 void fragment() {
-	COLOR.rgb *= texture(TEXTURE, UV).rgb;
 }
 """
 
@@ -75,7 +73,7 @@ static func group_shader() -> Shader:
 	return _group_shader
 
 
-## The material every character part sprite shares (PART_CODE: shipped colours).
+## The material every character part sprite shares (PART_CODE: the art's true colours).
 static func part_material() -> ShaderMaterial:
 	if _part_material == null:
 		var sh := Shader.new()

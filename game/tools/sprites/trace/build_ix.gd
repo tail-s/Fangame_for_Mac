@@ -4,17 +4,21 @@ extends SceneTree
 ##       --sheet=/abs/sheet6.png [--armor=brave] [--check=/abs/dir] [--dry]
 ## The sheet (the user's six-armor design sheet, 1746 x 1084) stays outside the repo.
 ## Per armor (ix_spec.gd): the figure is lifted off its panel (extract.gd), cut into
-## the rig's parts and every part extended under the parts in front of it (cut.gd),
-## then written to res://tools/sprites/art/ in the D4 art format:
+## the rig's parts and every part extended under the parts in front of it (cut.gd).
+## The sheet's head is dropped: IX's own head (tools/sprites/figures/ix_head.gd, sized
+## and placed from head_box / head_at) is drawn on the head part, and the bodysuit neck
+## it turns on is drawn into the torso behind its collar. Then everything is written to
+## res://tools/sprites/art/ in the D4 art format:
 ##   ix_<armor>_parts.png  every part on its own full canvas, side by side ("parts" order)
-##   ix_<armor>.png        all parts composited: the headless body (look-dev)
+##   ix_<armor>.png        all parts composited (look-dev)
 ##   ix_<armor>.json       density, canvas, ground, joints, parts (back to front),
 ##                         accessories, rigid, muzzle, head_at, head_box (see ix_spec.gd),
 ##                         head_cut ([x, y, w, h] of everything removed with the sheet's
 ##                         head, fins and crest included: what IX's own head must cover
 ##                         on the body; regrown wings have no hole there),
 ##                         source (panel and registration, for reference)
-## Printed per armor: pixels that differ between the parts' composite and the figure,
+## Printed per armor (on the body before the head is drawn): pixels that differ between
+## the parts' composite and the figure,
 ## figure pixels no part holds and part pixels outside the figure (all must be 0: the
 ## cut against the extraction, NOT against the sheet; counted apart: soft front edges
 ## over a regrown part, outline pixels regrown over and the removed head's area regrown
@@ -22,7 +26,9 @@ extends SceneTree
 ## body as its own dark paint) and, with --check, the opaque pixels below the floor in
 ## the crouch pose (boots excepted; an approximation: the rig's crouch kneels on the
 ## far knee, this one keeps both feet planted).
-## --check also writes look-dev renders: <armor>_vs.png (sheet | the headless body over
+## --check also writes look-dev renders (with IX's head unless named headless):
+## <armor>_face.png (the sheet's head | IX's head on the body, x6, the sheet head's box
+## in red: sizes and places compared at one scale), <armor>_vs.png (sheet | the body over
 ## light grey | over magenta | over white with enclosed see-through pixels red, x2: the
 ## one that shows a body part the extraction lost; the count is printed),
 ## _match.png (sheet | figure over the sheet's navy | difference, x2: the navy hides
@@ -42,6 +48,7 @@ const Extract = preload("res://tools/sprites/trace/extract.gd")
 const Cut = preload("res://tools/sprites/trace/cut.gd")
 const Check = preload("res://tools/sprites/trace/check.gd")
 const Spec = preload("res://tools/sprites/trace/ix_spec.gd")
+const IxHead = preload("res://tools/sprites/figures/ix_head.gd")
 
 const ART := "res://tools/sprites/art/"
 
@@ -151,6 +158,27 @@ func _build(sheet: Image, armor: String, check_dir: String, dry: bool) -> void:
 						mixed += 1
 					else:
 						wrong += 1
+	# IX's own head on the head part; the neck it turns on behind the torso's collar (so
+	# a turned head shows the neck, never a gap).
+	var hb: Array = spec.head_box
+	var drawn := IxHead.render(armor, float(spec.density), Vector2i(w, h), Rect2(hb[0], hb[1], hb[2], hb[3]),
+			Vector2(spec.head_at[0], spec.head_at[1]), res.outline)
+	parts["head"] = drawn.head
+	var torso: Image = drawn.neck
+	torso.blend_rect(parts.torso, Rect2i(0, 0, w, h), Vector2i.ZERO)
+	parts["torso"] = torso
+	# Head pieces that move on their own (Ranger's antenna): accessories carried by the
+	# head, drawn in front of it.
+	if not drawn.extras.is_empty():
+		spec = spec.duplicate(true)
+	for piece in drawn.extras:
+		order.insert(order.find("head") + 1, piece.name)
+		parts[piece.name] = piece.img
+		res.extended[piece.name] = 0
+		res.ext_masks[piece.name] = PackedByteArray()
+		spec.accessories[piece.name] = piece.accessory
+	var headless := comp
+	comp = Check.composite(parts, order)
 	var sizes := []
 	for name in order:
 		var used: Rect2i = parts[name].get_used_rect()
@@ -177,7 +205,19 @@ func _build(sheet: Image, armor: String, check_dir: String, dry: bool) -> void:
 		f.close()
 	if check_dir != "":
 		var bg: Color = ex.bg
-		Check.zoom(Check.match_sheet(sheet.get_region(panel), comp, bg), 2).save_png(check_dir.path_join("%s_match.png" % armor))
+		# The sheet's head next to IX's at one scale, x6, the sheet head's box in red.
+		var hbox := Rect2i(int(hb[0]), int(hb[1]), int(hb[2]), int(hb[3]))
+		var around := hbox.grow_individual(28, 30, 22, 14).intersection(Rect2i(0, 0, w, h))
+		var faces := []
+		for img in [sheet.get_region(panel), Check.over(comp, bg)]:
+			var big := Check.zoom((img as Image).get_region(around), 6)
+			var a := Vector2(hbox.position - around.position) * 6.0
+			var b := a + Vector2(hbox.size) * 6.0
+			for c in [[a, Vector2(b.x, a.y)], [Vector2(b.x, a.y), b], [b, Vector2(a.x, b.y)], [Vector2(a.x, b.y), a]]:
+				Check._line(big, c[0], c[1], Color(1, 0, 0))
+			faces.append(big)
+		Check.row(faces).save_png(check_dir.path_join("%s_face.png" % armor))
+		Check.zoom(Check.match_sheet(sheet.get_region(panel), headless, bg), 2).save_png(check_dir.path_join("%s_match.png" % armor))
 		# Against the sheet on backdrops that are not its navy (a body part the
 		# extraction made see-through shows here, not in _match), x2.
 		var from_y := int(spec.head_at[1]) + 4

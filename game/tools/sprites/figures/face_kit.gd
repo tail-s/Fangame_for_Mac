@@ -27,6 +27,10 @@ extends RefCounted
 ##   scowl        float   how far the upper lids sink from the outer to the inner
 ##                        corner (0.8; 0 = level, calm eyes)
 ##   eye_w, eye_h float   eye size factors (1.0)
+##   far_w        float   extra width factor of the far eye (1.0; below 1 turns the
+##                        face further away from the viewer)
+##   near_at      Vector2 offset of the near eye from its place (Vector2.ZERO; + x moves
+##                        it towards the nose, for a face whose near side a helmet hides)
 ##   lid          float   upper lid thickness (1.0)
 ##   look         Vector2 iris offset in eye half-sizes (0.15, 0.1)
 ##   brows        Color / null   draws eyebrows in this colour (null: hidden by a rim)
@@ -52,6 +56,8 @@ const DEFAULTS := {
 	"scowl": 0.8,
 	"eye_w": 1.0,
 	"eye_h": 1.0,
+	"far_w": 1.0,
+	"near_at": Vector2.ZERO,
 	"lid": 1.0,
 	"look": Vector2(0.15, 0.1),
 	"brows": null,
@@ -233,8 +239,9 @@ static func draw(r: HdRaster, at: Vector2, opts := {}) -> Dictionary:
 			[0.26 * s, 0.5 * s, 0.26 * s], c_line)
 	r.stroke(PackedVector2Array([P.call(0.9, 3.92), P.call(1.6, 3.88)]), 0.3 * s, c_shadow)
 	r.unclip()
-	_eye(r, P.call(ANCHORS.eye_near.x, ANCHORS.eye_near.y), EYE_NEAR, 1.0, o, s)
-	_eye(r, P.call(ANCHORS.eye_far.x, ANCHORS.eye_far.y), EYE_FAR, -1.0, o, s)
+	var near_at: Vector2 = o.near_at
+	_eye(r, P.call(ANCHORS.eye_near.x + near_at.x, ANCHORS.eye_near.y + near_at.y), EYE_NEAR, 1.0, o, s)
+	_eye(r, P.call(ANCHORS.eye_far.x, ANCHORS.eye_far.y), Vector2(EYE_FAR.x * float(o.far_w), EYE_FAR.y), -1.0, o, s)
 	if window != null:
 		r.unclip()
 	return anchors(at, o)

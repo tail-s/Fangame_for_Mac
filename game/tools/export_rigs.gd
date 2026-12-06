@@ -18,17 +18,19 @@ extends SceneTree
 ##                              ix_cutout_model.gd rigid_follow_pose; default upright)
 ## Run `godot --headless --path game --import` afterwards so the new atlases load.
 ##
-## Art sources of the shipped rigs:
-##   SABLE, ECHO  their density-6 drawings in tools/sprites/art/ (tools/build_figures.gd)
-##   IX           the 2x drawings of commit 60af2a7 (ix_<armor>.json + .png, single
-##                drawing + polygons). The HD bodies in tools/sprites/art/ix_<armor>*
-##                (tools/sprites/trace/build_ix.gd) are headless on purpose until IX's
-##                head round, so a drawing without head texels is refused (nothing is
-##                written for that character). Until then:
+## Art sources of the shipped rigs (all in tools/sprites/art/, the default):
+##   SABLE, ECHO  their density-6 drawings (tools/build_figures.gd)
+##   IX           the six HD armor drawings traced from the design sheet, about 6.8 to
+##                8.4 texels per unit, with IX's own heads
+##                (tools/sprites/trace/build_ix.gd, heads by tools/sprites/figures/ix_head.gd)
+## A drawing without head texels is refused (nothing is written for that character):
+## the HUD badge and the figure would lose their face.
+## To compare with phase 15's 2x IX drawings (commit 60af2a7, single drawing + polygons),
+## pull them out of git and export them somewhere else:
 ##     d=/abs/scratch/ix2x; mkdir -p $d
 ##     for a in neutral brave boost defense ranger ultimate; do for e in json png; do
 ##       git show 60af2a7:game/tools/sprites/art/ix_$a.$e > $d/ix_$a.$e; done; done
-##     godot --headless --path game -s res://tools/export_rigs.gd -- --art-ix=$d
+##     godot --headless --path game -s res://tools/export_rigs.gd -- --only=ix --art-ix=$d --out=/abs/dir
 ##
 ## rig.json, format 1:
 ##   variants, layers, layer_slot, anims {name: {frames, fps, loop}}, frame_count
@@ -135,7 +137,7 @@ func _export(id: String, model) -> bool:
 		var head: Dictionary = model._cutout(v).parts.get("head", {})
 		var img: Image = head.get("img")
 		if img == null or img.get_used_rect().size.x <= 0:
-			push_error("%s %s: %s has no head (IX's HD bodies are headless until its head round: export IX from the 2x drawings with --art-ix=<dir>, see the header)"
+			push_error("%s %s: %s has no head (rebuild the drawing with its head, see the header)"
 					% [id, v, model.art_path(model._art_name(v) + ".json")])
 			return false
 	var dir := _out.path_join(id)

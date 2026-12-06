@@ -26,10 +26,12 @@ extends RefCounted
 ##             and every other pixel to the nearest bone. "head" = the sheet's head,
 ##             which is removed.
 ##   accessories  as in the art JSON, plus "fill": the hidden area (behind the body) that
-##             is painted with the part's own colours, or "regrow" (wings that fan out
-##             from behind the body and are scaled about their hinge by the rig): the
-##             whole hidden area is regrown along the rays from the fan centres
-##             (cut.gd _regrow)
+##             is painted with the part's own colours, or "regrow": the hidden area is
+##             regrown along the rays from the fan centres (cut.gd _regrow): all of it for
+##             wings that fan out from behind the body and are scaled about their hinge
+##             by the rig; for capes and coats (which the game shows in true colours,
+##             where a painted fill read as a flat slab) only the root inside `within` /
+##             `near`, as solid cloth from the hinge
 ##   rigid, muzzle  as in the art JSON
 ##   extend    px a part is extended under the parts in front of it (default 9;
 ##             {part: px} overrides; under a part it shares no joint with, a body part
@@ -116,14 +118,20 @@ const FIGURES := {
 			["f_boot", [[176.0, 241.0], [206.0, 241.0], [206.0, 268.0], [176.0, 268.0]],
 				{"hue": [0.655, 0.75], "sat": 0.5, "val": 0.25}],
 		],
+		# The cape pieces' hidden roots are regrown from their hinges (cut.gd _regrow):
+		# the cloth runs on behind the body to where it hangs from, darker the deeper it
+		# lies, inside the old fill outlines (`within`) and round the visible cloth.
 		"accessories": {
 			"cape": {"layer": "wings", "attach": "torso", "hinge": [120.5, 156.6], "move": "flow", "amount": 1.0,
-				"fill": [[75.3, 135.7], [110.1, 128.7], [130.9, 146.1], [130.9, 173.9], [96.2, 201.7], [75.3, 194.8]]},
+				"regrow": {"centers": [[120.5, 150.0]], "near": 9.0, "shade": 0.55, "depth": 30.0, "solid": true,
+					"within": [[75.3, 135.7], [110.1, 128.7], [130.9, 146.1], [130.9, 173.9], [96.2, 201.7], [75.3, 194.8]]}},
 			"cape2": {"layer": "wings", "attach": "torso", "hinge": [128.0, 188.0], "move": "flow", "amount": 0.2,
-				"fill": [[106.0, 184.0], [150.0, 184.0], [148.0, 212.0], [140.0, 245.0], [127.0, 266.0], [115.0, 250.0],
-					[108.0, 215.0]]},
+				"regrow": {"centers": [[128.0, 180.0]], "near": 9.0, "shade": 0.55, "depth": 30.0, "solid": true,
+					"within": [[106.0, 184.0], [150.0, 184.0], [148.0, 212.0], [140.0, 245.0], [127.0, 266.0], [115.0, 250.0],
+						[108.0, 215.0]]}},
 			"cape3": {"layer": "wings", "attach": "f_thigh", "hinge": [182.0, 224.0], "move": "flow", "amount": 0.2,
-				"fill": [[166.0, 208.0], [190.0, 208.0], [190.0, 236.0], [166.0, 236.0]]},
+				"regrow": {"centers": [[178.0, 206.0]], "near": 9.0, "shade": 0.55, "depth": 30.0, "solid": true,
+					"within": [[166.0, 208.0], [190.0, 208.0], [190.0, 236.0], [166.0, 236.0]]}},
 		},
 	},
 	"boost": {
@@ -220,8 +228,10 @@ const FIGURES := {
 		],
 		"accessories": {
 			"rifle": {"layer": "near_arm", "attach": "torso", "hinge": [144.3, 167.4]},
+			# The coat's hidden root is regrown from the belt (cut.gd _regrow), not painted.
 			"coat": {"layer": "wings", "attach": "torso", "hinge": [115.0, 205.2], "move": "flow", "amount": 0.6,
-				"fill": [[94.0, 188.4], [135.9, 188.4], [135.9, 230.3], [102.4, 247.1]]},
+				"regrow": {"centers": [[124.0, 196.0]], "near": 9.0, "shade": 0.55, "depth": 30.0, "solid": true,
+					"within": [[94.0, 188.4], [135.9, 188.4], [135.9, 230.3], [102.4, 247.1]]}},
 			"coat2": {"layer": "wings", "attach": "torso", "hinge": [190.4, 209.3], "move": "flow", "amount": 0.35},
 		},
 	},
