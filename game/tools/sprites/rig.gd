@@ -10,6 +10,12 @@ extends RefCounted
 ##   ns ne      near shoulder / elbow bend      fs fe   far arm
 ##   wing       0..1 wing spread (Aero / Ultimate body)
 ##   flow       cape / coat swing backwards in radians (speed, falling)
+## Attack poses (phase 17, anims.gd):
+##   dlean      added to lean (a shooting stance on top of a drawing's own idle lean)
+##   head_abs   head angle in the world (overrides lean + head: the head aimed level)
+##   head_aim   the same for an upright drawn head (cutout models add their drawing's
+##              own head tilt and pass head_abs)
+##   spin       the whole figure turned about SPIN_CENTRE (air spin slash), + = clockwise
 
 const THIGH := 5.5
 const SHIN := 5.5
@@ -70,9 +76,11 @@ static func limb_dir(a: float) -> Vector2:
 func joints(pose: Dictionary, origin: Vector2) -> Dictionary:
 	var s := scale
 	var j := {}
-	var lean: float = pose.get("lean", 0.0)
+	var lean: float = pose.get("lean", 0.0) + pose.get("dlean", 0.0)
 	j.lean = lean
-	j.head_angle = lean + pose.get("head", 0.0)
+	# head_aim: the head's world angle for an upright drawn head (a cutout model turns
+	# it into head_abs with its drawing's own head tilt).
+	j.head_angle = pose.get("head_abs", pose.get("head_aim", lean + pose.get("head", 0.0)))
 	j.pelvis = origin + (Vector2(0, pelvis_y) * s) + pose.get("root", Vector2.ZERO)
 	var up := Vector2(0, -1).rotated(lean)
 	j.up = up
@@ -124,4 +132,28 @@ func joints(pose: Dictionary, origin: Vector2) -> Dictionary:
 	j.wing = pose.get("wing", 0.0)
 	j.flow = pose.get("flow", 0.0)
 	j.scale = s
+	var spin: float = pose.get("spin", 0.0)
+	if spin != 0.0:
+		_spin(j, spin, j.pelvis + j.up * torso * s * SPIN_CENTRE)
 	return j
+
+
+## How far up the torso (0 = pelvis, 1 = neck) the figure turns in a spin.
+const SPIN_CENTRE := 0.35
+
+
+## Every joint keeps its place on the figure: positions turn about `centre` (clockwise
+## on screen for + spin), the torso's up vector with them; lean-style angles (+ =
+## forward of up) grow with the spin, limb angles (+ = forward of down) shrink.
+static func _spin(j: Dictionary, spin: float, centre: Vector2) -> void:
+	for key in j:
+		if typeof(j[key]) != TYPE_VECTOR2:
+			continue
+		if key == "up":
+			j[key] = (j[key] as Vector2).rotated(spin)
+		else:
+			j[key] = centre + ((j[key] as Vector2) - centre).rotated(spin)
+	for key in ["lean", "head_angle"]:
+		j[key] = float(j[key]) + spin
+	for key in ["n_shin_angle", "f_shin_angle", "n_fore_angle", "f_fore_angle"]:
+		j[key] = float(j[key]) - spin
