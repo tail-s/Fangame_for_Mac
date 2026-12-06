@@ -122,16 +122,40 @@ var _usable_seen := {}
 var _settle_until := 0
 var _settle_gen := 0
 const SETTLE_MS := 750
-## Fullscreen as seen on the last window change, and as Game last asked for. They
-## differ when the player switched through macOS (green button, Ctrl-Cmd-F); the
-## setting then follows (see _watch_mode()).
-var _full_seen := false
+
+## Fullscreen switches. macOS animates each one for about half a second and drops a
+## switch asked for meanwhile; Godot's mode then still says what was asked (FULLSCREEN
+## for a normal window, say), or the window ends in the state asked for first. It also
+## refuses fullscreen while the screen is locked. So _watch_mode() runs every frame:
+## - Game asks for one switch at a time. A wanted state that changes while a switch is
+##   under way is only remembered, and asked for once the window is quiet:
+##   SWITCH_GAP_MS after the last request and STABLE_MS without any change.
+## - The real state is read from the window itself (_real_fullscreen()), not from the
+##   mode alone.
+## - A quiet window that is not in the wanted state gets the switch asked for again,
+##   at most SWITCH_TRIES times per wanted state (again when the game gets the focus
+##   back, e.g. after the screen was unlocked).
+## - A switch is the player's own (green button, Ctrl-Cmd-F), and the setting follows
+##   it, only when the window changed on its own: into the state Game did not ask for
+##   last, and no request of Game's in the last SWITCH_MS.
+## Wanted (settings and pin), last asked for (or taken over from the player), and real
+## at the last look.
+var _full_wanted := false
 var _full_asked := false
-## When Game last switched the mode (ticks, ms). macOS takes a while to get there, so
-## a mode that is not the asked one is only believed SWITCH_MS after that.
+var _full_seen := false
+## When Game last asked for a switch, and when the window last changed (ticks, ms).
 var _asked_msec := -100000
-var _recheck_pending := false
+var _changed_msec := -100000
+## The window as last seen: mode, size, position.
+var _seen_mode := -1
+var _seen_size := Vector2i.ZERO
+var _seen_pos := Vector2i.ZERO
+## Switches asked for since the wanted state was last set.
+var _switch_tries := 0
+const SWITCH_GAP_MS := 1000
+const STABLE_MS := 300
 const SWITCH_MS := 1500
+const SWITCH_TRIES := 2
 
 ## Window of automated runs (screenshot tours, flow checks): 16:9, so the view is the
 ## 384 x 216 design frame at 4 px per unit.
@@ -144,19 +168,38 @@ func _setup_display() -> void:
 		if arg.begins_with("--view="):
 			view_arg = _parse_size(arg.trim_prefix("--view="))
 	if DisplayServer.get_name() == "headless":
+		set_process(false)
 		if view_arg != Vector2i.ZERO:
 			window.size = view_arg
 		else:
 			window.content_scale_aspect = Window.CONTENT_SCALE_ASPECT_KEEP
 	else:
-		_full_seen = _is_fullscreen()
+		# _watch_mode() runs every frame, also while the game is paused (OPTIONS from
+		# the pause menu).
+		process_mode = Node.PROCESS_MODE_ALWAYS
+		_full_seen = _real_fullscreen()
 		_full_asked = _full_seen
+		_full_wanted = _full_seen
+		_seen_mode = DisplayServer.window_get_mode()
+		_seen_size = DisplayServer.window_get_size()
+		_seen_pos = DisplayServer.window_get_position()
 		# Notes the usable area and the title bar while the window is still a normal one.
 		_usable_content_rect()
 		if view_arg != Vector2i.ZERO:
 			pinned_window = view_arg
 	window.size_changed.connect(_refresh_view)
 	_refresh_view(true)
+
+
+func _process(_delta: float) -> void:
+	_watch_mode()
+
+
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_APPLICATION_FOCUS_IN:
+		# Fullscreen may have been refused while the game was in the background or the
+		# screen locked: try again.
+		_switch_tries = 0
 
 
 ## "2940x1846" -> Vector2i(2940, 1846); zero for anything else.
@@ -171,9 +214,6 @@ static func _parse_size(text: String) -> Vector2i:
 ## Reads the view from the root window (its visible rect is in canvas units, its
 ## stretch transform maps them to device pixels) and tells everyone when it changed.
 func _refresh_view(force := false) -> void:
-	# Deferred: window_set_mode() resizes the window before it updates the mode, so
-	# inside this signal the mode can still be the old one.
-	_watch_mode.call_deferred()
 	var window := get_tree().root
 	var view := window.get_visible_rect().size
 	var stretch := window.get_stretch_transform().get_scale()
@@ -266,40 +306,68 @@ func _on_settled(gen: int) -> void:
 	if gen != _settle_gen:
 		return  # left fullscreen again since: that timer finishes the job
 	_settle_until = 0
-	if _is_fullscreen() or (settings.fullscreen and pinned_window == Vector2i.ZERO):
+	if _is_fullscreen() or _full_wanted:
 		return
 	_place_windowed()
 
 
-## Follows the window in and out of fullscreen (after every window size change, which
-## both always cause). A switch Game did not ask for was made by the player through
-## macOS (green button, Ctrl-Cmd-F): the setting follows it, so OPTIONS shows the
-## truth, the next settings change does not switch back, and the window gets the size
-## of the chosen preset instead of the one it had before fullscreen.
+## Brings the window into the wanted fullscreen state, one switch at a time, and
+## follows switches the player makes through macOS (see the notes at _full_wanted).
+## Runs every frame and after every display settings change.
 func _watch_mode() -> void:
 	if DisplayServer.get_name() == "headless":
 		return
-	var full := _is_fullscreen()
+	var now := Time.get_ticks_msec()
+	var mode := DisplayServer.window_get_mode()
+	var size := DisplayServer.window_get_size()
+	var pos := DisplayServer.window_get_position()
+	if mode != _seen_mode or size != _seen_size or pos != _seen_pos:
+		_seen_mode = mode
+		_seen_size = size
+		_seen_pos = pos
+		_changed_msec = now
+	var full := _real_fullscreen()
 	if full != _full_seen:
 		_full_seen = full
 		if not full:
 			_begin_settle()
-	if full == _full_asked:
-		return
-	var wait := _asked_msec + SWITCH_MS - Time.get_ticks_msec()
-	if wait > 0:
-		# Game switched a moment ago and macOS may not be there yet: look again later.
-		if not _recheck_pending:
-			_recheck_pending = true
-			get_tree().create_timer(wait / 1000.0, true, false, true).timeout.connect(func() -> void:
-				_recheck_pending = false
-				_watch_mode())
-		return
+		if full != _full_asked and now - _asked_msec >= SWITCH_MS:
+			# Not Game's doing: the player switched through macOS. The setting follows,
+			# so OPTIONS shows the truth, and leaving fullscreen this way gives the
+			# window the chosen preset's size instead of the one it had before. A
+			# pinned window goes back below.
+			_full_asked = full
+			_switch_tries = 0
+			if pinned_window == Vector2i.ZERO and settings.fullscreen != full:
+				set_setting("fullscreen", full)
+				return
+	if now - _asked_msec < SWITCH_GAP_MS or now - _changed_msec < STABLE_MS:
+		return  # a switch may be under way: asking now would be dropped
+	if full == _full_wanted:
+		_full_asked = full
+	elif _switch_tries < SWITCH_TRIES:
+		_ask_mode(_full_wanted)
+
+
+## Asks macOS for fullscreen (`full`) or a normal window.
+func _ask_mode(full: bool) -> void:
 	_full_asked = full
-	if pinned_window != Vector2i.ZERO:
-		_apply_display()  # a pinned window never stays fullscreen
-	elif settings.fullscreen != full:
-		set_setting("fullscreen", full)
+	_asked_msec = Time.get_ticks_msec()
+	_switch_tries += 1
+	if full:
+		_usable_content_rect()  # last look at the usable area while it is the real one
+		_place_until = 0
+	else:
+		_begin_settle()
+	# After a dropped switch Godot's mode can say FULLSCREEN for a normal window.
+	# Asking for the mode it already shows would do nothing; asking for the other one
+	# makes Godot switch the window, which then goes where it should.
+	var to_full := full if _is_fullscreen() == _real_fullscreen() else not full
+	DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_FULLSCREEN if to_full
+			else DisplayServer.WINDOW_MODE_WINDOWED)
+	if not full:
+		_place_until = _asked_msec + 3000
+		_place_windowed()
 
 
 # --- options ------------------------------------------------------------------
@@ -383,43 +451,58 @@ func apply_settings() -> void:
 
 
 ## Window mode and size from the settings (or the pinned window). Mode switches are
-## asynchronous on macOS: the new view arrives later through view_changed. The mode
-## is only switched when the wanted state changed (or the display settings did and
-## the window is not in it), never because of a volume or key change.
+## asynchronous on macOS: the new view arrives later through view_changed. Only a
+## change of the display settings (or the pin) does anything here, never a volume or
+## key change, so a hand-resized window stays as it is. The switch itself is asked for
+## by _watch_mode(), right away when no other switch is under way, else as soon as it
+## is over: the last choice wins however fast the OPTIONS row is pressed.
 func _apply_display() -> void:
 	if DisplayServer.get_name() == "headless":
 		return
 	var pinned := pinned_window != Vector2i.ZERO
 	var want_full: bool = settings.fullscreen and not pinned
 	var key := str(pinned_window) if pinned else "%s|%s" % [settings.fullscreen, settings.window]
-	if want_full != _full_asked or (key != _display_applied and want_full != _is_fullscreen()):
-		_full_asked = want_full
-		_asked_msec = Time.get_ticks_msec()
-		if want_full:
-			_usable_content_rect()  # last look at the usable area while it is the real one
-		elif _is_fullscreen():
-			_begin_settle()
-		DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_FULLSCREEN if want_full
-				else DisplayServer.WINDOW_MODE_WINDOWED)
-	elif key == _display_applied:
+	if key == _display_applied and want_full == _full_wanted:
 		return
 	_display_applied = key
+	_full_wanted = want_full
+	_switch_tries = 0
 	_place_until = 0
 	if not want_full:
 		_place_until = Time.get_ticks_msec() + 3000
 		_place_windowed()
+	_watch_mode()
 
 
+## What Godot's window mode says: fullscreen. See _real_fullscreen().
 func _is_fullscreen() -> bool:
 	return DisplayServer.window_get_mode() in [DisplayServer.WINDOW_MODE_FULLSCREEN,
 			DisplayServer.WINDOW_MODE_EXCLUSIVE_FULLSCREEN]
 
 
+## The window really is fullscreen. After a switch macOS dropped or refused, Godot's
+## mode can say FULLSCREEN for a normal window (seen: a 2352x1306 window with its title
+## bar). A real fullscreen window has no title bar and spans its screen's width; either
+## is enough here, so a fullscreen window is never taken for a normal one.
+func _real_fullscreen() -> bool:
+	if not _is_fullscreen():
+		return false
+	var size := DisplayServer.window_get_size()
+	if DisplayServer.window_get_size_with_decorations() == size:
+		return true
+	return size.x >= DisplayServer.screen_get_size(DisplayServer.window_get_current_screen()).x
+
+
 ## Puts the window where the settings (or the pin) want it. Safe to call again: it
 ## only touches what differs.
 func _place_windowed() -> void:
+	if _full_wanted:
+		return  # fullscreen asked for or about to be: a new size would only get in its way
 	if _is_fullscreen():
-		return  # still leaving fullscreen: called again when the window size changes
+		# Still leaving fullscreen: called again when the window size changes. (After a
+		# dropped switch this is also a normal window Godot takes for fullscreen; a mode
+		# change here would send it fullscreen, so it keeps its size.)
+		return
 	var maximized := DisplayServer.window_get_mode() == DisplayServer.WINDOW_MODE_MAXIMIZED
 	var pinned := pinned_window != Vector2i.ZERO
 	if not pinned and float(WINDOW_PRESETS.get(settings.window, 1.0)) >= 1.0:

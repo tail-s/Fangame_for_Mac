@@ -521,9 +521,11 @@ func _check_display() -> void:
 	await _frames(2)
 	var arena: Rect2 = main.level.arenas.main.rect
 	var lock := _cam_limits(cam)
-	_check(lock.size == Game.view_size() and lock.end.y == arena.end.y + 32.0
+	# At least two tiles: a tall view near the map top is pushed down to stay inside the map.
+	_check(lock.size == Game.view_size() and lock.end.y >= arena.end.y + 32.0
+			and Rect2(Vector2.ZERO, main.level.pixel_size()).encloses(lock)
 			and is_equal_approx(lock.get_center().x, arena.get_center().x),
-			"boss lock: one view, arena centred, floor 2 tiles above the bottom edge")
+			"boss lock: one view inside the map, arena centred, floor 2+ tiles above the bottom edge")
 	if DisplayServer.get_name() == "headless":
 		# Simulated window changes (the headless root is just a size).
 		var keep_size := win.size

@@ -17,6 +17,7 @@ const ArmorData = preload("res://scripts/armor/armor_data.gd")
 const Walker = preload("res://scripts/enemies/walker.gd")
 const Turret = preload("res://scripts/enemies/turret.gd")
 const PIXEL_SHADE = preload("res://scripts/fx/pixel_shade.gdshader")
+const Autoloads = preload("res://scripts/core/autoloads.gd")
 const Checkpoint = preload("res://scripts/level/checkpoint.gd")
 const Goal = preload("res://scripts/level/goal.gd")
 const Breakable = preload("res://scripts/level/breakable.gd")
@@ -618,8 +619,25 @@ func _make_actors() -> void:
 	var mat := ShaderMaterial.new()
 	mat.shader = PIXEL_SHADE
 	actors.material = mat
-	actors.fit_margin = 4.0
 	add_child(actors)
+	_fit_actors()
+	Autoloads.on_view_changed(_fit_actors)
+
+
+## pixel_shade's outline (ACTOR_LINE world units) and bevel reach.
+const ACTOR_LINE := 0.5
+
+
+## The actor group is drawn into a buffer as big as its children's bounds plus
+## fit_margin DEVICE pixels, and the outline reaches ACTOR_LINE world units past the
+## shapes: on a dense screen a fixed margin would cut the outline's outer pixels where
+## it touches those bounds (measured: 4 of 6 px left at 12 px per unit).
+func _fit_actors() -> void:
+	if actors == null or not is_instance_valid(actors):
+		return
+	var game := Autoloads.node("Game")
+	var ppu: float = game.px_per_unit() if game != null else 4.0
+	actors.fit_margin = maxf(4.0, ceilf(ACTOR_LINE * ppu) + 1.0)
 
 
 func _rect_shape(rect: Rect2) -> CollisionShape2D:
