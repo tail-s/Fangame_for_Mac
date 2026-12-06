@@ -432,6 +432,7 @@ func _make_beam() -> void:
 	_free_beam()
 	_beam = DamageZone.new()
 	_beam.damage = 3
+	_beam.heavy = true  # the lattice lasers throw the player
 	_beam.collision_layer = 0
 	_beam.collision_mask = 0
 	for i in 2:
@@ -463,6 +464,7 @@ func _update_beam() -> void:
 	if _beam == null or not is_instance_valid(_beam):
 		return
 	_beam.collision_layer = Layers.HAZARD if _beam_hot else 0
+	_beam.from_x = global_position.x  # a shallow beam throws the player away from the core
 	for i in 2:
 		var cs: CollisionShape2D = _beam.get_child(i)
 		var d: Vector2 = _beam_dirs[i]

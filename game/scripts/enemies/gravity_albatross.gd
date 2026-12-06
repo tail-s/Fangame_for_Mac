@@ -72,6 +72,12 @@ func _init() -> void:
 	hit_radius = 13.0
 
 
+## Heavy hits (the player is thrown): the swoop and the dive-bomb. Feathers, debris and
+## the dive's ground shots only make the player flinch.
+func contact_heavy() -> bool:
+	return state in [S.SWOOP, S.DIVE]
+
+
 func _boss_ready() -> void:
 	_home = position
 	_prev_pos = position

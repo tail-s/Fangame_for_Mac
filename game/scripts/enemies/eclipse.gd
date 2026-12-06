@@ -135,6 +135,12 @@ func _init() -> void:
 	death_time = 2.0
 
 
+## Heavy hits (the player is thrown): the mirror rush while it is dashing, and the big
+## charged shot. Tap shots, aimed shots and a plain touch only make the player flinch.
+func contact_heavy() -> bool:
+	return state == S.MIRROR_RUSH and _step == 1
+
+
 func _boss_ready() -> void:
 	_intro_total = intro_time
 	_clamp()
@@ -452,6 +458,7 @@ func _fire_charge(dir: Vector2) -> void:
 		s.big = true
 		s.radius = 7.0 if i == 0 else 4.0
 		s.damage = 4 if i == 0 else 2
+		s.heavy = i == 0
 		s.velocity = dir.normalized().rotated(angles[i]) * CHARGE_SPEED * (1.1 if phase2 else 1.0)
 		s.position = _muzzle()
 		get_parent().add_child(s)

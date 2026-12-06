@@ -9,6 +9,10 @@ extends CharacterBody2D
 ##   (the spawn marker cell centre)
 ##   signals: hp_changed(hp, max_hp), defeated
 ##   get_max_hp(), take_damage(amount, weapon) -> bool, get_contact_damage()
+## Contract with player.gd (how hard a touch hits)
+##   hit_strength() -> 1 (HEAVY: the player is thrown) while contact_heavy() is true,
+##   else -1 (AUTO: the damage decides). Subclasses override contact_heavy() for their
+##   rush / slam / dive states and set `heavy` on the big shots and zones they spawn.
 ##
 ## Subclasses set the tunables below in _init() and override the hooks.
 ## Bosses move kinematically (set `position` directly) and stay inside `arena`.
@@ -76,6 +80,17 @@ func get_max_hp() -> int:
 
 func get_contact_damage() -> int:
 	return contact_damage if active else 0
+
+
+## True while touching the body throws the player (a heavy hit): a subclass returns
+## true in its rush / slam / dive states.
+func contact_heavy() -> bool:
+	return false
+
+
+## Hit strength of a touch for player.gd (Hit values): 1 = HEAVY, -1 = AUTO (by damage).
+func hit_strength() -> int:
+	return 1 if contact_heavy() else -1
 
 
 ## Returns true if this hit destroyed the boss.

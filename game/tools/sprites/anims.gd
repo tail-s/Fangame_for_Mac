@@ -131,12 +131,14 @@ static func build() -> Dictionary:
 				"fs": 1.2, "fe": 0.2, "root": Vector2(0, -1)},
 	], 10.0, false)
 
-	# Hurt: recoil backwards.
+	# Hurt (light hit flinch): one frame of recoil — chest knocked back, head thrown
+	# back, arms flung out, front foot off the ground — then a frame of recovery. The
+	# player plays it once (sprite_visual.gd); the hidden boss loops it as it breaks up.
 	add.call("hurt", [
-		{"na": Vector2(4.5, ANKLE_Y - 1.0), "fa": Vector2(-3.0, ANKLE_Y), "lean": -0.4, "head": 0.2,
-				"ns": 1.0, "ne": 0.9, "fs": -1.0, "fe": 0.8, "root": Vector2(-1.5, 1.0)},
-		{"na": Vector2(4.0, ANKLE_Y - 0.5), "fa": Vector2(-3.5, ANKLE_Y), "lean": -0.3, "head": 0.15,
-				"ns": 0.8, "ne": 1.0, "fs": -0.8, "fe": 0.9, "root": Vector2(-1.0, 1.5)},
+		{"na": Vector2(5.5, ANKLE_Y - 3.0), "nf": 0.35, "fa": Vector2(-4.0, ANKLE_Y), "lean": -0.5, "head": -0.3,
+				"ns": 2.2, "ne": 0.35, "fs": -1.0, "fe": 0.5, "root": Vector2(-4.0, 2.0)},
+		{"na": Vector2(4.2, ANKLE_Y), "fa": Vector2(-3.8, ANKLE_Y), "lean": -0.2, "head": 0.1,
+				"ns": 1.0, "ne": 0.8, "fs": -0.5, "fe": 0.7, "root": Vector2(-1.5, 3.0)},
 	], 12.0, true)
 
 	# Flight (Aero LEG / hover): upright, legs hanging with pointed toes, wings open.
@@ -193,11 +195,62 @@ static func build() -> Dictionary:
 		stand({"root": Vector2(0, 0.6), "lean": 0.04}),
 		stand({}),
 	], 12.0, false)
+
+	# --- phase 16-2 (heavy hits). New animations are appended here, at the end, so the
+	# frame indices above never move (the hidden boss shares this table). ---
+
+	# Knockback (heavy hit, in the air): thrown back first, torso laid back, legs and
+	# arms trailing in front; two frames of flailing while it tumbles. Drawn high in the
+	# cell with wings folded in, so nothing reaches below the feet in mid-air.
+	add.call("knockback", [
+		{"nh": 1.25, "nk": 0.5, "nf": 0.3, "fh": 0.85, "fk": 0.9, "ff": 0.1, "lean": -0.95, "head": 0.5,
+				"ns": 2.75, "ne": 0.3, "fs": 2.2, "fe": 0.5, "root": Vector2(2.0, 2.0), "wing": -2.0},
+		{"nh": 1.0, "nk": 0.75, "nf": 0.2, "fh": 1.3, "fk": 0.45, "ff": 0.3, "lean": -1.1, "head": 0.6,
+				"ns": 2.5, "ne": 0.55, "fs": 2.6, "fe": 0.25, "root": Vector2(2.0, 3.0), "wing": -2.0},
+	], 10.0, true)
+
+	# Down (heavy hit, landed): flat on the back — the landing frame with the legs and
+	# an arm still in the air, then lying still, head raised.
+	add.call("down", [
+		{"nh": 2.2, "nk": 0.6, "nf": 0.5, "fh": 1.85, "fk": 0.4, "ff": 0.4, "lean": -1.25, "head": 0.7,
+				"ns": 2.8, "ne": 0.15, "fs": -0.2, "fe": -0.3, "root": Vector2(-6.0, 25.0)},
+		{"nh": 1.9, "nk": 0.75, "nf": 0.6, "fh": 1.6, "fk": 0.25, "ff": 0.5, "lean": -1.4, "head": 0.95,
+				"ns": 2.95, "ne": 0.05, "fs": -0.3, "fe": -0.3, "root": Vector2(-6.0, 27.0)},
+	], 14.0, false)
+
+	# Get up: sits up on the ground, propped on the near hand planted behind the hip,
+	# legs out in front; comes forward into a squat with the feet under the knees (the
+	# shins stay near upright: the boots turn with the shins, there is no ankle joint, so
+	# a forward shin would dig the toes into the floor); stands.
+	add.call("getup", [
+		{"nh": 2.15, "nk": 0.8, "fh": 1.95, "fk": 0.5, "lean": -0.45, "head": 0.35,
+				"ns": -0.8, "ne": 0.0, "fs": 1.3, "fe": 0.5, "root": Vector2(-5.0, 37.0)},
+		stand({"na": Vector2(3.4, ANKLE_Y), "fa": Vector2(2.4, ANKLE_Y), "root": Vector2(-6.0, 12.0),
+				"lean": 0.6, "head": -0.3, "ns": 0.2, "ne": 0.7, "fs": 0.6, "fe": 0.6}),
+		stand({"na": Vector2(3.6, ANKLE_Y), "fa": Vector2(1.2, ANKLE_Y), "root": Vector2(-3.0, 6.0), "lean": 0.25,
+				"head": -0.1, "ns": -0.2, "ne": 0.7, "fs": 0.3, "fe": 0.5}),
+	], 14.0, false)
+
+	# Crouch slash (saber attack from a crouch): down on the far knee, torso upright
+	# and low, so the sword arm thrusts along the floor.
+	add.call("crouch_slash", [
+		stand({"na": Vector2(5.8, ANKLE_Y), "fa": Vector2(-6.2, ANKLE_Y), "ff": -0.6, "root": Vector2(3.0, 31.5),
+				"lean": 0.0, "head": -0.05, "ns": 1.3, "ne": 0.2, "fs": -0.7, "fe": 0.6}),
+	], 10.0, false)
+
+	# Down without room to lie flat (heavy hit, a wall or the edge of the floor behind):
+	# slumped sitting on the ground, back upright, head hanging, legs out in front.
+	add.call("down_wall", [
+		{"nh": 2.15, "nk": 0.8, "fh": 1.95, "fk": 0.5, "lean": -0.12, "head": 0.45,
+				"ns": 1.0, "ne": 0.7, "fs": 0.8, "fe": 0.7, "root": Vector2(2.0, 37.0)},
+	], 10.0, false)
+
 	# Cape / coat swing per animation (radians backwards; falling lifts it up).
 	var flow := {"run_start": [0.3, 0.45], "jump": [0.1, 0.35, 0.45], "apex": [0.7], "fall": [1.7, 1.9],
 			"land": [0.5, 0.2], "dash": [1.15, 1.2], "air_dash": [1.25], "wall_slide": [1.5, 1.6], "wall_kick": [0.8],
 			"hurt": [-0.25, -0.15], "fly": [0.45, 0.55], "glide": [1.0], "rush": [1.35], "dive_rise": [-0.1],
-			"dive": [2.3], "crouch": [0.25, 0.35], "dash_start": [0.2, 0.8], "dash_end": [0.6, 0.25], "victory": [0.1, 0.15, 0.12]}
+			"dive": [2.3], "crouch": [0.25, 0.35], "dash_start": [0.2, 0.8], "dash_end": [0.6, 0.25], "victory": [0.1, 0.15, 0.12],
+			"knockback": [-0.8, -0.6], "down": [-1.1, -1.1], "getup": [1.5, 0.9, 0.3], "crouch_slash": [1.2], "down_wall": [-1.7]}
 	for name in flow:
 		var fr: Array = anims[name].frames
 		for i in fr.size():

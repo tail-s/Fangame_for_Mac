@@ -1,6 +1,6 @@
 extends CharacterBody2D
-## Base class for prototype enemies: HP, hit flash, contact damage, freeze,
-## copy data for ECHO, item drops and the death burst.
+## Base class for prototype enemies: HP, hit flash, hit-stun with a spark where the
+## blow lands, contact damage, freeze, copy data for ECHO, item drops and the death burst.
 ## Enemies only collide with the world; the player passes through them and takes
 ## contact damage via its hurtbox.
 
@@ -10,6 +10,7 @@ signal killed
 
 const Layers = preload("res://scripts/core/layers.gd")
 const Explosion = preload("res://scripts/fx/explosion.gd")
+const HitSpark = preload("res://scripts/fx/hit_spark.gd")
 const Drop = preload("res://scripts/level/drop.gd")
 const GRAVITY := 900.0
 
@@ -18,10 +19,16 @@ const GRAVITY := 900.0
 ## What ECHO gets when a copy round destroys this enemy ("" = nothing).
 @export var copy_kind := ""
 @export var drop_chance := 0.35
+## Seconds a hit it survives stops this enemy (hit-stun; see _tick_stun).
+@export var hit_stun := 0.14
 
 var hp := 0
 var flash := 0.0
 var frozen := 0.0
+## Hit-stun left, and the side the blow pushes to: 1 right, -1 left (away from the
+## player), 0 when the player is straight above or gone.
+var stun := 0.0
+var hit_dir := 0.0
 
 
 func _ready() -> void:
@@ -45,19 +52,39 @@ func get_contact_damage() -> int:
 	return 0 if frozen > 0.0 else contact_damage
 
 
+## Touching a small enemy is always a light hit for the player (player.gd Hit.LIGHT).
+func hit_strength() -> int:
+	return 0
+
+
 ## Returns true if this hit destroyed the enemy. `weapon` is the attack id.
 func take_damage(amount: int, _weapon := "") -> bool:
 	if hp <= 0:
 		return false
 	hp -= amount
 	flash = 0.08
+	_struck()
 	queue_redraw()
 	if hp <= 0:
 		get_tree().call_group("shaker", "hitstop", 0.035)
 		_die()
 		return true
+	if frozen <= 0.0:
+		stun = hit_stun
 	Autoloads.sfx("enemy_hit")
 	return false
+
+
+## Notes which way the blow pushes (away from the player) and throws a spark off the
+## side of the body it landed on.
+func _struck() -> void:
+	var p = find_player()
+	hit_dir = signf(global_position.x - p.global_position.x) if p != null else 0.0
+	var s := body_size()
+	var fx := HitSpark.new()
+	fx.normal = Vector2(-hit_dir, -0.45).normalized()
+	fx.position = position + Vector2(-hit_dir * (s.x * 0.5 - 2.0), -s.y * 0.55)
+	get_parent().add_child(fx)
 
 
 ## Freeze Lance: stop moving and attacking for `seconds`.
@@ -94,6 +121,19 @@ func _apply_gravity(delta: float) -> void:
 func _tick_flash(delta: float) -> void:
 	if flash > 0.0:
 		flash = maxf(flash - delta, 0.0)
+
+
+## Shared hit-stun step; returns true while stunned (skip normal behaviour): the enemy
+## stops, shoved along hit_dir at `push` px/s fading to nothing over the stun.
+func _tick_stun(delta: float, push := 0.0) -> bool:
+	if stun <= 0.0:
+		return false
+	stun = maxf(stun - delta, 0.0)
+	velocity.x = hit_dir * push * stun / maxf(hit_stun, 0.01)
+	_apply_gravity(delta)
+	move_and_slide()
+	queue_redraw()
+	return true
 
 
 ## Shared frozen-state step; returns true while frozen (skip normal behaviour).

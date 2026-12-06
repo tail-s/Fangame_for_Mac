@@ -1,7 +1,7 @@
 extends RefCounted
 ## SABLE's saber (original character in the GDD's saber role, §6).
-## Ground 3-hit combo, air slash, dash lunge, wall slash, and a parry (special)
-## that turns a blocked hit into a counter slash. Slashes also cut enemy shots.
+## Ground 3-hit combo, air slash, dash lunge, wall slash, crouch slash, and a parry
+## (special) that turns a blocked hit into a counter slash. Slashes also cut enemy shots.
 ## Styles (weapon prev / next):
 ##   0 섬광류 flash   — fast swings, two air slashes per jump
 ##   1 파쇄류 crush   — slow heavy swings, the 3rd hit breaks cracked walls
@@ -37,6 +37,12 @@ const BOX := {
 	Swing.WALL: [Vector2(54, 54), Vector2(24, -28)],
 	Swing.COUNTER: [Vector2(74, 68), Vector2(27, -34)],
 }
+## Crouch slash (attack while crouching): a low thrust along the floor, 2 px to 66 px
+## ahead and from the floor up to 22 px, so it sweeps crawlers and passes under
+## anything hovering. It is drawn with the dash thrust (the swing reports as
+## Swing.DASH with `low` set), one hit of the style's first combo damage.
+const LOW_BOX := [Vector2(64, 22), Vector2(34, -11)]
+const LOW_LEN := 0.24
 ## Forward step during the first part of a ground slash (px/s), so combos drive in.
 const LUNGE := {Swing.COMBO1: 70.0, Swing.COMBO2: 60.0, Swing.COMBO3: 130.0, Swing.COUNTER: 90.0}
 
@@ -49,6 +55,8 @@ var ix_mode := false:
 		if v:
 			style = 3
 var swing := Swing.NONE
+## The current Swing.DASH is the crouch slash (low hitbox, the swordsman stays down).
+var low := false
 var swing_t := 0.0
 var swing_len := 0.0
 var parry_t := 0.0
@@ -86,7 +94,14 @@ func cycle(step: int) -> void:
 
 
 func locks_movement() -> bool:
-	return swing in [Swing.COMBO1, Swing.COMBO2, Swing.COMBO3, Swing.COUNTER] and p.is_on_floor()
+	return (swing in [Swing.COMBO1, Swing.COMBO2, Swing.COMBO3, Swing.COUNTER] or holds_crouch()) \
+			and p.is_on_floor()
+
+
+## True during a crouch slash: the player stays crouched until it ends, even if Down
+## is released.
+func holds_crouch() -> bool:
+	return low and swing == Swing.DASH
 
 
 ## Forward speed of the swordsman during a ground slash (player.gd applies facing);
@@ -109,6 +124,7 @@ func lunge() -> float:
 
 func deactivate() -> void:
 	swing = Swing.NONE
+	low = false
 	parry_t = 0.0
 	queued = false
 
@@ -149,6 +165,7 @@ func update(delta: float) -> void:
 			if queued and swing in [Swing.COMBO1, Swing.COMBO2] and p.is_on_floor():
 				next = swing + 1
 			swing = Swing.NONE
+			low = false
 			if next != Swing.NONE:
 				_start(next)
 	elif p.shoot_pressed:
@@ -159,11 +176,15 @@ func update(delta: float) -> void:
 				_start(Swing.AIR)
 		elif p.is_dashing():
 			_start(Swing.DASH)
+		elif p.crouching:
+			_start(Swing.DASH, true)
 		else:
 			_start(Swing.COMBO1)
 
 
 func damage() -> int:
+	if low:
+		return COMBO_DAMAGE[style][0]
 	match swing:
 		Swing.COMBO1, Swing.COMBO2, Swing.COMBO3:
 			return COMBO_DAMAGE[style][swing - 1]
@@ -174,16 +195,18 @@ func damage() -> int:
 	return 2
 
 
-func _start(s: int) -> void:
-	Autoloads.sfx("saber_heavy" if s in [Swing.COMBO3, Swing.COUNTER, Swing.DASH] else "saber")
+## Starts swing `s`; `crouched` makes a Swing.DASH the crouch slash.
+func _start(s: int, crouched := false) -> void:
+	Autoloads.sfx("saber_heavy" if s in [Swing.COMBO3, Swing.COUNTER, Swing.DASH] and not crouched else "saber")
 	swing = s
+	low = crouched
 	swing_t = 0.0
 	queued = false
 	_hits.clear()
 	if s == Swing.AIR:
 		air_used += 1
-	swing_len = BASE_LEN[s] * STYLE_SPEED[style]
-	var box: Array = BOX[s]
+	swing_len = (LOW_LEN if low else BASE_LEN[s]) * STYLE_SPEED[style]
+	var box: Array = LOW_BOX if low else BOX[s]
 	_box.size = box[0]
 	var f: int = p.visual_facing()
 	hitbox.position = Vector2(box[1].x * f, box[1].y)

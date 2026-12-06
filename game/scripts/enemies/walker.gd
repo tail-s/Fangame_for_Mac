@@ -1,7 +1,10 @@
 extends "res://scripts/enemies/enemy.gd"
-## Crawler drone: patrols a platform and turns at walls and ledges.
+## Crawler drone: patrols a platform and turns at walls and ledges. A hit stops it
+## for a moment and shoves it back a few pixels (never off its platform).
 
 @export var speed := 30.0
+## Start speed of the shove a hit gives it (px/s, fading over the hit-stun).
+@export var hit_push := 55.0
 
 var dir := -1
 var _t := 0.0
@@ -16,16 +19,19 @@ func _physics_process(delta: float) -> void:
 	_tick_flash(delta)
 	if _tick_frozen(delta):
 		return
+	if _tick_stun(delta, hit_push if is_on_floor() and _ground_ahead(hit_dir) else 0.0):
+		return
 	_apply_gravity(delta)
 	velocity.x = dir * speed
 	move_and_slide()
-	if is_on_wall() or (is_on_floor() and not _ground_ahead()):
+	if is_on_wall() or (is_on_floor() and not _ground_ahead(dir)):
 		dir = -dir
 	queue_redraw()
 
 
-func _ground_ahead() -> bool:
-	var from := global_position + Vector2(dir * 9.0, -2.0)
+## Floor under the leading edge when moving to side `d` (-1 / 1).
+func _ground_ahead(d: float) -> bool:
+	var from := global_position + Vector2(d * 9.0, -2.0)
 	var query := PhysicsRayQueryParameters2D.create(from, from + Vector2(0, 10), Layers.WORLD)
 	return not get_world_2d().direct_space_state.intersect_ray(query).is_empty()
 

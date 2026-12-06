@@ -19,6 +19,8 @@ var segments: Array = []  # [Vector2 from, Vector2 to] pairs in world space
 var emitter_rect := Rect2()
 var phase_offset := 0.0
 var damage := 3
+## True makes the beam throw the player (see damage_zone.gd); by default its damage decides.
+var heavy := false
 ## "laser" (red beam) or "flame" (heat vent, drawn as a flame column).
 var style := "laser"
 var _clock := 0.0
@@ -30,6 +32,7 @@ func _ready() -> void:
 	_clock = phase_offset
 	_area = DamageZone.new()
 	_area.damage = damage
+	_area.heavy = heavy
 	_area.collision_layer = 0
 	_area.collision_mask = 0
 	for seg in segments:

@@ -602,6 +602,7 @@ class Beam extends "res://scripts/level/damage_zone.gd":
 
 	func _ready() -> void:
 		super._ready()
+		heavy = true  # the eye laser throws the player
 		add_to_group("arca_hazard")
 		collision_layer = 0
 		collision_mask = 0
@@ -621,6 +622,7 @@ class Beam extends "res://scripts/level/damage_zone.gd":
 
 	func _physics_process(delta: float) -> void:
 		_t += delta
+		from_x = global_position.x  # the eye: a shallow beam throws the player away from it
 		queue_redraw()
 
 	func _draw() -> void:
@@ -737,6 +739,7 @@ class PanelShard extends "res://scripts/combat/enemy_shot.gd":
 	func _ready() -> void:
 		super._ready()
 		damage = 2
+		heavy = true  # shrapnel of the shield burst throws the player
 
 	func _physics_process(delta: float) -> void:
 		spin += 9.0 * delta

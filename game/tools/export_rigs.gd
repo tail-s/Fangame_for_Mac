@@ -10,11 +10,25 @@ extends SceneTree
 ##   ... -- --out=/abs/dir      write somewhere else (look-dev)
 ##   ... -- --art=/abs/dir      read the drawings from there instead of tools/sprites/art/
 ##                              (drawings not in the repo yet; use with --only and --out)
+##   ... -- --art-<id>=/abs/dir read one character's drawings from there (beats --art),
+##                              e.g. --art-ix=/abs/dir
 ##   ... -- --preview=/abs/dir  also composes contact sheets from the exported data
 ##                              (every frame, and the weapon arm at eight angles)
 ##   ... -- --rigid-arm=upright|pose  Ranger's rigid rifle arm while shooting (see
 ##                              ix_cutout_model.gd rigid_follow_pose; default upright)
 ## Run `godot --headless --path game --import` afterwards so the new atlases load.
+##
+## Art sources of the shipped rigs:
+##   SABLE, ECHO  their density-6 drawings in tools/sprites/art/ (tools/build_figures.gd)
+##   IX           the 2x drawings of commit 60af2a7 (ix_<armor>.json + .png, single
+##                drawing + polygons). The HD bodies in tools/sprites/art/ix_<armor>*
+##                (tools/sprites/trace/build_ix.gd) are headless on purpose until IX's
+##                head round, so a drawing without head texels is refused (nothing is
+##                written for that character). Until then:
+##     d=/abs/scratch/ix2x; mkdir -p $d
+##     for a in neutral brave boost defense ranger ultimate; do for e in json png; do
+##       git show 60af2a7:game/tools/sprites/art/ix_$a.$e > $d/ix_$a.$e; done; done
+##     godot --headless --path game -s res://tools/export_rigs.gd -- --art-ix=$d
 ##
 ## rig.json, format 1:
 ##   variants, layers, layer_slot, anims {name: {frames, fps, loop}}, frame_count
@@ -69,12 +83,17 @@ var _rigid_follow_pose := RIGID_ARM_FOLLOWS_POSE
 
 func _init() -> void:
 	var only := []
+	# Per-character art directories (--art-<id>=).
+	var art_for := {}
 	_out = ProjectSettings.globalize_path(OUT_DIR)
 	for a in OS.get_cmdline_user_args():
 		if a.begins_with("--only="):
 			only = Array(a.substr(7).split(","))
 		elif a.begins_with("--out="):
 			_out = a.substr(6)
+		elif a.begins_with("--art-") and a.contains("="):
+			var eq := a.find("=")
+			art_for[a.substr(6, eq - 6)] = a.substr(eq + 1)
 		elif a.begins_with("--art="):
 			_art = a.substr(6)
 		elif a.begins_with("--preview="):
@@ -87,20 +106,38 @@ func _init() -> void:
 		"sable": preload("res://tools/sprites/sable_cutout_model.gd").new(),
 		"echo": preload("res://tools/sprites/echo_cutout_model.gd").new(),
 	}
+	for id in art_for:
+		if not models.has(id):
+			push_error("--art-%s: no such character (%s)" % [id, ", ".join(models.keys())])
 	var n := 0
+	var failed := 0
 	for id in models:
 		if only.is_empty() or only.has(id):
-			if _art != "":
+			if art_for.has(id):
+				models[id].art_dir = art_for[id]
+			elif _art != "":
 				models[id].art_dir = _art
 			if "rigid_follow_pose" in models[id]:
 				models[id].rigid_follow_pose = _rigid_follow_pose
-			_export(id, models[id])
-			n += 1
-	print("exported %d rigs in %d ms" % [n, Time.get_ticks_msec() - t0])
-	quit()
+			if _export(id, models[id]):
+				n += 1
+			else:
+				failed += 1
+	print("exported %d rigs in %d ms%s" % [n, Time.get_ticks_msec() - t0,
+			"" if failed == 0 else ", %d refused (see the errors)" % failed])
+	quit(1 if failed > 0 else 0)
 
 
-func _export(id: String, model) -> void:
+## Writes one character's rig. Returns false (and writes nothing) when a variant's
+## drawing has no head texels: the HUD badge and the figure would lose their face.
+func _export(id: String, model) -> bool:
+	for v in model.VARIANTS:
+		var head: Dictionary = model._cutout(v).parts.get("head", {})
+		var img: Image = head.get("img")
+		if img == null or img.get_used_rect().size.x <= 0:
+			push_error("%s %s: %s has no head (IX's HD bodies are headless until its head round: export IX from the 2x drawings with --art-ix=<dir>, see the header)"
+					% [id, v, model.art_path(model._art_name(v) + ".json")])
+			return false
 	var dir := _out.path_join(id)
 	DirAccess.make_dir_recursive_absolute(dir)
 	var consts: Dictionary = model.get_script().get_script_constant_map()
@@ -136,6 +173,7 @@ func _export(id: String, model) -> void:
 		DirAccess.make_dir_recursive_absolute(_preview)
 		for v in rigs:
 			_contact_sheet(id, v, rigs[v], atlases[v], model)
+	return true
 
 
 ## One variant: crops its parts into an atlas and lists every part's transform in

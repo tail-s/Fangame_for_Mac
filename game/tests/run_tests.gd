@@ -108,11 +108,19 @@ func test_shot_hits_wall() -> void:
 ## characters without a rig (ECLIPSE's sheet).
 func test_rigs() -> void:
 	var cast := {"ix": ArmorData.ARMORS, "sable": ["default"], "echo": ["default"]}
+	# The exported rigs follow the shared pose table (tools/sprites/anims.gd): every
+	# frame and animation of it, re-exported whenever it grows.
+	var table: Dictionary = load("res://tools/sprites/anims.gd").build()
 	for id in cast:
 		var rig: Dictionary = SpriteVisual.rig(id)
 		var frames: int = int(rig.get("frame_count", 0))
-		_check(not rig.is_empty() and frames == 55 and rig.variants == cast[id] and rig.anims.size() == 22,
-				"%s has a part rig (%d variants, %d frames)" % [id.to_upper(), rig.get("variants", []).size(), frames])
+		var names: Array = rig.get("anims", {}).keys()
+		names.sort()
+		var want_anims: Array = table.anims.keys()
+		want_anims.sort()
+		_check(not rig.is_empty() and frames == table.frames.size() and rig.variants == cast[id] and names == want_anims,
+				"%s has a part rig (%d variants, %d of %d frames, %d of %d animations)" % [id.to_upper(),
+				rig.get("variants", []).size(), frames, table.frames.size(), names.size(), want_anims.size()])
 		var bad := []
 		var posed := 0
 		for v in cast[id]:

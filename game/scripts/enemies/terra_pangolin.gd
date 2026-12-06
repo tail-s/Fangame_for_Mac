@@ -132,6 +132,12 @@ func _init() -> void:
 	intro_time = 1.3
 
 
+## Heavy hits (the player is thrown): the roll, the ceiling drop and the eruption out
+## of the ground. Rocks, scale plates and floor shards only make the player flinch.
+func contact_heavy() -> bool:
+	return state in [S.ROLL, S.DROP, S.ERUPT]
+
+
 func _boss_ready() -> void:
 	state = S.INTRO
 	_curl = 1.0

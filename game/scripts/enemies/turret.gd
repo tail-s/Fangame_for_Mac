@@ -1,5 +1,6 @@
 extends "res://scripts/enemies/enemy.gd"
-## Dome turret: tracks the player within range and fires aimed shots.
+## Dome turret: tracks the player within range and fires aimed shots. A hit jolts the
+## dome and barrel back and holds its aim and trigger for the hit-stun.
 
 const EnemyShot = preload("res://scripts/combat/enemy_shot.gd")
 
@@ -19,6 +20,8 @@ func _init() -> void:
 func _physics_process(delta: float) -> void:
 	_tick_flash(delta)
 	if _tick_frozen(delta):
+		return
+	if _tick_stun(delta):
 		return
 	_apply_gravity(delta)
 	velocity.x = 0.0
@@ -53,9 +56,12 @@ func _draw() -> void:
 	draw_rect(Rect2(-7, -5, 14, 1), steel_hi)
 	for bx in [-6.0, 5.0]:
 		draw_rect(Rect2(bx, -3, 1, 1), bolt)
+	# Hit recoil: dome and barrel jolt away from the blow, the barrel kicks back in.
+	var kick := stun / maxf(hit_stun, 0.01)
+	draw_set_transform(Vector2(roundf(hit_dir * 2.0 * kick), roundf(-kick)))
 	# Barrel along the aim, behind the dome; muzzle ring.
 	var pivot := Vector2(0, -9)
-	var tip := pivot + aim * 10.0
+	var tip := pivot + aim * (10.0 - 3.0 * kick)
 	draw_line(pivot, tip, Color.WHITE if w else Color("1c2a4a"), 4.0)
 	draw_line(pivot + aim * 3.0, tip - aim * 1.0, Color.WHITE if w else Color("3a4f80"), 2.0)
 	draw_circle(tip, 2.2, Color.WHITE if w else Color("101b36"))
@@ -70,4 +76,5 @@ func _draw() -> void:
 	var eye := Vector2(0, -8) + aim * 2.5
 	draw_circle(eye, 1.8, Color.WHITE if w else Color("e34f5b"))
 	draw_rect(Rect2(eye + Vector2(-0.5, -1.2), Vector2(1, 1)), Color("ffd9dc"))
+	draw_set_transform(Vector2.ZERO)
 	_draw_frozen()

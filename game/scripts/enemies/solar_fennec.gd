@@ -139,6 +139,12 @@ func _init() -> void:
 	intro_time = 1.4
 
 
+## Heavy hits (the player is thrown): the sand dash itself, the sun pillars and the
+## solar lance. The heat mirages (2 damage) only make the player flinch.
+func contact_heavy() -> bool:
+	return state == S.DASH
+
+
 func _boss_ready() -> void:
 	state = S.INTRO
 	facing = -1.0 if player_pos().x < position.x else 1.0
@@ -418,7 +424,7 @@ func _process_pillars(delta: float) -> void:
 	for p in _pillars.duplicate():
 		p.t += delta
 		if p.zone == null and p.t >= warn and p.t < warn + PILLAR_ON:
-			p.zone = _zone(Rect2(p.x - PILLAR_HIT_W / 2.0, arena.position.y, PILLAR_HIT_W, arena.size.y), 3)
+			p.zone = _zone(Rect2(p.x - PILLAR_HIT_W / 2.0, arena.position.y, PILLAR_HIT_W, arena.size.y), 3, true)
 			fx(Vector2(p.x, floor_y() - 3.0), 8.0)
 		elif p.zone != null and p.t >= warn + PILLAR_ON:
 			_drop_zone(p.zone)
@@ -460,7 +466,8 @@ func _process_lance(delta: float) -> void:
 		return
 	var h: float = _beams[0]
 	if _beam_zone == null and _beam_t >= LANCE_WARN and _beam_t < LANCE_WARN + LANCE_ON:
-		_beam_zone = _zone(_beam_rect(h), 3)
+		_beam_zone = _zone(_beam_rect(h), 3, true)
+		_beam_zone.from_x = global_position.x  # the lance throws the player away from the boss
 	elif _beam_t >= LANCE_WARN + LANCE_ON:
 		_drop_zone(_beam_zone)
 		_beam_zone = null
@@ -485,9 +492,10 @@ func _process_stagger(delta: float) -> void:
 
 ## A damaging area in the parent's (level) space, on the hazard layer the player's
 ## hurtbox watches (group "damaging" via DamageZone).
-func _zone(rect: Rect2, damage: int) -> Area2D:
+func _zone(rect: Rect2, damage: int, heavy := false) -> Area2D:
 	var z := DamageZone.new()
 	z.damage = damage
+	z.heavy = heavy
 	z.collision_layer = Layers.HAZARD
 	z.collision_mask = 0
 	var cs := CollisionShape2D.new()

@@ -352,7 +352,8 @@ func _reorder() -> void:
 
 func _process(delta: float) -> void:
 	var p = player
-	if p == null:
+	# A benched party member's visual stays in the tree, hidden: it waits for its turn.
+	if p == null or _field(p, "visual", self) != self:
 		return
 	_f = p.visual_facing()
 	_rig.scale = Vector2(_f, 1.0) / _texels
@@ -375,15 +376,26 @@ func _pick(p, delta: float) -> void:
 	var base := "idle"
 	var special: String = p.special_kind
 	if p.is_hurt():
+		# Light hit: "hurt". Heavy hit: "knockback" -> "down" -> "getup", or against a wall
+		# "hurt" -> "down_wall" -> "getup" (player.gd hurt_anim()).
 		base = "hurt"
+		if p.has_method("hurt_anim") and _anims.has(p.hurt_anim()):
+			base = p.hurt_anim()
 	elif special in ["overdrive", "nova", "tag_strike"]:
 		base = "rush"
 	elif special == "skybreaker":
 		base = "dive_rise" if p.special_phase == 0 else "dive"
 	elif p.is_wall_sliding():
 		base = "wall_slide"
-	elif on_floor and _field(p, "crouching", false) and _anims.has("crouch"):
+	elif on_floor and (_field(p, "crouching", false) or (_mini == null and _field(p, "mini", false))) \
+			and _anims.has("crouch"):
+		# Crouching, or ducked in ECHO's small body (a partner that came in for ECHO
+		# inside a crawl space; this character has no crawler sprite).
 		base = "crouch"
+		# Crouch slash (saber_attack.gd `low`): the kneeling thrust.
+		var low_atk = _attack()
+		if low_atk != null and low_atk.get("low") == true and _anims.has("crouch_slash"):
+			base = "crouch_slash"
 	elif p.air_dashing:
 		base = "air_dash"
 	elif p.is_dashing():
@@ -419,9 +431,20 @@ func _pick(p, delta: float) -> void:
 	if CLIPS.has(anim) and base in CLIPS[anim] and not _anim_done():
 		next = anim
 	if next != anim:
+		var was := anim
 		_play(next)
+		if was == "crouch_slash" and next == "crouch":
+			# Already down: straight to the held crouch, not standing up into it again.
+			_anim_t = 99.0
+		elif was == "down_wall" and next == "getup":
+			# Slumped sitting (wall or edge behind): no room for the sit-up frame.
+			_anim_t = 1.0 / float(anims.getup.fps)
 	else:
 		_anim_t += delta
+	# The flinch plays once: the recoil frame, then the recovery frame held (the shared
+	# animation table loops "hurt" for the hidden boss).
+	if anim == "hurt":
+		_anim_t = minf(_anim_t, 1.5 / float(anims.hurt.fps))
 
 
 ## Stage start (beam in, then "warp_in") and mission complete ("victory").
@@ -560,27 +583,53 @@ func _apply_sheet(is_mini: bool, armed: bool) -> void:
 			_arm.position = Vector2(sh[0], sh[1]) - Vector2(ex.origin[0], ex.origin[1])
 
 
+## Animations that show the animated near arm only (no weapon arm): rushes, dives and
+## every hit reaction.
+const NO_WEAPON_ARM := ["rush", "dive_rise", "dive", "hurt", "knockback", "down", "down_wall", "getup"]
+
+
 ## True while the weapon arm replaces the animated near arm. Also keeps _arm_angle up
 ## to date: the saber's swing angle or the pistol's aim, continuous, in the
 ## facing-right frame (0 = forward, + = downwards); the buster points forward.
 func _arm_shown() -> bool:
 	var p = player
-	if p == null or _arm_name == "" or anim in ["rush", "dive_rise", "dive", "hurt"]:
+	if p == null or _arm_name == "" or anim in NO_WEAPON_ARM:
 		return false
 	match _arm_name:
 		"buster":
 			_arm_angle = 0.0
 			return p.shoot_pose_timer > 0.0 or p.charge_level() > 0
 		"saber":
-			var atk = _field(p, "attack", null)
+			var atk = _attack()
 			if atk == null or atk.swing == SW_NONE:
 				return false
 			_arm_angle = _swing_angle(atk)
 		"pistol":
-			var atk = _field(p, "attack", null)
+			var atk = _attack()
 			var aim: Vector2 = atk.aim() if atk != null else Vector2(_f, 0)
 			_arm_angle = Vector2(aim.x * _f, aim.y).angle()
 	return true
+
+
+## The player's attack module if it is this character's, else null. A party keeps one
+## visual per character: a benched member's visual stays in the tree, and a new one is
+## made (and posed once) while the attack module is still the leaving character's, so
+## neither may read a module of another kind (SABLE's saber vs. ECHO's pistols).
+func _attack():
+	var p = player
+	if p == null or _field(p, "character", character) != character:
+		return null
+	var atk = _field(p, "attack", null)
+	if atk == null:
+		return null
+	match character:
+		"sable":
+			return atk if atk.get("swing") != null and atk.get("ix_mode") != true else null
+		"echo":
+			return atk if atk.has_method("aim") else null
+		"ix":
+			return atk if atk.get("ix_mode") == true else null
+	return atk
 
 
 ## Blade angle in the facing-right frame (0 = forward, + = downwards).
@@ -622,7 +671,7 @@ func _effects(p, delta: float, prev_anim: String) -> void:
 		_prev_shoot = st
 	elif _arm_name == "pistol":
 		var st: float = p.shoot_pose_timer
-		var atk = _field(p, "attack", null)
+		var atk = _attack()
 		if st > _prev_shoot + 0.01 and atk != null and not _field(p, "mini", false):
 			var aim: Vector2 = atk.aim()
 			_spawn("muzzle_echo", atk.muzzle(aim), false, 26.0)
@@ -719,17 +768,27 @@ func _spawn(name: String, offset: Vector2, world: bool, speed := 18.0) -> void:
 
 func _tint(p) -> void:
 	var frame_n := Engine.get_physics_frames()
-	# Invulnerability blink: the composed figure fades as one image through the group
-	# shader, the effects round it through their own alpha. The node's own modulate is
-	# left to the caller (the gallery darkens it into a silhouette).
-	var fade := 0.35 if (p.invuln_timer > 0.0 and frame_n % 4 < 2) else 1.0
-	self_modulate.a = fade
-	_aura.modulate.a = fade
-	_front.modulate.a = fade
+	# Invincibility. After a hit (player.gd hit_blink) the body flickers on and off, 3
+	# frames each, once control is back and the white hit flash is over, so the hit
+	# reaction itself stays readable. The short windows after a tag, a parry or a special
+	# only shimmer translucent. "Reduce flashes": a steady dim for both.
+	# Only the body fades, as one composed image (the group shader's `fade`): slash
+	# trails, auras and the other effects this node draws stay solid, and the node's own
+	# modulate is left to the caller (the gallery darkens it into a silhouette).
+	var fade := 1.0
+	if p.invuln_timer > 0.0 and not p.is_hurt() and _field(p, "hit_flash", 0.0) <= 0.0:
+		if _field(p, "hit_blink", false):
+			fade = 0.5 if not Autoloads.flashes() else (0.0 if frame_n % 6 >= 3 else 1.0)
+		else:
+			fade = 0.6 if not Autoloads.flashes() else (0.35 if frame_n % 4 < 2 else 1.0)
 	var amount := 0.0
 	var tint := Color.WHITE
-	if p.is_hurt() and frame_n % 4 < 2:
-		amount = 0.85
+	if _field(p, "hit_flash", 0.0) > 0.0:
+		# The moment a hit lands: a white strobe ("reduce flashes": a steady light tint).
+		if not Autoloads.flashes():
+			amount = 0.3
+		elif frame_n % 4 < 2:
+			amount = 0.85
 	elif p.charge_level() == 2 or p.special_kind != "":
 		var fam := _family("arm")
 		if ArmorFx.SPECIAL_FAMILY.has(p.special_kind):
@@ -744,6 +803,12 @@ func _tint(p) -> void:
 	_mat.set_shader_parameter("tint", tint)
 	_mat.set_shader_parameter("amount", amount)
 	_mat.set_shader_parameter("fade", fade)
+
+
+## Opacity the body picture is drawn with right now (the invincibility blink; 1 when
+## solid). The effects round it are not faded.
+func body_alpha() -> float:
+	return float(_mat.get_shader_parameter("fade"))
 
 
 ## Rig entry of the armor worn right now. Read at call time, not from the sprites:
@@ -1119,8 +1184,8 @@ func _draw_front() -> void:
 		return
 	var t: float = p.anim_time
 	var frame_n := Engine.get_physics_frames()
-	var atk = _field(p, "attack", null)
-	if (character == "sable" or (character == "ix" and atk != null and atk.get("ix_mode") == true)) and atk != null:
+	var atk = _attack()
+	if character in ["sable", "ix"] and atk != null:
 		if atk.swing != SW_NONE:
 			_saber_trail(atk)
 			if int(atk.swing) == SW_COUNTER and atk.swing_t < COUNTER_FLASH:
