@@ -26,10 +26,12 @@ extends RefCounted
 ##             and every other pixel to the nearest bone. "head" = the sheet's head,
 ##             which is removed.
 ##   accessories  as in the art JSON, plus "fill": the hidden area (behind the body) that
-##             is painted with the part's own colours, or "regrow" (wings that fan out
-##             from behind the body and are scaled about their hinge by the rig): the
-##             whole hidden area is regrown along the rays from the fan centres
-##             (cut.gd _regrow)
+##             is painted with the part's own colours, or "regrow": the hidden area is
+##             regrown along the rays from the fan centres (cut.gd _regrow): all of it for
+##             wings that fan out from behind the body and are scaled about their hinge
+##             by the rig; for capes and coats (which the game shows in true colours,
+##             where a painted fill read as a flat slab) only the root inside `within` /
+##             `near`, as solid cloth from the hinge
 ##   rigid, muzzle  as in the art JSON
 ##   extend    px a part is extended under the parts in front of it (default 9;
 ##             {part: px} overrides; under a part it shares no joint with, a body part
