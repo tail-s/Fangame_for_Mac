@@ -258,4 +258,186 @@ static func build() -> Dictionary:
 	var rf: Array = anims.run.frames
 	for i in rf.size():
 		frames[rf[i]]["flow"] = 0.5 + 0.08 * sin(float(i) / rf.size() * TAU * 2.0)
+
+	# --- phase 17 (whole-body attack motions). Appended here, at the end, so every frame
+	# index above stays where it was (the hidden boss shares this table). ---
+
+	# Shooting stances (IX's buster, ECHO's pistols): "<base>_shoot" for every animation
+	# a shot can leave in, with the base's frame count, fps and loop, so the game swaps
+	# between the two without losing the step. Legs, pelvis and cape flow are the base
+	# frame's; the upper body leans into the shot, the head looks level at the target,
+	# the far arm comes forward to brace. The weapon arm, the far hand's grip on it, the
+	# recoil kick and the charge tremor are posed on top at run time (sprite_visual.gd).
+	for base in SHOOT_BASES:
+		var src: Dictionary = anims[base]
+		var poses := []
+		for fi in src.frames:
+			poses.append(shoot_pose(frames[fi], base, fi in anims.idle.frames))
+		add.call(base + "_shoot", poses, src.fps, src.loop)
+		if src.has("next"):
+			anims[base + "_shoot"]["next"] = String(src.next) + "_shoot"
+
+	# Saber slashes (SABLE, IX's Brave blade). These play by swing progress, not by time:
+	# frame i of n covers progress [i / n, (i + 1) / n) of the swing (sprite_visual.gd),
+	# so a fast style and a slow one show the same motion. Each is the whole body:
+	# anticipation (weight back, the far arm reaching out), a torso twist and a step
+	# into the strike, the far arm thrown back against the blade, follow-through and
+	# recovery. The sword arm keeps turning about the shoulder at run time on top.
+	var A := ANKLE_Y
+	# Combo 1: overhead chop from behind the head down to the ground in front.
+	add.call("slash1", keyed([
+		[0.0, _sw({"na": Vector2(3.6, A), "fa": Vector2(-3.2, A), "root": Vector2(-1.5, 2.0), "lean": -0.12,
+				"head": 0.02, "fs": 1.5, "fe": 0.5, "flow": 0.25})],
+		[0.3, _sw({"na": Vector2(5.0, A), "fa": Vector2(-3.4, A), "root": Vector2(2.0, 4.0), "lean": 0.3,
+				"head": -0.2, "fs": 0.2, "fe": 0.6, "flow": 0.6})],
+		[0.55, _sw({"na": Vector2(5.4, A), "fa": Vector2(-3.6, A), "root": Vector2(3.5, 6.5), "lean": 0.55,
+				"head": -0.35, "fs": -1.1, "fe": 0.4, "flow": 1.0})],
+		[0.8, _sw({"na": Vector2(5.4, A), "fa": Vector2(-3.6, A), "root": Vector2(3.5, 6.0), "lean": 0.5,
+				"head": -0.3, "fs": -1.3, "fe": 0.5, "flow": 0.8})],
+		[1.0, _sw({"na": Vector2(4.8, A), "fa": Vector2(-3.4, A), "root": Vector2(2.0, 3.5), "lean": 0.25,
+				"head": -0.12, "fs": -0.5, "fe": 0.6, "flow": 0.4})],
+	], 6), SLASH_FPS, false)
+	# Combo 2: a rising cut from low in front up over the head, the body uncoiling upwards.
+	add.call("slash2", keyed([
+		[0.0, _sw({"na": Vector2(5.0, A), "fa": Vector2(-3.2, A), "root": Vector2(1.5, 7.0), "lean": 0.45,
+				"head": -0.3, "fs": -0.6, "fe": 0.6, "flow": 0.5})],
+		[0.3, _sw({"na": Vector2(5.2, A), "fa": Vector2(-3.4, A), "root": Vector2(2.5, 3.5), "lean": 0.15,
+				"head": -0.25, "fs": -0.9, "fe": 0.3, "flow": 0.6})],
+		[0.55, _sw({"na": Vector2(5.2, A), "fa": Vector2(-3.6, A), "root": Vector2(2.5, 1.5), "lean": -0.18,
+				"head": -0.2, "fs": -1.5, "fe": 0.2, "flow": 0.9})],
+		[0.8, _sw({"na": Vector2(5.0, A), "fa": Vector2(-3.6, A), "root": Vector2(2.0, 1.5), "lean": -0.12,
+				"head": -0.12, "fs": -1.3, "fe": 0.4, "flow": 0.7})],
+		[1.0, _sw({"na": Vector2(4.6, A), "fa": Vector2(-3.4, A), "root": Vector2(1.5, 2.5), "lean": 0.05,
+				"head": -0.05, "fs": -0.6, "fe": 0.5, "flow": 0.4})],
+	], 6), SLASH_FPS, false)
+	# Combo 3 (the big one, also the parry counter): a deep coil with the far arm pointing
+	# at the target, then a long lunge that drives the blade into the ground.
+	add.call("slash3", keyed([
+		[0.0, _sw({"na": Vector2(3.4, A), "fa": Vector2(-3.0, A), "root": Vector2(-2.5, 3.0), "lean": -0.3,
+				"head": 0.05, "fs": 1.8, "fe": 0.25, "flow": 0.1})],
+		[0.18, _sw({"na": Vector2(3.6, A), "fa": Vector2(-3.2, A), "root": Vector2(-2.0, 4.5), "lean": -0.26,
+				"head": 0.02, "fs": 1.7, "fe": 0.3, "flow": 0.15})],
+		[0.4, _sw({"na": Vector2(5.6, A), "fa": Vector2(-4.0, A), "root": Vector2(4.0, 7.0), "lean": 0.45,
+				"head": -0.3, "fs": 0.0, "fe": 0.5, "flow": 1.0})],
+		[0.6, _sw({"na": Vector2(6.0, A), "fa": Vector2(-4.4, A), "root": Vector2(6.0, 11.0), "lean": 0.75,
+				"head": -0.45, "fs": -1.5, "fe": 0.3, "flow": 1.3})],
+		[0.85, _sw({"na": Vector2(6.0, A), "fa": Vector2(-4.4, A), "root": Vector2(6.0, 10.5), "lean": 0.7,
+				"head": -0.4, "fs": -1.7, "fe": 0.35, "flow": 1.0})],
+		[1.0, _sw({"na": Vector2(5.8, A), "fa": Vector2(-4.2, A), "root": Vector2(4.5, 7.5), "lean": 0.45,
+				"head": -0.25, "fs": -0.9, "fe": 0.5, "flow": 0.6})],
+	], 8), SLASH_FPS, false)
+	# Air slash: tucked, the whole body turning one somersault with the blade.
+	var air := []
+	for i in 8:
+		var k := (i + 0.5) / 8.0
+		air.append(_sw({"nh": 0.9, "nk": 1.7, "nf": -0.3, "fh": 0.45, "fk": 1.5, "ff": -0.4, "lean": 0.25,
+				"head": -0.1, "fs": 0.7, "fe": 1.3, "root": Vector2(0, -3), "flow": 1.2,
+				"spin": TAU * (k - 0.06 * sin(k * TAU))}))
+	add.call("slash_air", air, SLASH_FPS, false)
+	# Dash slash: drawn back, then a long lunge with the sword arm thrust out ahead.
+	add.call("slash_dash", keyed([
+		[0.0, _sw({"na": Vector2(5.0, A), "fa": Vector2(-6.0, A), "ff": -0.4, "root": Vector2(-1.0, 3.0), "lean": 0.3,
+				"head": -0.25, "fs": 1.0, "fe": 0.3, "flow": 1.0})],
+		[0.25, _sw({"na": Vector2(6.2, A), "fa": Vector2(-7.6, A), "ff": -0.5, "root": Vector2(3.0, 4.5), "lean": 0.66,
+				"head": -0.5, "fs": -1.6, "fe": 0.2, "flow": 1.3})],
+		[0.6, _sw({"na": Vector2(6.2, A), "fa": Vector2(-7.6, A), "ff": -0.5, "root": Vector2(3.5, 4.5), "lean": 0.68,
+				"head": -0.5, "fs": -1.7, "fe": 0.2, "flow": 1.3})],
+		[1.0, _sw({"na": Vector2(5.6, A), "fa": Vector2(-6.6, A), "ff": -0.45, "root": Vector2(1.5, 3.5), "lean": 0.45,
+				"head": -0.3, "fs": -0.8, "fe": 0.4, "flow": 1.1})],
+	], 5), SLASH_FPS, false)
+	# Wall slash: still sliding (legs and the hand on the wall as in wall_slide), the
+	# chest twisting out from the wall into the cut.
+	var wall_legs := {"nh": 0.9, "nk": 1.3, "nf": 0.0, "fh": -0.15, "fk": 0.3, "ff": -0.2, "fs": -2.4, "fe": -0.5,
+			"root": Vector2(1.0, 0.0), "flow": 1.5}
+	var wall_keys := []
+	for key in [[0.0, -0.18, 0.08], [0.35, 0.22, -0.2], [0.65, 0.32, -0.28], [1.0, 0.1, -0.08]]:
+		var p := _sw(wall_legs.duplicate())
+		p["lean"] = key[1]
+		p["head"] = key[2]
+		wall_keys.append([key[0], p])
+	add.call("slash_wall", keyed(wall_keys, 5), SLASH_FPS, false)
+	# Crouch slash: down on the far knee, the chest turned back with the blade behind,
+	# then twisting forward as the blade sweeps round low along the floor.
+	add.call("crouch_slash", keyed([
+		[0.0, _sw({"na": Vector2(5.4, A), "fa": Vector2(-6.0, A), "ff": -0.6, "root": Vector2(1.0, 30.0), "lean": -0.14,
+				"head": 0.06, "fs": 1.3, "fe": 0.4, "flow": 0.8})],
+		[0.35, _sw({"na": Vector2(5.8, A), "fa": Vector2(-6.2, A), "ff": -0.6, "root": Vector2(3.0, 31.5), "lean": 0.18,
+				"head": -0.15, "fs": -0.3, "fe": 0.6, "flow": 1.1})],
+		[0.6, _sw({"na": Vector2(5.8, A), "fa": Vector2(-6.2, A), "ff": -0.6, "root": Vector2(4.0, 32.0), "lean": 0.34,
+				"head": -0.22, "fs": -1.1, "fe": 0.4, "flow": 1.3})],
+		[1.0, _sw({"na": Vector2(5.8, A), "fa": Vector2(-6.2, A), "ff": -0.6, "root": Vector2(3.0, 31.5), "lean": 0.12,
+				"head": -0.08, "fs": -0.6, "fe": 0.5, "flow": 1.0})],
+	], 6), SLASH_FPS, false)
 	return {"frames": frames, "anims": anims}
+
+
+## Nominal rate of the slash animations for anything that plays them by time (the
+## game plays them by swing progress).
+const SLASH_FPS := 24.0
+## Animations a shot can leave in (each gets a "<base>_shoot" stance, see build()).
+const SHOOT_BASES := ["idle", "run_start", "run", "jump", "apex", "fall", "land", "crouch", "dash", "dash_start",
+		"dash_end", "air_dash", "wall_slide", "wall_kick", "fly", "glide"]
+## Torso lean the stance pulls towards while shooting (radians, + forward): a little
+## into the shot standing, the chest raised to aim when dashing or crouched.
+const SHOOT_LEAN := {"idle": 0.14, "run_start": 0.2, "run": 0.22, "jump": 0.1, "apex": 0.08, "fall": 0.08,
+		"land": 0.16, "crouch": 0.3, "dash": 0.36, "dash_start": 0.3, "dash_end": 0.0, "air_dash": 0.32,
+		"wall_slide": 0.08, "wall_kick": 0.12, "fly": 0.12, "glide": 0.26}
+## How far the stance pulls the base frame's lean towards SHOOT_LEAN (the rest keeps
+## the base animation's own torso motion).
+const SHOOT_PULL := 0.7
+
+
+## The shooting stance on top of base frame `p` (see build()). `idle`: the base is an
+## idle frame, which each drawing replaces with its own standing pose (the lean is
+## then added to the drawing's own, cutout_model.gd variant_joints()).
+static func shoot_pose(p: Dictionary, base: String, idle: bool) -> Dictionary:
+	var q := p.duplicate()
+	var lean: float = p.get("lean", 0.0)
+	var target: float = SHOOT_LEAN.get(base, lean)
+	var stance: float = lean + (target - lean) * SHOOT_PULL
+	q["dlean"] = stance - lean
+	# Eyes level on the target, whatever the torso does (a drawing's own head tilt kept).
+	q["head_aim"] = 0.0
+	# Near arm forward (the weapon arm replaces it), far arm forward and down, its hand
+	# under the weapon (sprite_visual.gd puts it on the weapon itself).
+	q["ns"] = 1.25 - stance
+	q["ne"] = 0.2
+	q["fs"] = 0.95 - stance
+	q["fe"] = 0.75
+	q["shoot"] = true
+	if idle:
+		q["idle"] = true
+	return q
+
+
+## A slash pose: the near arm held out forward (the sword arm replaces it in the game).
+static func _sw(p: Dictionary) -> Dictionary:
+	var q := {"ns": 1.3, "ne": 0.25}
+	q.merge(p, true)
+	return q
+
+
+## `n` poses for a progress-driven animation: pose i sits at progress (i + 0.5) / n,
+## blended (smoothly) between the keyframes round it. keys = [[progress, pose], ...]
+## in order, every pose with the same keys (floats and Vector2s blend).
+static func keyed(keys: Array, n: int) -> Array:
+	var out := []
+	for i in n:
+		var k := (i + 0.5) / n
+		var a: Array = keys[0]
+		var b: Array = keys[-1]
+		for ki in keys.size() - 1:
+			if k >= float(keys[ki][0]) and k <= float(keys[ki + 1][0]):
+				a = keys[ki]
+				b = keys[ki + 1]
+				break
+		var span: float = float(b[0]) - float(a[0])
+		var t := 0.0 if span <= 0.0 else clampf((k - float(a[0])) / span, 0.0, 1.0)
+		t = t * t * (3.0 - 2.0 * t)
+		var p := {}
+		for key in a[1]:
+			var va = a[1][key]
+			var vb = b[1].get(key, va)
+			p[key] = lerp(va, vb, t) if typeof(va) in [TYPE_FLOAT, TYPE_INT, TYPE_VECTOR2] else va
+		out.append(p)
+	return out

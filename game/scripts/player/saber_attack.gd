@@ -37,10 +37,11 @@ const BOX := {
 	Swing.WALL: [Vector2(54, 54), Vector2(24, -28)],
 	Swing.COUNTER: [Vector2(74, 68), Vector2(27, -34)],
 }
-## Crouch slash (attack while crouching): a low thrust along the floor, 2 px to 66 px
+## Crouch slash (attack while crouching): a low cut along the floor, 2 px to 66 px
 ## ahead and from the floor up to 22 px, so it sweeps crawlers and passes under
-## anything hovering. It is drawn with the dash thrust (the swing reports as
-## Swing.DASH with `low` set), one hit of the style's first combo damage.
+## anything hovering. The swing reports as Swing.DASH with `low` set; it is drawn as a
+## flat sweep round the floor (sprite_visual.gd "crouch_slash"), one hit of the style's
+## first combo damage.
 const LOW_BOX := [Vector2(64, 22), Vector2(34, -11)]
 const LOW_LEN := 0.24
 ## Forward step during the first part of a ground slash (px/s), so combos drive in.

@@ -36,9 +36,10 @@ extends SceneTree
 ##   rigs.<variant>:
 ##     atlas, density  atlas file and its texels per world unit
 ##     parts           draw order, back to front: {name, layer, rect [x, y, w, h] in the
-##                     atlas, pivot [x, y] from the rect's top-left}. The rect is the
-##                     opaque box plus a clear rim of RIM texels (soft edges when
-##                     turned and filtered).
+##                     atlas, pivot [x, y] from the rect's top-left, attach}. The rect is
+##                     the opaque box plus a clear rim of RIM texels (soft edges when
+##                     turned and filtered). attach: the bone that carries the part (a
+##                     body part's own name, an accessory's owner, "weapon").
 ##                     Layer "weapon" parts only show with the weapon arm.
 ##     frames          per frame, per part (same order): [x, y, rot, scale], the pivot's
 ##                     position in world units from the feet origin (facing right, y
@@ -53,7 +54,14 @@ extends SceneTree
 ##                     IX Ranger (arms rigid with the torso) gets its near arm and rifle
 ##                     as drawn, torso upright, like the old buster sprite; null only
 ##                     with --rigid-arm=pose (nothing re-posed).
+##     far_shoulder, pelvis, neck   per frame [x, y]: anchors of the run-time attack
+##                     poses (the far arm's grip, the recoil kick, the head's aim)
+##     far_arm         the far arm posed at run time while shooting, or null (see
+##                     _far_arm(): parts with their rest angles, bone lengths, the grip
+##                     on the weapon, ECHO's far pistol tip)
 ##     head.rect       atlas crop for the HUD face badge (only head texels inside)
+## Animations named "<base>_shoot" are the shooting stances, "slash*" and
+## "crouch_slash" play by swing progress (tools/sprites/anims.gd).
 ##   extras.<name>     {file, cell, origin, frames, density}: frame strips
 
 const CutoutModel = preload("res://tools/sprites/cutout_model.gd")
@@ -208,14 +216,21 @@ func _export_variant(model, v: String, frames: Array, idle_frames: Array) -> Dic
 	atlas.fill(Color(0, 0, 0, 0))
 	var parts := []
 	var head := {}
+	var accessories: Dictionary = model.data(v).get("accessories", {})
 	for i in kept.size():
 		var e: Dictionary = kept[i]
 		var at: Vector2i = packed.at[i]
 		_blit_clipped(atlas, e.img, e.cell, at)
 		var rect_at: Vector2i = at + (e.box.position - e.cell.position)
 		var pivot: Vector2 = e.pivot - Vector2(e.box.position)
+		# The bone that carries the part (a body part itself, an accessory its owner).
+		var attach: String = String(e.name)
+		if e.weapon:
+			attach = "weapon"
+		elif accessories.has(e.name):
+			attach = String(accessories[e.name].attach)
 		parts.append({"name": e.name, "layer": e.layer, "rect": [rect_at.x, rect_at.y, e.box.size.x, e.box.size.y],
-				"pivot": [snappedf(pivot.x, 0.001), snappedf(pivot.y, 0.001)]})
+				"pivot": [snappedf(pivot.x, 0.001), snappedf(pivot.y, 0.001)], "attach": attach})
 		if e.name == "head":
 			var face_at: Vector2i = at + (face.position - e.cell.position)
 			head = {"rect": [face_at.x, face_at.y, face.size.x, face.size.y]}
@@ -242,14 +257,20 @@ func _export_variant(model, v: String, frames: Array, idle_frames: Array) -> Dic
 				keep.append(name)
 		arm = {"parts": arm_parts, "keep": keep, "tip": [snappedf(tip.x, POS_STEP), snappedf(tip.y, POS_STEP)]}
 	# Per-frame transforms from the same placement maths the frame sheets were drawn with.
-	var joints: Array = model.variant_joints(v, frames, idle_frames, Vector2.ZERO)
+	var joints: Array = model.variant_joints(v, _stance_frames(model, v, frames), idle_frames, Vector2.ZERO)
 	var table := []
 	var shoulder := []
 	var muzzle := []
+	var far_shoulder := []
+	var pelvis := []
+	var neck := []
 	for fi in frames.size():
 		var j: Dictionary = joints[fi]
 		var ja: Dictionary = model.art_joints(j, v)
 		var sh: Vector2 = j.n_shoulder / s
+		for pair in [[far_shoulder, j.f_shoulder], [pelvis, j.pelvis], [neck, j.neck]]:
+			var at: Vector2 = pair[1] / s
+			pair[0].append([snappedf(at.x, POS_STEP), snappedf(at.y, POS_STEP)])
 		var row := []
 		for e in kept:
 			if e.weapon:
@@ -270,8 +291,103 @@ func _export_variant(model, v: String, frames: Array, idle_frames: Array) -> Dic
 			mz = model.weapon_tip_posed(v, ja) / k
 		muzzle.append([snappedf(mz.x, POS_STEP), snappedf(mz.y, POS_STEP)])
 	var rig := {"atlas": "parts_%s.png" % v, "density": k, "parts": parts, "frames": table, "shoulder": shoulder,
-			"muzzle": muzzle, "arm": arm, "head": head}
+			"muzzle": muzzle, "arm": arm, "head": head, "far_shoulder": far_shoulder, "pelvis": pelvis, "neck": neck,
+			"far_arm": _far_arm(model, v, names, arm)}
 	return {"rig": rig, "atlas": atlas, "has_weapon_parts": has_weapon_parts}
+
+
+# --- attack stances (phase 17) -------------------------------------------------------------
+
+## The shared poses for one variant: a shooting stance built on an idle frame ("idle"
+## in anims.gd shoot_pose()) takes the drawing's own standing legs, lean and head like
+## the idle frames do (cutout_model.gd variant_joints), with the stance's lean added
+## and its own arms. A stance's "head_aim" (the head's world angle for an upright
+## drawn head) becomes head_abs on top of the drawing's own head tilt.
+func _stance_frames(model, v: String, frames: Array) -> Array:
+	var idle: Dictionary = model.variant_rig(v).idle
+	var drawn_head: float = float(idle.lean) + float(idle.head)
+	var out := []
+	for pose in frames:
+		if not (pose.has("idle") or pose.has("head_aim")):
+			out.append(pose)
+			continue
+		var q: Dictionary = pose.duplicate()
+		if q.has("idle"):
+			q.erase("na")
+			q.erase("fa")
+			for key in idle:
+				if not key in ["ns", "ne", "fs", "fe"]:
+					q[key] = idle[key]
+		if q.has("head_aim"):
+			q["head_abs"] = drawn_head + float(q.head_aim)
+		out.append(q)
+	return out
+
+
+## Grip of the far hand while shooting, in world units from the fist (weapon arm at
+## aim angle 0): the buster is held from below, the far hand cupped under the fist and
+## wrist (low enough to show under the forearm, which crosses the chest); ECHO's near
+## pistol is gripped under the hand.
+const BRACE := {"buster": Vector2(0.3, 3.0), "pistol": Vector2(-0.4, 2.0)}
+
+
+## The far arm posed at run time while shooting (sprite_visual.gd): null for a variant
+## whose far arm is held still (Defense's shield arm) or a weapon used one-handed (the
+## saber: the slash animations swing the far arm). Otherwise
+##   parts   [{name, joint: "shoulder" / "elbow", rest}]: f_upper turns about the far
+##           shoulder, f_fore about the elbow; rest is the part's drawn bone angle
+##           (pivot -> child), so a part along a bone at angle a is turned by a - rest
+##   upper, fore   bone lengths in world units (as the frames pose them)
+##   grip    [x, y] where the far hand holds on (world units from the near shoulder at
+##           aim angle 0, turned with the aim): the buster's wrist, Ranger's rifle
+##           fore-grip, the grip under ECHO's near pistol (aiming up or diagonally)
+##   tip     ECHO only: the far pistol's barrel end at aim angle 0 from the far
+##           shoulder, its arm held out like the near one (upper arm `drop` below)
+func _far_arm(model, v: String, names: Dictionary, arm) -> Variant:
+	if arm == null or not (names.has("f_upper") and names.has("f_fore")):
+		return null
+	var weapon: String = model.weapon()
+	var d: Dictionary = model.data(v)
+	var rigid: Array = d.get("rigid", [])
+	if weapon == "saber" or (rigid.has("f_upper") and not rigid.has("n_upper")):
+		return null
+	var c = model._cutout(v)
+	var k: float = model.density(v)
+	var rest := {}
+	for name in ["f_upper", "f_fore"]:
+		var p: Dictionary = c.parts[name]
+		rest[name] = snappedf((p.child - p.pivot).angle(), ROT_STEP)
+	# The far arm's own drawn bones, so its hand lands exactly on the grip and the
+	# elbow joint stays closed (the frames pose both arms on their average length).
+	var upper: float = (c.joints.f_elbow as Vector2).distance_to(c.joints.f_shoulder) / k
+	var fore: float = (c.joints.f_hand as Vector2).distance_to(c.joints.f_elbow) / k
+	var out := {"parts": [{"name": "f_upper", "joint": "shoulder", "rest": rest.f_upper},
+			{"name": "f_fore", "joint": "elbow", "rest": rest.f_fore}],
+			"upper": snappedf(upper, POS_STEP), "fore": snappedf(fore, POS_STEP)}
+	var grip := Vector2.ZERO
+	if rigid.has("n_upper"):
+		# Both hands on the weapon (Ranger): the far hand where the drawing holds the
+		# rifle, the torso turned upright like the weapon arm (ix_cutout_model _arm_layout).
+		var turn: float = Vector2.UP.angle() - (c.joints.neck - c.joints.pelvis).angle()
+		grip = (c.joints.f_hand - c.joints.n_shoulder).rotated(turn) / k
+	else:
+		# The fist: the charge light (buster) or the near hand (pistol), from the arm.
+		var fist := Vector2(arm.tip[0], arm.tip[1])
+		for ap in arm.parts:
+			if ap.name == "light":
+				fist = Vector2(ap.x, ap.y)
+		if weapon == "pistol":
+			var consts: Dictionary = model.get_script().get_script_constant_map()
+			var barrel: float = float(consts.get("BARREL_UNITS", 7.5))
+			fist = Vector2(arm.tip[0], arm.tip[1]) - Vector2(barrel, 0.0)
+			var drop: float = float(consts.get("ARM_DROP", 0.45))
+			var el := Vector2.RIGHT.rotated(drop) * upper
+			var tip := el + Vector2.RIGHT * (fore + barrel)
+			out["tip"] = [snappedf(tip.x, POS_STEP), snappedf(tip.y, POS_STEP)]
+			out["drop"] = drop
+		grip = fist + BRACE.get(weapon, Vector2.ZERO)
+	out["grip"] = [snappedf(grip.x, POS_STEP), snappedf(grip.y, POS_STEP)]
+	return out
 
 
 ## Shelf packing: tallest first, GAP clear texels between cells and round the border.
@@ -347,7 +463,10 @@ func _rig_json(model, anims: Dictionary, layers: Array, layer_slot: Dictionary, 
 		out.append("\t\t\t],")
 		out.append("\t\t\t\"shoulder\": %s," % JSON.stringify(r.shoulder))
 		out.append("\t\t\t\"muzzle\": %s," % JSON.stringify(r.muzzle))
+		for key in ["far_shoulder", "pelvis", "neck"]:
+			out.append("\t\t\t\"%s\": %s," % [key, JSON.stringify(r[key])])
 		out.append("\t\t\t\"arm\": %s," % JSON.stringify(r.arm))
+		out.append("\t\t\t\"far_arm\": %s," % JSON.stringify(r.far_arm))
 		out.append("\t\t\t\"head\": %s" % JSON.stringify(r.head))
 		out.append("\t\t}%s" % ("," if vi < vs.size() - 1 else ""))
 	out.append("\t},")

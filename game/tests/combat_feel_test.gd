@@ -1340,8 +1340,10 @@ func test_crouch_slash() -> void:
 		if atk.swing == SaberAttack.Swing.NONE:
 			after.append(p.visual.frame)
 	_check(foe.hp == 97, "crush style: the crouch slash deals 2 (hp %d)" % foe.hp)
-	var slash_f := int(SpriteVisual.rig("sable").anims.crouch_slash.frames[0])
-	var rest := after.filter(func(f: int) -> bool: return f != slash_f)
+	# The crouch slash plays by swing progress over several frames (phase 17): the last
+	# one may still show on the frame the swing ends.
+	var slash_f: Array = SpriteVisual.rig("sable").anims.crouch_slash.frames.map(func(f) -> int: return int(f))
+	var rest := after.filter(func(f: int) -> bool: return not slash_f.has(f))
 	_check(not rest.is_empty() and rest.all(func(f: int) -> bool: return f == held_crouch),
 			"after a crouch slash with Down held: the held crouch frame at once (%s)" % str(after))
 	p.in_down = false
@@ -1615,8 +1617,10 @@ func _body_alpha(p) -> float:
 
 
 ## The part rigs (IX, SABLE, ECHO) and ECLIPSE's baked sheet carry the new animations
-## at the end; older frames did not move.
+## at the end; older frames did not move. Every frame of the shared pose table is there
+## (it keeps growing at the end: phase 17 added the attack motions).
 func test_sheets() -> void:
+	var table_frames: int = load("res://tools/sprites/anims.gd").build().frames.size()
 	var old := {"idle": [0, 1, 2, 3, 4, 5], "crouch": [28, 29], "hurt": [36, 37], "victory": [48, 49, 50],
 			"warp_in": [51, 52, 53, 54]}
 	for id in ["ix", "sable", "echo", "eclipse"]:
@@ -1644,7 +1648,7 @@ func test_sheets() -> void:
 		var added := true
 		for name in ["knockback", "down", "getup", "crouch_slash", "down_wall"]:
 			added = added and anims.has(name) and int(anims[name].frames[0]) >= 55
-		_check(kept and added and count == 64,
+		_check(kept and added and count == table_frames and count >= 64,
 				"%s %s: old frames in place, knockback / down / getup / crouch_slash / down_wall appended (%d frames)"
 				% [id, "sheet" if id == "eclipse" else "rig", count])
 	var hurt: Dictionary = SpriteVisual.sheet("eclipse").meta.anims.hurt

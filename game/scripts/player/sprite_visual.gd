@@ -14,11 +14,28 @@ extends Node2D
 ## The near arm is swapped for the weapon arm at the frame's shoulder anchor and
 ## turned continuously about it:
 ##   IX     buster while shooting / charging (Ranger: the near arm and rifle as drawn,
-##          torso upright, at the shoulder, as the frame sheets showed them)
+##          torso upright, at the shoulder, as the frame sheets showed them); the Brave
+##          blade follows its swing like SABLE's, with a beam drawn from the fist
 ##   SABLE  arm + saber while swinging, following the swing
 ##   ECHO   arm + pistol along the aim direction; crawler strip in mini form
 ## IX wears one armor variant at a time (the BODY slot's): atlas and tables swap
 ## together when part_armor changes.
+##
+## Attacks move the whole body (phase 17):
+##   Shooting (buster, pistols): while shoot_pose_timer runs or a charge is held, the
+##   animation becomes its "<base>_shoot" stance (same frames and clock: legs from the
+##   base, the upper body leaning into the shot, head level). On top, at run time: the
+##   far arm (rig "far_arm") grips the weapon (IX: the buster's wrist / Ranger's rifle;
+##   ECHO aiming up or diagonally: under the near pistol) or, for ECHO aiming level,
+##   holds its own pistol out, firing every other shot; every shot kicks the upper body
+##   and the firing arm back (more for charged shots), a held charge trembles.
+##   Slashes (SABLE, Brave IX): "slash1/2/3", "slash_air", "slash_dash", "slash_wall"
+##   and "crouch_slash" play by swing progress (PROGRESS_ANIMS); the blade angle eases
+##   through anticipation, strike and follow-through (_swing_angle_at); the crouch
+##   slash turns the sword arm round flat along the floor (a horizontal sweep seen from
+##   the side, _sweep_angle_at) with its trail.
+##   Shot anchors (shoulder_right / muzzle_right / pistol_tip) come from the tables of
+##   the frame shown; the run-time kick, tremor and head aim are drawn only.
 ##
 ## `player` can be the real player or a preview puppet with the same fields.
 
@@ -35,6 +52,7 @@ const C_ECHO := Color("b78af3")
 const ARM_SPRITES := ["buster", "saber", "pistol"]
 ## SaberAttack.Swing values.
 const SW_NONE := 0
+const SW_COMBO1 := 1
 const SW_COMBO2 := 2
 const SW_COMBO3 := 3
 const SW_AIR := 4
@@ -70,6 +88,45 @@ const CLIP_BELOW := 4.0
 ## linearly and posed exactly.
 const PIXEL_ART_DENSITY := 3.0
 const PIXEL_SNAP_ROT := 0.035
+
+# --- attack motions (phase 17) ---
+## Suffix of the shooting stances (tools/sprites/anims.gd SHOOT_BASES).
+const SHOOT := "_shoot"
+## Slash animation per swing, played by swing progress (the parry counter is the big
+## third cut). The crouch slash ("low" swing) is "crouch_slash".
+const PROGRESS_ANIMS := {SW_COMBO1: "slash1", SW_COMBO2: "slash2", SW_COMBO3: "slash3", SW_AIR: "slash_air",
+		SW_DASH: "slash_dash", SW_WALL: "slash_wall", SW_COUNTER: "slash3"}
+## Bones whose parts stay put when the upper body kicks (the legs).
+const LEG_BONES := ["n_thigh", "n_boot", "f_thigh", "f_boot"]
+## Recoil per shot level (0 plain, 1 mid charge, 2 full charge): seconds, upper-body
+## turn back about the pelvis (rad), upper-body shift back (units), muzzle kick up
+## (rad), firing arm pulled back along itself (units).
+const KICK := [[0.08, 0.06, 0.5, 0.13, 0.8], [0.12, 0.1, 0.9, 0.24, 1.3], [0.2, 0.16, 1.8, 0.38, 2.2]]
+## Tremor of a held charge (units, mid / full charge).
+const TREMOR := [0.0, 0.1, 0.2]
+## ECHO's head follows the aim this much (rad per rad), within these limits.
+const HEAD_AIM := 0.5
+const HEAD_AIM_UP := -0.5
+const HEAD_AIM_DOWN := 0.3
+## ECHO's pistol arm aimed steeper than this (up) is drawn behind the head, so the
+## raised arm never covers the face.
+const ARM_BEHIND_HEAD := -1.05
+## ECHO's far arm holds its own pistol out (and fires every other shot) while the aim
+## is within this of level; otherwise its hand grips under the near pistol.
+const LEVEL_AIM := 0.2
+## Crouch slash, the blade swept round flat along the floor: the sweep is a horizontal
+## turn seen from the side, from behind (SWEEP_FROM) round the front to straight ahead;
+## the side nearer the viewer dips SWEEP_DEPTH of the reach on screen. The sweep's
+## plane is tilted SWEEP_TILT forward-down, so the blade ends low along the floor ahead.
+const SWEEP_FROM := 0.82 * PI
+const SWEEP_DEPTH := 0.24
+const SWEEP_TILT := 0.3
+## Dash slash: the sword arm drawn back, then thrust out (units along the blade).
+const THRUST_BACK := -2.5
+const THRUST_OUT := 2.5
+## Brave IX's beam blade: length past the fist (units) and widths of its glow and core.
+const BEAM_LEN := 31.0
+const BEAM_W := [3.2, 1.6, 0.7]
 
 static var _sheets := {}
 static var _rigs := {}
@@ -132,6 +189,36 @@ var _sp_t := 0.0
 ## ECHO copy form last frame, and time since it changed (transform burst).
 var _echo_form := ""
 var _form_t := 99.0
+## Attack motions (see the header): swing progress driving a slash animation (< 0:
+## none), the crouch slash's sweep angle (< 0: none), the dash thrust reach.
+var _progress := -1.0
+var _sweep := -1.0
+var _reach := 0.0
+## Per part: kicked with the upper body / turned with the head.
+var _upper := PackedByteArray()
+var _with_head := PackedByteArray()
+var _head_part := -1
+## Far arm posed at run time: [[part index, joint ("shoulder" / "elbow"), rest]].
+var _far_parts := []
+## Weapon arm drawn behind the head (ECHO aiming steeply up); far arm drawn in front
+## of the torso (its hand gripping the weapon across the chest).
+var _arm_behind := false
+var _far_front := false
+var _torso_part := -1
+## Weapon arm anchors at aim 0 from the shoulder (world units): the fist (blade root /
+## charge light) and the tip; and where the arm on screen puts them and the end of
+## Brave's beam (facing right, local), for the effects drawn over it.
+var _fist_at := Vector2.ZERO
+var _tip_at := Vector2.ZERO
+var _drawn := {"shoulder": Vector2.ZERO, "fist": Vector2.ZERO, "tip": Vector2.ZERO, "beam": Vector2.ZERO}
+## Recoil: time since the last shot, its level and which hand fired (1 = ECHO's far
+## pistol); the shoot timer seen last frame.
+var _kick_t := 99.0
+var _kick_level := 0
+var _kick_hand := 0
+var _kick_prev := 0.0
+## The visual was benched (another party member's) last frame.
+var _benched := false
 ## Set from outside: "warp_in" when a stage starts, "victory" on mission complete.
 var force_anim := "":
 	set(value):
@@ -193,6 +280,10 @@ static func rig_atlas(id: String, variant: String) -> Texture2D:
 func _ready() -> void:
 	_mat = ShaderMaterial.new()
 	_mat.shader = Afterimage.group_shader()
+	# Solid and untinted until the first _tint() (body_alpha() can be asked at once).
+	_mat.set_shader_parameter("tint", Color.WHITE)
+	_mat.set_shader_parameter("amount", 0.0)
+	_mat.set_shader_parameter("fade", 1.0)
 	_rig = CanvasGroup.new()
 	_rig.material = _mat
 	# Poses are set per rendered frame: no blending between physics ticks.
@@ -303,6 +394,10 @@ func _use_variant(v: String) -> void:
 	var index := {}
 	_weapon_only.resize(defs.size())
 	_arm_hide.resize(defs.size())
+	_upper.resize(defs.size())
+	_with_head.resize(defs.size())
+	_head_part = -1
+	_torso_part = -1
 	_arm_slot = -1
 	for i in defs.size():
 		var d: Dictionary = defs[i]
@@ -313,6 +408,14 @@ func _use_variant(v: String) -> void:
 		s.offset = -_pivots[i]
 		index[d.name] = i
 		_weapon_only[i] = 1 if d.layer == "weapon" else 0
+		# Older rigs carry no "attach": the layer tells legs from the rest.
+		var bone: String = String(d.get("attach", d.name))
+		_upper[i] = 0 if (bone in LEG_BONES or d.layer in ["near_leg", "far_leg"]) else 1
+		_with_head[i] = 1 if bone == "head" else 0
+		if d.name == "head":
+			_head_part = i
+		elif d.name == "torso":
+			_torso_part = i
 		# With the weapon arm out, the rest of the near arm goes unless it is kept (pads).
 		_arm_hide[i] = 1 if (arm != null and d.layer == "near_arm" and not posed.has(d.name)
 				and not keep.has(d.name)) else 0
@@ -320,9 +423,19 @@ func _use_variant(v: String) -> void:
 			_arm_slot = i
 	_arm_parts = []
 	if arm != null:
+		_tip_at = Vector2(arm.tip[0], arm.tip[1])
+		_fist_at = _tip_at
 		for ap in arm.parts:
 			if index.has(ap.name):
 				_arm_parts.append([int(index[ap.name]), Vector2(ap.x, ap.y), float(ap.rot)])
+			if ap.name in ["blade", "light"]:
+				_fist_at = Vector2(ap.x, ap.y)
+	_far_parts = []
+	var far = _cur.get("far_arm")
+	if far != null and _cur.has("far_shoulder"):
+		for fp in far.parts:
+			if index.has(fp.name):
+				_far_parts.append([int(index[fp.name]), String(fp.joint), float(fp.rest)])
 	if _mini != null:
 		var ex: Dictionary = _rigdata.extras.mini
 		_mini.scale = Vector2.ONE * (_texels / float(ex.get("density", 2.0)))
@@ -333,32 +446,49 @@ func _use_variant(v: String) -> void:
 
 ## Child order of the part sprites: rig.json order, and while the weapon arm shows its
 ## parts in the arm's own order (blade under the arm, forearm over the upper arm) in
-## the slot of the first of them. The mini strip stays last.
+## the slot of the first of them, or just under the head while _arm_behind. The mini
+## strip stays last.
 func _reorder() -> void:
 	var order := []
 	var in_arm := {}
 	if _armed:
 		for ap in _arm_parts:
 			in_arm[ap[0]] = true
+	var front := _far_front and _torso_part >= 0
+	if front:
+		for fp in _far_parts:
+			in_arm[fp[0]] = true
+	var slot := _head_part if _arm_behind and _head_part >= 0 else _arm_slot
 	for i in _parts.size():
-		if _armed and i == _arm_slot:
+		if _armed and i == slot:
 			for ap in _arm_parts:
 				order.append(ap[0])
 		if not in_arm.has(i):
 			order.append(i)
+		if front and i == _torso_part:
+			# The far arm in its own order (forearm under the upper arm), over the chest.
+			for fp in _far_parts:
+				order.append(fp[0])
 	for k in order.size():
 		_rig.move_child(_parts[order[k]], k)
 
 
 func _process(delta: float) -> void:
 	var p = player
-	# A benched party member's visual stays in the tree, hidden: it waits for its turn.
-	if p == null or _field(p, "visual", self) != self:
+	if p == null:
 		return
+	# A benched party member's visual stays in the tree, hidden: it waits for its turn.
+	if _field(p, "visual", self) != self:
+		_benched = true
+		return
+	if _benched:
+		_benched = false
+		_resync(p)
 	_f = p.visual_facing()
 	_rig.scale = Vector2(_f, 1.0) / _texels
 	var prev := anim
 	_pick(p, delta)
+	_motion(p, delta)
 	_apply()
 	_tint(p)
 	_effects(p, delta, prev)
@@ -366,15 +496,43 @@ func _process(delta: float) -> void:
 	_front.queue_redraw()
 
 
+## A benched visual tagged back in: what it saw before the bench is stale (in the air,
+## mid-warp, an old shot timer), so it takes the player's state as it is now instead of
+## replaying a landing, the warp beam or a muzzle flash nobody fired.
+func _resync(p) -> void:
+	_was_floor = p.is_on_floor()
+	_prev_shoot = float(_field(p, "shoot_pose_timer", 0.0))
+	_kick_prev = _prev_shoot
+	_kick_t = 99.0
+	_prev_charge = p.charge_level()
+	if force_anim == "warp_in":
+		force_anim = ""
+	_rig.visible = true
+	_play(_base_name(anim) if not anim in ["land", "run_start", "dash_start", "dash_end"] else "idle")
+
+
+## The animation a shooting stance is built on ("run_shoot" -> "run").
+static func _base_name(a: String) -> String:
+	return a.trim_suffix(SHOOT)
+
+
 func _pick(p, delta: float) -> void:
 	var on_floor: bool = p.is_on_floor()
 	var landed := on_floor and not _was_floor
 	_was_floor = on_floor
+	_progress = -1.0
+	_sweep = -1.0
+	_reach = 0.0
 	if force_anim != "":
 		_pick_forced(p, delta, on_floor)
 		return
+	var cur := _base_name(anim)
 	var base := "idle"
 	var special: String = p.special_kind
+	# A saber swing (SABLE, Brave IX) plays its slash by swing progress.
+	var blade = _attack() if _arm_name in ["saber", "buster"] else null
+	if blade != null and blade.get("swing") == null:
+		blade = null
 	if p.is_hurt():
 		# Light hit: "hurt". Heavy hit: "knockback" -> "down" -> "getup", or against a wall
 		# "hurt" -> "down_wall" -> "getup" (player.gd hurt_anim()).
@@ -385,6 +543,13 @@ func _pick(p, delta: float) -> void:
 		base = "rush"
 	elif special == "skybreaker":
 		base = "dive_rise" if p.special_phase == 0 else "dive"
+	elif blade != null and int(blade.swing) != SW_NONE and not blade.get("low") == true \
+			and _anims.has(PROGRESS_ANIMS.get(int(blade.swing), "")):
+		# The slash of this swing, frame by swing progress (_apply()).
+		base = PROGRESS_ANIMS[int(blade.swing)]
+		_progress = _swing_k(blade)
+		if int(blade.swing) == SW_DASH:
+			_reach = _thrust_reach(_progress)
 	elif p.is_wall_sliding():
 		base = "wall_slide"
 	elif on_floor and (_field(p, "crouching", false) or (_mini == null and _field(p, "mini", false))) \
@@ -392,10 +557,12 @@ func _pick(p, delta: float) -> void:
 		# Crouching, or ducked in ECHO's small body (a partner that came in for ECHO
 		# inside a crawl space; this character has no crawler sprite).
 		base = "crouch"
-		# Crouch slash (saber_attack.gd `low`): the kneeling thrust.
-		var low_atk = _attack()
-		if low_atk != null and low_atk.get("low") == true and _anims.has("crouch_slash"):
+		# Crouch slash (saber_attack.gd `low`): down on one knee, the blade swept round
+		# flat along the floor, by swing progress.
+		if blade != null and blade.get("low") == true and int(blade.swing) != SW_NONE and _anims.has("crouch_slash"):
 			base = "crouch_slash"
+			_progress = _swing_k(blade)
+			_sweep = _sweep_angle_at(_progress)
 	elif p.air_dashing:
 		base = "air_dash"
 	elif p.is_dashing():
@@ -416,24 +583,33 @@ func _pick(p, delta: float) -> void:
 			base = "fall"
 	elif absf(p.velocity.x) > 1.0:
 		base = "run"
-	# 32-bit style transition clips: run / dash start, dash brake, landing.
+	# 32-bit style transition clips: run / dash start, dash brake, landing. Decided on
+	# the base animations: a shooting stance runs on its base's clock.
 	var next := base
 	var anims: Dictionary = _anims
-	if base == "dash" and not anim in ["dash", "dash_start"] and anims.has("dash_start"):
+	if base == "dash" and not cur in ["dash", "dash_start"] and anims.has("dash_start"):
 		next = "dash_start"
-	elif base == "run" and anim in ["idle", "dash_end"] and anims.has("run_start"):
+	elif base == "run" and cur in ["idle", "dash_end"] and anims.has("run_start"):
 		next = "run_start"
-	elif base == "idle" and anim in ["dash", "dash_start"] and on_floor and anims.has("dash_end"):
+	elif base == "idle" and cur in ["dash", "dash_start"] and on_floor and anims.has("dash_end"):
 		next = "dash_end"
 	elif base == "idle" and landed:
 		next = "land"
 	# Let a transition clip finish while what follows it is what we'd play anyway.
-	if CLIPS.has(anim) and base in CLIPS[anim] and not _anim_done():
-		next = anim
+	if CLIPS.has(cur) and base in CLIPS[cur] and not _anim_done():
+		next = cur
+	# Shooting or holding a charge: the stance of the same animation, same clock.
+	if _stance(p) and anims.has(next + SHOOT):
+		next += SHOOT
 	if next != anim:
-		var was := anim
-		_play(next)
-		if was == "crouch_slash" and next == "crouch":
+		var was := cur
+		if _base_name(next) == cur:
+			# Into or out of the shooting stance: same frames, keep the step.
+			anim = next
+			_anim_t += delta
+		else:
+			_play(next)
+		if was == "crouch_slash" and _base_name(next) == "crouch":
 			# Already down: straight to the held crouch, not standing up into it again.
 			_anim_t = 99.0
 		elif was == "down_wall" and next == "getup":
@@ -445,6 +621,25 @@ func _pick(p, delta: float) -> void:
 	# animation table loops "hurt" for the hidden boss).
 	if anim == "hurt":
 		_anim_t = minf(_anim_t, 1.5 / float(anims.hurt.fps))
+
+
+## True while the shooting stance shows: IX shooting or holding a charge (not while
+## the Brave blade swings), ECHO shooting in its own body.
+func _stance(p) -> bool:
+	match _arm_name:
+		"buster":
+			var blade = _attack()
+			if blade != null and int(blade.swing) != SW_NONE:
+				return false
+			return p.shoot_pose_timer > 0.0 or p.charge_level() > 0
+		"pistol":
+			return p.shoot_pose_timer > 0.0 and not _field(p, "mini", false)
+	return false
+
+
+## Swing progress 0..1 of a saber attack.
+static func _swing_k(atk) -> float:
+	return clampf(float(atk.swing_t) / maxf(float(atk.swing_len), 0.001), 0.0, 1.0)
 
 
 ## Stage start (beam in, then "warp_in") and mission complete ("victory").
@@ -483,6 +678,9 @@ func _apply() -> void:
 	var frames: Array = a.frames
 	var i := int(_anim_t * float(a.fps))
 	i = i % frames.size() if a.loop else mini(i, frames.size() - 1)
+	if _progress >= 0.0 and (anim in PROGRESS_ANIMS.values() or anim == "crouch_slash"):
+		# Slashes play by swing progress: frame i of n covers [i / n, (i + 1) / n).
+		i = clampi(int(_progress * frames.size()), 0, frames.size() - 1)
 	frame = int(frames[i])
 	var is_mini: bool = _mini != null and player != null and _field(player, "mini", false)
 	var armed := _arm_shown()
@@ -498,30 +696,200 @@ func _apply() -> void:
 			_mini.region_rect = Rect2(step * ex.cell[0], 0, ex.cell[0], ex.cell[1])
 
 
+## Recoil and charge tremor bookkeeping (before the pose is applied): a shot is seen as
+## a jump of the shoot timer; its level is the charge held the frame before (IX), its
+## hand the pistol ECHO fired.
+func _motion(p, delta: float) -> void:
+	_kick_t += delta
+	if not _arm_name in ["buster", "pistol"]:
+		return
+	var st: float = float(_field(p, "shoot_pose_timer", 0.0))
+	if st > _kick_prev + 0.01 and _stance(p):
+		var blade = _attack() if _arm_name == "buster" else null
+		if blade == null or int(blade.swing) == SW_NONE:
+			_kick_t = 0.0
+			_kick_level = clampi(_prev_charge, 0, 2) if _arm_name == "buster" else 0
+			var atk = _attack() if _arm_name == "pistol" else null
+			_kick_hand = int(atk.get("hand")) if atk != null and atk.get("hand") != null else 0
+	_kick_prev = st
+
+
+## How far into its recoil the body is (0 none .. 1 full kick): out fast, back slower.
+func _kick_amount() -> float:
+	var len: float = KICK[_kick_level][0]
+	if _kick_t >= len:
+		return 0.0
+	var u := _kick_t / len
+	return u / 0.25 if u < 0.25 else 1.0 - (u - 0.25) / 0.75
+
+
 ## Part rig: every part takes its transform from the frame's row; the weapon arm's
-## parts are turned about the frame's near shoulder instead.
+## parts are turned about the frame's near shoulder instead. On top, while attacking
+## (see the header): the upper body's recoil kick and tremor, the head's aim, the far
+## arm's grip, the crouch slash's flat sweep.
 func _apply_rig(is_mini: bool, armed: bool) -> void:
 	var v := _wanted_variant()
 	if v != _variant:
 		_use_variant(v)
 	armed = armed and not _arm_parts.is_empty()
-	if armed != _armed:
+	var behind := armed and _arm_name == "pistol" and _arm_angle < ARM_BEHIND_HEAD
+	var p = player
+	var stance: bool = armed and p != null and _stance(p) and frame < _cur.get("pelvis", []).size()
+	# Gripping the weapon (not ECHO's own far pistol held out level), the far arm
+	# crosses in front of the chest.
+	var grip: bool = stance and not _far_parts.is_empty() \
+			and not (_cur.far_arm.has("tip") and absf(_arm_angle) < LEVEL_AIM)
+	if armed != _armed or behind != _arm_behind or grip != _far_front:
 		_armed = armed
+		_arm_behind = behind
+		_far_front = grip
 		_reorder()
 	var row: Array = _cur.frames[frame]
 	var k := _texels
+	# Upper body: recoil (turned back about the pelvis, shifted back) and charge tremor.
+	var body := Transform2D.IDENTITY
+	var kick := _kick_amount() if stance else 0.0
+	if stance:
+		var kk: Array = KICK[_kick_level]
+		var shift := Vector2(-float(kk[2]) * kick, 0.0)
+		var charge: int = p.charge_level()
+		if charge > 0:
+			var n := float(Engine.get_process_frames())
+			shift += Vector2(sin(n * 2.3), cos(n * 3.1)) * TREMOR[clampi(charge, 0, 2)]
+		var pel := _anchor(_cur.pelvis)
+		var turn := -float(kk[1]) * kick
+		body = Transform2D(turn, pel + shift - pel.rotated(turn))
+	# Head: ECHO looks along its aim.
+	var head := Transform2D.IDENTITY
+	if armed and _arm_name == "pistol" and _cur.has("neck"):
+		var tilt := clampf(_arm_angle * HEAD_AIM, HEAD_AIM_UP, HEAD_AIM_DOWN)
+		var nk: Vector2 = body * _anchor(_cur.neck)
+		head = Transform2D(tilt, nk - nk.rotated(tilt))
+	var far := stance and not _far_parts.is_empty()
+	var far_index := {}
+	if far:
+		for fp in _far_parts:
+			far_index[fp[0]] = true
 	for i in _parts.size():
 		var s := _parts[i]
 		s.visible = not is_mini and (armed or _weapon_only[i] == 0) and not (armed and _arm_hide[i] == 1)
-		if not s.visible:
+		if not s.visible or far_index.has(i):
 			continue
 		var e: Array = row[i]
-		_place_part(i, Vector2(e[0], e[1]) * k, e[2], e[3])
-	if armed and not is_mini:
-		var sh: Array = _cur.shoulder[frame]
-		var base := Vector2(sh[0], sh[1])
-		for ap in _arm_parts:
-			_place_part(ap[0], (base + (ap[1] as Vector2).rotated(_arm_angle)) * k, float(ap[2]) + _arm_angle, 1.0)
+		if _upper[i] == 1 and (body != Transform2D.IDENTITY or (_with_head[i] == 1 and head != Transform2D.IDENTITY)):
+			var xf := Transform2D(float(e[2]), Vector2(e[0], e[1]))
+			xf = body * xf
+			if _with_head[i] == 1:
+				xf = head * xf
+			_place_part(i, xf.origin * k, xf.get_rotation(), e[3])
+		else:
+			_place_part(i, Vector2(e[0], e[1]) * k, e[2], e[3])
+	if not armed or is_mini:
+		return
+	# Weapon arm about the (kicked) near shoulder: the firing arm kicks up and back.
+	var sh: Vector2 = body * _anchor(_cur.shoulder)
+	var turn_body := body.get_rotation()
+	var near_kick := kick if _kick_hand == 0 else 0.0
+	var ang := _arm_angle + turn_body - float(KICK[_kick_level][3]) * near_kick
+	var along := _reach - float(KICK[_kick_level][4]) * near_kick
+	var arm_xf := Transform2D(ang, sh)
+	if _sweep >= 0.0:
+		arm_xf = _sweep_xf(sh, _sweep)
+	for ap in _arm_parts:
+		var local := Transform2D(float(ap[2]), (ap[1] as Vector2) + Vector2(along, 0.0))
+		_place_xf(ap[0], arm_xf * local)
+	var slide := Vector2(along, 0.0)
+	_drawn = {"shoulder": sh, "fist": arm_xf * (_fist_at + slide), "tip": arm_xf * (_tip_at + slide),
+			"beam": arm_xf * (_fist_at + slide + Vector2(BEAM_LEN, 0.0))}
+	if far:
+		_pose_far_arm(body, sh, ang, kick)
+
+
+## A frame anchor table entry ([x, y] per frame) as a Vector2.
+func _anchor(table: Array) -> Vector2:
+	var at: Array = table[frame]
+	return Vector2(at[0], at[1])
+
+
+## Puts part `i` by a world-unit transform of the rig (facing right): rotation only
+## goes through _place_part (pixel-art grid snapping); a sweep's flattened transform is
+## set as it is.
+func _place_xf(i: int, xf: Transform2D) -> void:
+	var sc := xf.get_scale()
+	if absf(sc.x - 1.0) < 0.001 and absf(sc.y - 1.0) < 0.001 and absf(xf.get_skew()) < 0.001:
+		_place_part(i, xf.origin * _texels, xf.get_rotation(), 1.0)
+		return
+	var s := _parts[i]
+	s.transform = Transform2D(xf.x, xf.y, xf.origin * _texels)
+
+
+## The far arm while shooting: ECHO aiming level holds its own pistol out along the aim
+## (and kicks when it fires); otherwise the far hand grips the weapon (rig far_arm.grip
+## on the near arm, turned with it) by two-bone IK, the elbow bending under the arm.
+func _pose_far_arm(body: Transform2D, near_sh: Vector2, near_ang: float, kick: float) -> void:
+	var fa: Dictionary = _cur.far_arm
+	var fsh: Vector2 = body * _anchor(_cur.far_shoulder)
+	var upper: float = float(fa.upper)
+	var fore: float = float(fa.fore)
+	var elbow: Vector2
+	var hand: Vector2
+	if fa.has("tip") and absf(_arm_angle) < LEVEL_AIM:
+		var far_kick := kick if _kick_hand == 1 else 0.0
+		var a: float = _arm_angle + _far_tilt(_cur, frame, _arm_angle) + body.get_rotation() \
+				- float(KICK[_kick_level][3]) * far_kick
+		var back: float = float(KICK[_kick_level][4]) * far_kick
+		elbow = fsh + Vector2.RIGHT.rotated(a + float(fa.get("drop", 0.45))) * upper - Vector2.RIGHT.rotated(a) * back
+		hand = elbow + Vector2.RIGHT.rotated(a) * fore
+	else:
+		var grip: Vector2 = near_sh + Vector2(fa.grip[0], fa.grip[1]).rotated(near_ang)
+		var ik := two_bone(fsh, grip, upper, fore, Vector2.DOWN.rotated(near_ang))
+		elbow = ik[0]
+		hand = ik[1]
+	for fp in _far_parts:
+		var at: Vector2 = fsh if fp[1] == "shoulder" else elbow
+		var to: Vector2 = elbow if fp[1] == "shoulder" else hand
+		_place_part(fp[0], at * _texels, (to - at).angle() - float(fp[2]), 1.0)
+
+
+## ECHO's far pistol held out: how much its arm turns off the aim so its barrel end
+## sits on the near pistol's shot line (the far shoulder is lower or higher than the
+## near one; the pistols differ in reach, not in height), at most 0.35 rad.
+static func _far_tilt(r: Dictionary, f: int, aim: float) -> float:
+	var fa: Dictionary = r.far_arm
+	var ft := Vector2(fa.tip[0], fa.tip[1])
+	var near_tip := Vector2(r.shoulder[f][0], r.shoulder[f][1]) + Vector2(r.arm.tip[0], r.arm.tip[1]).rotated(aim)
+	var fsh := Vector2(r.far_shoulder[f][0], r.far_shoulder[f][1])
+	var h := -(fsh - near_tip).dot(Vector2.DOWN.rotated(aim))
+	return clampf(asin(clampf(h / ft.length(), -1.0, 1.0)) - ft.angle(), -0.35, 0.35)
+
+
+## Two-bone IK: [elbow, hand] for a limb from `root` reaching for `target` with bones
+## `a` and `b`; the elbow bends towards `bend`. An unreachable target is reached for.
+static func two_bone(root: Vector2, target: Vector2, a: float, b: float, bend: Vector2) -> Array:
+	var to := target - root
+	var dist := clampf(to.length(), absf(a - b) + 0.01, a + b - 0.01)
+	var dir := to.normalized() if to.length() > 0.001 else Vector2.DOWN
+	var at := acos(clampf((a * a + dist * dist - b * b) / (2.0 * a * dist), -1.0, 1.0))
+	var e1 := root + dir.rotated(at) * a
+	var e2 := root + dir.rotated(-at) * a
+	var elbow := e1 if (e1 - root).dot(bend) >= (e2 - root).dot(bend) else e2
+	return [elbow, root + dir * dist]
+
+
+## A point `r` out along the sword arm swept flat to `phi` (as _sweep_xf, unclamped).
+static func _sweep_point(shoulder: Vector2, phi: float, r: float) -> Vector2:
+	return shoulder + Vector2(r * cos(phi), r * sin(phi) * SWEEP_DEPTH).rotated(SWEEP_TILT)
+
+
+## The sword arm swept flat round the floor (crouch slash) at sweep angle `phi` (PI =
+## pointing back, 0 = ahead): a horizontal turn seen from the side, the arm's length
+## foreshortened by cos(phi), the near side dipping SWEEP_DEPTH; laid SWEEP_TILT down.
+static func _sweep_xf(shoulder: Vector2, phi: float) -> Transform2D:
+	var c := cos(phi)
+	if absf(c) < 0.06:
+		c = 0.06 * (1.0 if c >= 0.0 else -1.0)
+	var flat := Transform2D(Vector2(c, sin(phi) * SWEEP_DEPTH), Vector2(0.0, 1.0), Vector2.ZERO)
+	return Transform2D(SWEEP_TILT, shoulder) * flat
 
 
 ## Puts part `i` with its pivot on `at` (texels of the rig group), turned by `rot` and
@@ -535,6 +903,7 @@ func _place_part(i: int, at: Vector2, rot: float, sc: float) -> void:
 	s.position = at
 	s.rotation = rot
 	s.scale = Vector2(sc, sc)
+	s.skew = 0.0
 
 
 ## Look-dev and tests: poses frame `f` of the variant worn right now, with the weapon
@@ -545,6 +914,8 @@ func pose_frame(f: int, armed := false, angle := 0.0) -> int:
 		return 0
 	frame = clampi(f, 0, int(_rigdata.frame_count) - 1)
 	_arm_angle = angle
+	_sweep = -1.0
+	_reach = 0.0
 	_apply_rig(false, armed)
 	var shown := 0
 	for s in _parts:
@@ -590,7 +961,8 @@ const NO_WEAPON_ARM := ["rush", "dive_rise", "dive", "hurt", "knockback", "down"
 
 ## True while the weapon arm replaces the animated near arm. Also keeps _arm_angle up
 ## to date: the saber's swing angle or the pistol's aim, continuous, in the
-## facing-right frame (0 = forward, + = downwards); the buster points forward.
+## facing-right frame (0 = forward, + = downwards); the buster points forward, the
+## Brave blade follows its swing like the saber.
 func _arm_shown() -> bool:
 	var p = player
 	if p == null or _arm_name == "" or anim in NO_WEAPON_ARM:
@@ -598,12 +970,16 @@ func _arm_shown() -> bool:
 	match _arm_name:
 		"buster":
 			_arm_angle = 0.0
+			var blade = _attack()
+			if blade != null and int(blade.swing) != SW_NONE:
+				_arm_angle = SWEEP_TILT if blade.get("low") == true else _swing_angle(blade)
+				return true
 			return p.shoot_pose_timer > 0.0 or p.charge_level() > 0
 		"saber":
 			var atk = _attack()
 			if atk == null or atk.swing == SW_NONE:
 				return false
-			_arm_angle = _swing_angle(atk)
+			_arm_angle = SWEEP_TILT if atk.get("low") == true else _swing_angle(atk)
 		"pistol":
 			var atk = _attack()
 			var aim: Vector2 = atk.aim() if atk != null else Vector2(_f, 0)
@@ -634,21 +1010,56 @@ func _attack():
 
 ## Blade angle in the facing-right frame (0 = forward, + = downwards).
 func _swing_angle(atk) -> float:
-	var k: float = clampf(atk.swing_t / maxf(atk.swing_len, 0.001), 0.0, 1.0)
-	return _swing_angle_at(int(atk.swing), k)
+	return _swing_angle_at(int(atk.swing), _swing_k(atk))
+
+
+## Blade angle of a swing at progress k (0..1), facing right (0 = forward, + = down):
+## [start, end] per swing, eased by swing_ease() (a short pull back, a fast strike
+## through the hit window, follow-through, held); the air slash turns 1.25 times with
+## the somersault, the dash slash is a level thrust.
+const SWING_ARC := {SW_COMBO2: [1.2, -1.9], SW_COMBO3: [-2.6, 1.5]}
+const SWING_ARC_DEFAULT := [-2.1, 1.25]
 
 
 static func _swing_angle_at(swing: int, k: float) -> float:
 	match swing:
 		SW_AIR:
-			return -PI * 0.5 + k * TAU * 1.25
+			return -PI * 0.5 + (k - 0.06 * sin(k * TAU)) * TAU * 1.25
 		SW_DASH:
 			return 0.05
-		SW_COMBO2:
-			return lerpf(1.2, -1.9, k)
-		SW_COMBO3:
-			return lerpf(-2.6, 1.5, k)
-	return lerpf(-2.1, 1.25, k)
+	var arc: Array = SWING_ARC.get(swing, SWING_ARC_DEFAULT)
+	return lerpf(arc[0], arc[1], swing_ease(k))
+
+
+## Swing easing (0 at the start, 1 at the end of the arc): anticipation pulls the blade
+## a little back (k < 0.16), the strike covers nearly all of the arc while the hitbox
+## is live (saber_attack.gd: 0.2..0.75), follow-through settles into the end.
+static func swing_ease(k: float) -> float:
+	if k < 0.16:
+		return -0.06 * sin(k / 0.16 * PI * 0.5)
+	if k < 0.58:
+		var u := (k - 0.16) / 0.42
+		return lerpf(-0.06, 0.94, u * u * (3.0 - 2.0 * u))
+	if k < 0.8:
+		var u := (k - 0.58) / 0.22
+		return lerpf(0.94, 1.0, 1.0 - (1.0 - u) * (1.0 - u))
+	return 1.0
+
+
+## Crouch slash: the sweep angle at progress k, from behind (SWEEP_FROM, drawn back a
+## little further first) round the front to straight ahead.
+static func _sweep_angle_at(k: float) -> float:
+	return lerpf(SWEEP_FROM, 0.0, swing_ease(k))
+
+
+## Dash slash: how far the sword arm is drawn back / thrust out along the blade.
+static func _thrust_reach(k: float) -> float:
+	if k < 0.12:
+		return lerpf(0.0, THRUST_BACK, k / 0.12)
+	if k < 0.3:
+		var u := (k - 0.12) / 0.18
+		return lerpf(THRUST_BACK, THRUST_OUT, u * u * (3.0 - 2.0 * u))
+	return lerpf(THRUST_OUT, 0.0, smoothstep(0.6, 1.0, k))
 
 
 ## Sprite effects (art/fx): dash smoke, landing dust, wall sparks, muzzle flash,
@@ -666,15 +1077,19 @@ func _effects(p, delta: float, prev_anim: String) -> void:
 		_spawn("land_dust", Vector2(0, -5.0), true)
 	if _arm_name == "buster":
 		var st: float = p.shoot_pose_timer
-		if st > _prev_shoot + 0.01:
+		var blade = _attack()
+		# A Brave blade swing sets the shoot timer too: no buster flash for it.
+		if st > _prev_shoot + 0.01 and (blade == null or int(blade.swing) == SW_NONE):
 			_spawn(ArmorFx.muzzle_strip(_family("arm"), _prev_charge), muzzle(), false, 24.0)
 		_prev_shoot = st
 	elif _arm_name == "pistol":
 		var st: float = p.shoot_pose_timer
 		var atk = _attack()
 		if st > _prev_shoot + 0.01 and atk != null and not _field(p, "mini", false):
+			# At the barrel of the pistol that fired (ECHO alternates them aiming level).
 			var aim: Vector2 = atk.aim()
-			_spawn("muzzle_echo", atk.muzzle(aim), false, 26.0)
+			var tip := pistol_tip(Vector2(aim.x * _f, aim.y), _kick_hand == 1)
+			_spawn("muzzle_echo", Vector2(tip.x * _f, tip.y), false, 26.0)
 		_prev_shoot = st
 		var form: String = atk.form if atk != null else ""
 		if form != _echo_form:
@@ -882,12 +1297,20 @@ func muzzle_right() -> Vector2:
 
 
 ## ECHO's pistol barrel end for an aim (facing-right space), local to the player: the
-## near shoulder plus the pistol arm's tip turned to the aim's angle.
-func pistol_tip(aim_right: Vector2) -> Vector2:
+## near shoulder plus the pistol arm's tip turned to the aim's angle. `far`: the far
+## pistol's barrel end, held out level from the far shoulder (rig far_arm.tip; the
+## near one where the rig has none).
+func pistol_tip(aim_right: Vector2, far := false) -> Vector2:
 	if not _rigdata.is_empty():
-		var arm = _anchor_rig().arm
+		var r := _anchor_rig()
+		var arm = r.arm
 		if _arm_name != "pistol" or arm == null:
 			return shoulder_right() + aim_right.normalized() * 12.0
+		var fa = r.get("far_arm")
+		if far and fa != null and fa.has("tip") and r.has("far_shoulder"):
+			var fs: Array = r.far_shoulder[frame]
+			var a := aim_right.angle()
+			return Vector2(fs[0], fs[1]) + Vector2(fa.tip[0], fa.tip[1]).rotated(a + _far_tilt(r, frame, a))
 		return shoulder_right() + Vector2(arm.tip[0], arm.tip[1]).rotated(aim_right.angle())
 	var ex: Dictionary = _sheet.meta.extras.get("pistol", {})
 	var tip: Array = ex.get("tip", [])
@@ -1187,7 +1610,12 @@ func _draw_front() -> void:
 	var atk = _attack()
 	if character in ["sable", "ix"] and atk != null:
 		if atk.swing != SW_NONE:
-			_saber_trail(atk)
+			if atk.get("low") == true and _sweep >= 0.0:
+				_sweep_trail(atk)
+			else:
+				_saber_trail(atk)
+			if character == "ix" and _armed:
+				_brave_beam(atk)
 			if int(atk.swing) == SW_COUNTER and atk.swing_t < COUNTER_FLASH:
 				_counter_flash(atk)
 		if atk.parry_t > 0.0:
@@ -1209,7 +1637,9 @@ func _draw_front() -> void:
 	if charge <= 0:
 		return
 	var cc := ArmorFx.charge_color(_family("arm"), charge)
-	_front.draw_circle(muzzle(), 1.5 + (frame_n % 3) * 0.5, cc)
+	# On the fist as drawn (it trembles with the held charge).
+	var at := _mirror(_drawn.tip) if _armed and not _rigdata.is_empty() else muzzle()
+	_front.draw_circle(at, 1.5 + (frame_n % 3) * 0.5, cc)
 
 
 ## Overdrive Rush: a magenta energy wedge thrown ahead of the claw, with talon streaks.
@@ -1302,7 +1732,9 @@ static func slash_arc(swing: int, style: int, blade_angle: float) -> Array:
 	var m: Array = STYLE_SHAPE[clampi(style, 0, 2)]
 	var a1 := blade_angle
 	var dir := -1.0 if swing == SW_COMBO2 else 1.0
-	var sweep := minf(g[2] * m[2], absf(a1 - _swing_angle_at(swing, 0.0)))
+	# Swept so far along the swing's direction (the anticipation pulls the blade back
+	# past its start first: nothing to trail yet).
+	var sweep := minf(g[2] * m[2], (a1 - _swing_angle_at(swing, 0.0)) * dir)
 	# A crescent shorter than ~45 degrees reads as a flag on the blade: wait for the sweep.
 	if sweep < 0.75:
 		return []
@@ -1330,22 +1762,95 @@ func _crescent(c: Vector2, a0: float, a1: float, r: float, w: float, col: Color)
 	_front.draw_colored_polygon(crescent_points(c, a0, a1, r, w, _f), col)
 
 
-## Dash slash: a lunging thrust of light ahead of the blade, with speed streaks.
+## Dash slash: a lunging thrust of light along the blade as drawn (from the fist past
+## the point, growing as the arm drives forward), with speed streaks behind.
 func _dash_thrust(c: Vector2, ramp: Array, k: float, fade: float) -> void:
-	var reach := 26.0 + 24.0 * minf(k * 3.0, 1.0)
-	var base := c + _v(6, 0)
-	var tip := c + _v(6.0 + reach, 0)
-	_front.draw_colored_polygon(PackedVector2Array([base + Vector2(0, -8), tip + _v(4, 0), base + Vector2(0, 8)]),
+	var fist := _mirror(_drawn.fist)
+	var point := _mirror(_drawn.tip)
+	var dir := (point - fist).normalized() if point.distance_to(fist) > 0.5 else Vector2(_f, 0)
+	var nrm := Vector2(-dir.y, dir.x)
+	var base := fist + dir * 3.0
+	var tip := point + dir * (4.0 + 16.0 * minf(k * 3.0, 1.0))
+	_front.draw_colored_polygon(PackedVector2Array([base + nrm * 6.0, tip + dir * 4.0, base - nrm * 6.0]),
 			Color(ramp[1], 0.2 * fade))
-	_front.draw_colored_polygon(PackedVector2Array([base + Vector2(0, -4.5), tip, base + Vector2(0, 4.5)]),
+	_front.draw_colored_polygon(PackedVector2Array([base + nrm * 3.5, tip, base - nrm * 3.5]),
 			Color(ramp[1], 0.6 * fade))
-	_front.draw_colored_polygon(PackedVector2Array([base + Vector2(0, -2), tip, base + Vector2(0, 2)]),
+	_front.draw_colored_polygon(PackedVector2Array([base + nrm * 1.6, tip, base - nrm * 1.6]),
 			Color(ramp[2], 0.9 * fade))
 	_front.draw_line(base.round(), tip.round(), Color(ramp[3], fade), 1.0)
 	_glint(_front, tip, 3.0, Color(ramp[3], fade))
 	for i in 4:
 		var y := -9.0 + i * 6.0
 		_front.draw_line(c + _v(-4.0 - i * 3.0, y), c + _v(-22.0 - i * 5.0, y), Color(ramp[1], 0.5 * fade), 1.0)
+
+
+## A facing-right local point (the arm anchors in _drawn) with the facing applied.
+func _mirror(v: Vector2) -> Vector2:
+	return Vector2(v.x * _f, v.y)
+
+
+## Crouch slash trail: the band the blade sweeps flat round the floor, from behind the
+## body round the near side to straight ahead (the lower half of a flattened ring at
+## the blade's height, _sweep_xf), in the style's colours, bright at the blade.
+func _sweep_trail(atk) -> void:
+	var style := clampi(int(atk.style), 0, 2)
+	var ramp: Array = ArmorFx.saber(style)
+	var k := _swing_k(atk)
+	var fade := 1.0 - smoothstep(0.7, 1.0, k)
+	var sh: Vector2 = _drawn.shoulder
+	# Out to the saber's point, or the end of Brave IX's beam.
+	var reach_at := _fist_at + Vector2(BEAM_LEN, 0.0) if character == "ix" else _tip_at
+	var r_out := reach_at.length() + 3.0
+	var r_in := _fist_at.length() + 2.0
+	var a1 := _sweep
+	var a0 := minf(SWEEP_FROM, a1 + 2.6)
+	if a0 - a1 < 0.35:
+		return
+	var bands := [[r_out + 3.0, r_in - 2.0, Color(ramp[1], 0.16 * fade)], [r_out, r_in, Color(ramp[0], 0.6 * fade)],
+			[r_out - 1.0, lerpf(r_in, r_out, 0.4), Color(ramp[1], 0.85 * fade)],
+			[r_out - 1.0, lerpf(r_in, r_out, 0.75), Color(ramp[2], 0.9 * fade)]]
+	for b in bands:
+		_front.draw_colored_polygon(_sweep_band(sh, a0, a1, b[0], b[1]), b[2])
+	var rim := PackedVector2Array()
+	for i in 13:
+		var a := lerpf(a0 + (a1 - a0) * 0.2, a1, i / 12.0)
+		rim.append(_mirror(_sweep_point(sh, a, r_out)))
+	_front.draw_polyline(rim, Color(ramp[3], 0.95 * fade), 1.0)
+	_glint(_front, _mirror(_drawn.tip), 2.5, Color(ramp[3], fade))
+
+
+## Polygon of the swept band between radii r_in and r_out from sweep angle a0 to a1,
+## tapering to the tail like the crescents (facing applied).
+func _sweep_band(sh: Vector2, a0: float, a1: float, r_out: float, r_in: float) -> PackedVector2Array:
+	var outer := PackedVector2Array()
+	var inner := PackedVector2Array()
+	var n := 16
+	for i in n + 1:
+		var t := float(i) / n
+		var a := lerpf(a0, a1, t)
+		outer.append(_mirror(_sweep_point(sh, a, r_out)))
+		inner.append(_mirror(_sweep_point(sh, a, lerpf(r_out - 1.0, r_in, 0.2 + 0.8 * t))))
+	inner.reverse()
+	outer.append_array(inner)
+	return outer
+
+
+## Brave IX's beam saber: a blade of light from the fist along the arm as drawn (also
+## swept flat in the crouch slash), glow, body and white core.
+func _brave_beam(atk) -> void:
+	var ramp: Array = ArmorFx.saber(int(atk.style))
+	var root := _mirror(_drawn.fist)
+	var tip := _mirror(_drawn.beam)
+	if root.distance_to(tip) < 1.0:
+		return
+	var dir := (tip - root).normalized()
+	var nrm := Vector2(-dir.y, dir.x)
+	for i in 3:
+		var w: float = BEAM_W[i]
+		var col: Color = [Color(ramp[1], 0.35), Color(ramp[2], 0.85), Color(ramp[3], 1.0)][i]
+		_front.draw_colored_polygon(PackedVector2Array([root + nrm * w * 0.7, tip - dir * w + nrm * w * 0.5,
+				tip + dir * w * 0.6, tip - dir * w - nrm * w * 0.5, root - nrm * w * 0.7]), col)
+	_glint(_front, root, 1.5, Color(ramp[3], 0.9))
 
 
 ## Parry window: a guard arc in the style colour with a glint running along it.

@@ -1,6 +1,8 @@
 extends RefCounted
 ## ECHO's kit (original character in the GDD's copy-gunner role, §6).
-## Hold shoot: rapid fire in 8 directions (up / down aims). Special: fire a copy
+## Hold shoot: rapid fire in 8 directions (up / down aims); aiming level the two
+## pistols take turns (`hand`), aiming up or diagonally both hands hold the near one
+## (sprite_visual.gd poses the far arm to match). Special: fire a copy
 ## round; an enemy destroyed by it leaves copy data, and the next special press
 ## turns ECHO into that form for a while:
 ##   mini   (from walkers) — small body that fits 1-tile gaps, no shooting
@@ -13,6 +15,13 @@ const PlayerShot = preload("res://scripts/combat/player_shot.gd")
 const COPY_NAMES := {"mini": "소형체", "turret": "터렛 사격"}
 const FORM_TIME := 8.0
 const MAX_SHOTS := 6
+## Aiming level the two pistols take turns (a pause this long starts again with the
+## near one); aiming up or diagonally both hands hold the near pistol.
+const ALT_RESET := 0.35
+## A far-pistol shot leaves along its own barrel's line, but at most this far (units)
+## from where the near pistol's shot would leave: the far barrel reaches past the near
+## one, and a shot must still hit what stands right in front.
+const SPAWN_SLACK := 1.0
 
 var p
 var copy := ""
@@ -20,6 +29,10 @@ var form := ""
 var form_t := 0.0
 var _fire_cd := 0.0
 var _copy_cd := 0.0
+## Pistol that fired last: 0 = near (the aiming arm), 1 = far (sprite_visual.gd draws
+## its flash and recoil there).
+var hand := 0
+var _since_shot := 99.0
 
 
 func _init(player) -> void:
@@ -70,6 +83,7 @@ func on_copy_kill(kind: String) -> void:
 func update(delta: float) -> void:
 	_fire_cd -= delta
 	_copy_cd -= delta
+	_since_shot += delta
 	if form != "":
 		form_t -= delta
 		if form_t <= 0.0 or p.special_pressed:
@@ -97,13 +111,19 @@ func aim() -> Vector2:
 
 ## Barrel end of the pistol arm (local to the player) for an aim: the pistol arm's
 ## tip (rig.json, sprite_visual.gd pistol_tip()) turned to the aim from the near
-## shoulder of the frame on screen, so shots leave the drawn barrel.
-func muzzle(dir: Vector2) -> Vector2:
+## shoulder of the frame on screen, so shots leave the drawn barrel. `far`: a shot of
+## the far pistol, on its barrel's line within SPAWN_SLACK of the near one's start.
+func muzzle(dir: Vector2, far := false) -> Vector2:
 	var f: int = p.visual_facing()
 	var d := Vector2(dir.x * f, dir.y)
 	var m := Vector2(-3.0, -21.0) + d * 12.0
 	if p.visual != null and p.visual.has_method("pistol_tip"):
 		m = p.visual.pistol_tip(d)
+		if far:
+			var u := d.normalized()
+			var off: Vector2 = p.visual.pistol_tip(d, true) - m
+			var along := off.dot(u)
+			m += u * clampf(along, -SPAWN_SLACK, SPAWN_SLACK) + (off - u * along).limit_length(SPAWN_SLACK)
 	return Vector2(m.x * f, m.y)
 
 
@@ -111,11 +131,14 @@ func _fire() -> void:
 	if p.get_tree().get_nodes_in_group("echo_shot").size() >= MAX_SHOTS:
 		return
 	var dir := aim()
+	# Level: the pistols take turns; otherwise both hands on the near one.
+	hand = 1 - hand if absf(dir.y) < 0.01 and _since_shot < ALT_RESET else 0
+	_since_shot = 0.0
 	var spread := [-0.18, 0.0, 0.18] if form == "turret" else [0.0]
 	for a in spread:
 		var shot := PlayerShot.new()
 		shot.setup_vector("echo", dir.rotated(a), p)
-		shot.position = p.clear_point(Vector2(0, -15), muzzle(dir), 3.0)
+		shot.position = p.clear_point(Vector2(0, -15), muzzle(dir, hand == 1), 3.0)
 		# Level shots keep the old shot line (15 px up) in reach, like IX's (player_shot.gd);
 		# from a crouch they sweep the ground in front.
 		if absf(dir.y) < 0.01:
@@ -128,6 +151,8 @@ func _fire() -> void:
 
 
 func _fire_copy_round() -> void:
+	hand = 0
+	_since_shot = 0.0
 	var shot := PlayerShot.new()
 	shot.setup_vector("copy", Vector2(p.visual_facing(), 0), p)
 	shot.position = p.clear_point(Vector2(0, -15), muzzle(Vector2(p.visual_facing(), 0)), 5.0)
