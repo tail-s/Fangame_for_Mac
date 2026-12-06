@@ -61,6 +61,13 @@ const BEAM_TIME := 0.3
 ## The figure is cut this far under the feet (world units), where the old frame cells
 ## ended: wing tips and coat tails must not show through the floor.
 const CLIP_BELOW := 4.0
+## Art at up to this many texels per world unit is pixel art (the 2x drawings): it is
+## sampled nearest and kept on its texel grid like the old frame sheets (a part turned
+## less than PIXEL_SNAP_ROT is drawn unturned, at a whole-texel offset), so outlines
+## stay crisp instead of blurring at 1 texel per screen pixel. Denser art is filtered
+## linearly and posed exactly.
+const PIXEL_ART_DENSITY := 3.0
+const PIXEL_SNAP_ROT := 0.035
 
 static var _sheets := {}
 static var _rigs := {}
@@ -84,8 +91,12 @@ var _rig: CanvasGroup
 var _rigdata: Dictionary
 var _variant := ""
 var _cur: Dictionary
-## One sprite per part of the variant, in rig.json order.
+## One sprite per part of the variant, in rig.json order, and each part's pivot in
+## its rect (texels).
 var _parts: Array[Sprite2D] = []
+var _pivots := PackedVector2Array()
+## The variant is pixel art (see PIXEL_ART_DENSITY).
+var _pixel := false
 ## Per part: only shown with the weapon arm / hidden while the weapon arm shows.
 var _weapon_only := PackedByteArray()
 var _arm_hide := PackedByteArray()
@@ -154,6 +165,14 @@ static func rig(id: String) -> Dictionary:
 	return _rigs[id]
 
 
+## Texture filter for character art at `density` texels per world unit: nearest for
+## pixel art, linear for denser art (see PIXEL_ART_DENSITY).
+static func texel_filter(density: float) -> CanvasItem.TextureFilter:
+	if density <= PIXEL_ART_DENSITY:
+		return CanvasItem.TEXTURE_FILTER_NEAREST
+	return CanvasItem.TEXTURE_FILTER_LINEAR
+
+
 ## Variant of a rig an armor is drawn with: its own, else the closest older art
 ## (_sheet_row), else the first one.
 static func rig_variant(rig_data: Dictionary, armor: String) -> String:
@@ -200,13 +219,12 @@ func _ready_rig() -> void:
 	_anims = _rigdata.anims
 	_arm_name = _rigdata.get("weapon", "")
 	_tall = true
-	_rig.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR
 	var extras: Dictionary = _rigdata.get("extras", {})
 	if extras.has("mini"):
-		# ECHO's crawler form: a small pixel-art strip at its own density.
+		# ECHO's crawler form: a small two-frame strip at its own density.
 		var ex: Dictionary = extras.mini
 		_mini = _sprite(load(ART + character + "/" + String(ex.file)), -Vector2(ex.origin[0], ex.origin[1]))
-		_mini.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+		_mini.texture_filter = texel_filter(float(ex.get("density", 2.0)))
 		_mini.visible = false
 	_use_variant(_wanted_variant())
 
@@ -261,6 +279,8 @@ func _use_variant(v: String) -> void:
 	_texels = float(_cur.density)
 	# The parts sit in texels of this variant's drawing: rescale the group with it.
 	_rig.scale = Vector2(_f, 1.0) / _texels
+	_pixel = _texels <= PIXEL_ART_DENSITY
+	_rig.texture_filter = texel_filter(_texels)
 	var tex := rig_atlas(character, v)
 	var defs: Array = _cur.parts
 	while _parts.size() < defs.size():
@@ -268,6 +288,7 @@ func _use_variant(v: String) -> void:
 	while _parts.size() > defs.size():
 		var extra: Sprite2D = _parts.pop_back()
 		extra.free()
+	_pivots.resize(defs.size())
 	var arm = _cur.arm
 	var posed := {}
 	var keep: Array = []
@@ -284,7 +305,8 @@ func _use_variant(v: String) -> void:
 		var s := _parts[i]
 		s.texture = tex
 		s.region_rect = Rect2(d.rect[0], d.rect[1], d.rect[2], d.rect[3])
-		s.offset = -Vector2(d.pivot[0], d.pivot[1])
+		_pivots[i] = Vector2(d.pivot[0], d.pivot[1])
+		s.offset = -_pivots[i]
 		index[d.name] = i
 		_weapon_only[i] = 1 if d.layer == "weapon" else 0
 		# With the weapon arm out, the rest of the near arm goes unless it is kept (pads).
@@ -467,17 +489,25 @@ func _apply_rig(is_mini: bool, armed: bool) -> void:
 		if not s.visible:
 			continue
 		var e: Array = row[i]
-		s.position = Vector2(e[0], e[1]) * k
-		s.rotation = e[2]
-		s.scale = Vector2(e[3], e[3])
+		_place_part(i, Vector2(e[0], e[1]) * k, e[2], e[3])
 	if armed and not is_mini:
 		var sh: Array = _cur.shoulder[frame]
 		var base := Vector2(sh[0], sh[1])
 		for ap in _arm_parts:
-			var s := _parts[ap[0]]
-			s.position = (base + (ap[1] as Vector2).rotated(_arm_angle)) * k
-			s.rotation = float(ap[2]) + _arm_angle
-			s.scale = Vector2.ONE
+			_place_part(ap[0], (base + (ap[1] as Vector2).rotated(_arm_angle)) * k, float(ap[2]) + _arm_angle, 1.0)
+
+
+## Puts part `i` with its pivot on `at` (texels of the rig group), turned by `rot` and
+## scaled by `sc`. Pixel art keeps the texel grid of the old frame sheets: an almost
+## unturned part is drawn unturned with its rect on whole texels.
+func _place_part(i: int, at: Vector2, rot: float, sc: float) -> void:
+	var s := _parts[i]
+	if _pixel and absf(rot) < PIXEL_SNAP_ROT and is_equal_approx(sc, 1.0):
+		rot = 0.0
+		at = (at - _pivots[i]).round() + _pivots[i]
+	s.position = at
+	s.rotation = rot
+	s.scale = Vector2(sc, sc)
 
 
 ## Look-dev and tests: poses frame `f` of the variant worn right now, with the weapon

@@ -200,6 +200,43 @@ func test_rigs() -> void:
 			faces_ok = faces_ok and r[2] > 0 and r[3] > 0 and r[0] >= 0 and r[1] >= 0 \
 					and r[0] + r[2] <= size.x and r[1] + r[3] <= size.y
 	_check(faces_ok, "every rig variant has a HUD face crop inside its atlas")
+	# Every part's rect keeps at least two clear texels round its opaque pixels, so
+	# filtering a turned part never picks up a neighbour in the atlas (the PNG is read
+	# from disk: imported textures have no pixels in headless runs).
+	var padded := 0
+	var tight := []
+	for id in cast:
+		for v in cast[id]:
+			var entry: Dictionary = SpriteVisual.rig(id).rigs[v]
+			var img := Image.load_from_file(ProjectSettings.globalize_path("res://art/characters/%s/%s" % [id, entry.atlas]))
+			for part in entry.parts:
+				var r := Rect2i(part.rect[0], part.rect[1], part.rect[2], part.rect[3])
+				var clear := true
+				for y in r.size.y:
+					for x in r.size.x:
+						if (x < 2 or y < 2 or x >= r.size.x - 2 or y >= r.size.y - 2) \
+								and img.get_pixel(r.position.x + x, r.position.y + y).a > 0.0:
+							clear = false
+				if clear:
+					padded += 1
+				else:
+					tight.append("%s/%s/%s" % [id, v, part.name])
+	_check(tight.is_empty() and padded > 0, "every atlas part has two clear texels of padding (%d parts, tight %s)"
+			% [padded, str(tight.slice(0, 3))])
+	# Pixel art (2 texels per unit) is sampled nearest, denser art linearly.
+	var filters_ok := true
+	for id in cast:
+		var probe = SpriteVisual.new()
+		probe.player = PreviewPuppet.new()
+		probe.character = id
+		root.add_child(probe)
+		await process_frame
+		var density: float = float(SpriteVisual.rig(id).rigs[probe._variant].density)
+		filters_ok = filters_ok and probe._rig.texture_filter == SpriteVisual.texel_filter(density)
+		probe.queue_free()
+	_check(filters_ok and SpriteVisual.texel_filter(2.0) == CanvasItem.TEXTURE_FILTER_NEAREST
+			and SpriteVisual.texel_filter(6.0) == CanvasItem.TEXTURE_FILTER_LINEAR,
+			"rig parts are filtered by their art density (nearest for pixel art, linear above)")
 	# An armor swap switches atlas and tables together, and the anchors follow at once.
 	var puppet := PreviewPuppet.new()
 	var vis = SpriteVisual.new()
@@ -953,6 +990,14 @@ func test_echo_copy_mini() -> void:
 	p.in_dir = 1
 	await _frames(60)
 	_check(p.position.x > 80.0, "mini form fits under an 18 px ceiling (x=%.0f)" % p.position.x)
+	# The visual shows the crawler strip alone (no rig part of the standing figure).
+	var vis = p.visual
+	var parts_shown := 0
+	for s in vis._parts:
+		if s.visible:
+			parts_shown += 1
+	_check(vis.character == "echo" and vis._mini != null and vis._mini.visible and vis._mini.texture != null
+			and parts_shown == 0, "ECHO's visual shows only the crawler in the mini form (%d parts showing)" % parts_shown)
 	p.in_dir = 0
 	p.in_special = true
 	await _frames(2)

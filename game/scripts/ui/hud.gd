@@ -31,8 +31,9 @@ const R_BOSS := [Color("6c48b4"), Color("b78af3"), Color("e8d9ff")]
 ## Badge window (character head / boss emblem), in pixels.
 const ICON := Vector2i(17, 15)
 ## Character badge: the head crop of the character's part rig (rig.json "head.rect",
-## an ICON-sized window at the atlas density), shown smoothly at any density. Atlas
-## path -> CanvasTexture with linear filtering (the HUD itself draws nearest).
+## an ICON-sized window at the atlas density). Atlas path -> CanvasTexture filtered
+## like the figure (SpriteVisual.texel_filter: nearest for pixel art, linear for
+## denser art; the HUD itself draws nearest).
 static var _head_atlases := {}
 ## Boss emblem: [top-left of the ICON window on art/portraits/<id>.png, mirror].
 ## Mirrored crops face left, toward the player.
@@ -336,12 +337,12 @@ func _draw_head(at: Vector2) -> void:
 	var path := "res://art/characters/%s/%s" % [id, rig.rigs[v].atlas]
 	if not _head_atlases.has(path):
 		var atlas := _texture(path)
-		var smooth: CanvasTexture = null
+		var badge: CanvasTexture = null
 		if atlas != null:
-			smooth = CanvasTexture.new()
-			smooth.diffuse_texture = atlas
-			smooth.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR
-		_head_atlases[path] = smooth
+			badge = CanvasTexture.new()
+			badge.diffuse_texture = atlas
+			badge.texture_filter = SpriteVisual.texel_filter(float(rig.rigs[v].density))
+		_head_atlases[path] = badge
 	var tex: CanvasTexture = _head_atlases[path]
 	if tex == null:
 		return

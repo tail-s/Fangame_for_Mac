@@ -14,6 +14,9 @@ extends CanvasGroup
 ## `clip_below` cuts the picture under a line in the group's own space (y down, feet
 ## at 0): the old frame cells ended 4 units under the feet, which kept wing tips and
 ## coat tails from showing through the floor.
+## The picture keeps the art's own colours. (The per-sprite shader of the frame-sheet
+## days, sprite_flash.gdshader, multiplied the texture in twice, since Godot 4's
+## fragment COLOR already holds it, so every hero showed squared, darker colours.)
 const GROUP_FLASH_CODE := """shader_type canvas_item;
 render_mode unshaded;
 

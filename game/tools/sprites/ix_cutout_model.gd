@@ -39,7 +39,7 @@ const OUTLINE := Color("070a1a")
 
 ## Each armor has its own drawing; armors without one use the neutral drawing.
 func _art_name(v: String) -> String:
-	return "ix_%s" % v if FileAccess.file_exists(ART + "ix_%s.json" % v) else "ix_neutral"
+	return "ix_%s" % v if FileAccess.file_exists(art_path("ix_%s.json" % v)) else "ix_neutral"
 
 
 # --- weapon arm --------------------------------------------------------------------------

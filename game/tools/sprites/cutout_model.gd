@@ -49,6 +49,9 @@ const ORIGIN_UNITS := Vector2(36, 60)
 const FACE_UNITS := Vector2(17, 15)
 const FACE_AT := Vector2(-11, -12.5)
 
+## Directory the drawings are read from (ART unless a tool points elsewhere, e.g.
+## tools/export_rigs.gd --art=/abs/dir for drawings not in the repo yet).
+var art_dir := ART
 var _cut := {}  # variant -> Cutout
 var _data := {}  # variant -> json
 var _warned := {}
@@ -59,13 +62,18 @@ func _art_name(v: String) -> String:
 	return v
 
 
+## Path of an art file in art_dir, absolute (Image.load_from_file needs one).
+func art_path(file: String) -> String:
+	return ProjectSettings.globalize_path(art_dir.path_join(file))
+
+
 func _const(key: String, fallback):
 	return get_script().get_script_constant_map().get(key, fallback)
 
 
 func data(v: String) -> Dictionary:
 	if not _data.has(v):
-		_data[v] = JSON.parse_string(FileAccess.get_file_as_string(ART + _art_name(v) + ".json"))
+		_data[v] = JSON.parse_string(FileAccess.get_file_as_string(art_path(_art_name(v) + ".json")))
 	return _data[v]
 
 
@@ -94,10 +102,10 @@ func _cutout(v: String):
 	var d := data(v)
 	var c := Cutout.new()
 	if d.has("parts"):
-		var atlas := Image.load_from_file(ProjectSettings.globalize_path(ART + _art_name(v) + "_parts.png"))
+		var atlas := Image.load_from_file(art_path(_art_name(v) + "_parts.png"))
 		c.setup_parts(atlas, d.parts, d.joints, d.get("accessories", {}))
 	else:
-		var img := Image.load_from_file(ProjectSettings.globalize_path(ART + _art_name(v) + ".png"))
+		var img := Image.load_from_file(art_path(_art_name(v) + ".png"))
 		c.setup(img, d.joints, d.get("polys", []), d.get("accessories", {}))
 	_cut[v] = c
 	return c

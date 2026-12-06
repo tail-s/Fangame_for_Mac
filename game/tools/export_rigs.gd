@@ -8,6 +8,8 @@ extends SceneTree
 ##   godot --headless --path game -s res://tools/export_rigs.gd
 ##   ... -- --only=sable,echo   some characters only
 ##   ... -- --out=/abs/dir      write somewhere else (look-dev)
+##   ... -- --art=/abs/dir      read the drawings from there instead of tools/sprites/art/
+##                              (drawings not in the repo yet; use with --only and --out)
 ##   ... -- --preview=/abs/dir  also composes contact sheets from the exported data
 ##                              (every frame, and the weapon arm at eight angles)
 ##   ... -- --rigid-muzzle=pose|upright  try the other RIGID_MUZZLE_FOLLOWS_POSE setting
@@ -20,7 +22,8 @@ extends SceneTree
 ##     atlas, density  atlas file and its texels per world unit
 ##     parts           draw order, back to front: {name, layer, rect [x, y, w, h] in the
 ##                     atlas, pivot [x, y] from the rect's top-left}. The rect is the
-##                     opaque box plus a one-texel clear rim (soft edges when turned).
+##                     opaque box plus a clear rim of RIM texels (soft edges when
+##                     turned and filtered).
 ##                     Layer "weapon" parts only show with the weapon arm.
 ##     frames          per frame, per part (same order): [x, y, rot, scale], the pivot's
 ##                     position in world units from the feet origin (facing right, y
@@ -39,8 +42,9 @@ const CutoutModel = preload("res://tools/sprites/cutout_model.gd")
 
 const OUT_DIR := "res://art/characters"
 ## Clear texels kept round every part's opaque box inside its rect, and between the
-## rects in the atlas (so opaque texels of two parts are at least 4 apart).
-const RIM := 1
+## rects in the atlas (so opaque texels of two parts are at least 6 apart and linear
+## filtering never reaches a neighbour).
+const RIM := 2
 const GAP := 2
 ## A variant without a weapon arm (arms rigid with the torso: IX Ranger and its rifle)
 ## keeps its weapon where the frame posed it. Its muzzle table either stays at the shot
@@ -57,6 +61,7 @@ const ROT_STEP := 0.00001
 const SCALE_STEP := 0.001
 
 var _out := ""
+var _art := ""
 var _preview := ""
 var _rigid_muzzle_follows := RIGID_MUZZLE_FOLLOWS_POSE
 
@@ -69,6 +74,8 @@ func _init() -> void:
 			only = Array(a.substr(7).split(","))
 		elif a.begins_with("--out="):
 			_out = a.substr(6)
+		elif a.begins_with("--art="):
+			_art = a.substr(6)
 		elif a.begins_with("--preview="):
 			_preview = a.substr(10)
 		elif a.begins_with("--rigid-muzzle="):
@@ -82,6 +89,8 @@ func _init() -> void:
 	var n := 0
 	for id in models:
 		if only.is_empty() or only.has(id):
+			if _art != "":
+				models[id].art_dir = _art
 			_export(id, models[id])
 			n += 1
 	print("exported %d rigs in %d ms" % [n, Time.get_ticks_msec() - t0])
