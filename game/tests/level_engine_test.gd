@@ -21,7 +21,7 @@ const Flyer = preload("res://scripts/enemies/flyer.gd")
 const CeilingTurret = preload("res://scripts/enemies/ceiling_turret.gd")
 const InputSetup = preload("res://scripts/core/input_setup.gd")
 
-const EXPECTED_CHECKS := 62
+const EXPECTED_CHECKS := 63
 const T := 16.0
 
 var _pass := 0
@@ -356,6 +356,12 @@ const WALL_SPIKES := """; @format 2
 #[....#
 #######
 """
+const PIT := """; @format 2
+#........#
+#........#
+#........#
+#........#
+"""
 const KILL_FIELD := """; @format 2
 ############
 #..........#
@@ -391,6 +397,20 @@ func test_lethal_contact() -> void:
 	var rushing: bool = p.state == Player.State.SPECIAL
 	await _frames(40)
 	_check(rushing and p.state == Player.State.DEAD, "E7 + F1: a kill zone kills during a rush special (Boost Drive)")
+	await _drop(lv)
+	# A pit (the map bottom) during a special and through i-frames: Brave's dive.
+	lv = _level(PIT)
+	p = await _put(lv, 4, 1)
+	p.kill_y = lv.pixel_size().y + 48.0
+	p.apply_armor("brave")
+	p.set_core(100.0)
+	p.invuln_timer = 3.0
+	p.in_special = true
+	await _frames(2)
+	p.in_special = false
+	var diving: bool = p.state == Player.State.SPECIAL
+	await _frames(60)
+	_check(diving and p.state == Player.State.DEAD, "F1: the map bottom kills during a special and through i-frames")
 	await _drop(lv)
 
 
