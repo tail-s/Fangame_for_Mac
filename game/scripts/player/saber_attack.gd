@@ -248,9 +248,8 @@ func _in_sight(wall: Node2D) -> bool:
 	var space: PhysicsDirectSpaceState2D = p.get_world_2d().direct_space_state
 	var inner := rect.grow(-1.0)
 	var near := from.clamp(inner.position, inner.end)
-	# The nearest point, and the wall's centre line at chest height and at its ends.
-	var aims := [near, Vector2(near.x, clampf(from.y, inner.position.y, inner.end.y)),
-			Vector2(near.x, inner.position.y), Vector2(near.x, inner.end.y)]
+	# The wall's nearest point, then the top and bottom of its near face.
+	var aims := [near, Vector2(near.x, inner.position.y), Vector2(near.x, inner.end.y)]
 	for to in aims:
 		var q := PhysicsRayQueryParameters2D.create(from, to, Layers.WORLD, [wall.get_rid()])
 		if space.intersect_ray(q).is_empty():

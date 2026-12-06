@@ -15,8 +15,9 @@ only warnings.
 
 `; @format 2` opts a map into the strict rules (every new map uses it):
 
-- Lint problems are **errors** (pushed to the log when the map loads; the lint tool
-  exits non-zero).
+- Lint problems are **errors**: the parser's are pushed to the log when the map loads;
+  the lint tool also checks the built map (device phases, mover sweeps, switch groups,
+  the `@sky_floor` seam, windows) and exits non-zero on any error.
 - The roof is **sealed** flush with row 0 (underside y = 0): nothing walks or flies
   above the map.
 - Emitters, movers, holograms and electric floors without a `phase=` start at phase 0;
@@ -105,8 +106,9 @@ take a reward away), and the required route must not change.
 | `B` `D` `K` | boss room: trigger, door (closes behind the player), boss spawn |
 | `b` `d` `Y` | hidden boss room: trigger, door, spawn |
 
-Every other printable glyph (except digits, space and `;`) is **free**:
-`! " $ % & ' ( ) , : ? @ E F H I J L M N Q R S T U V X Z _ ` a h k l p q { }`.
+Every other printable glyph (except digits, space and `;`) is **free**: the letters
+`E F H I J L M N Q R S T U V X Z a h k l p q`, the punctuation `! " $ % & ' ( ) , : ? @ _ { }`
+and the backtick (the lint tool prints the list).
 A file binds a free glyph either with `@def` or as an `@alt` placeholder, one role per
 file. A free glyph used without a binding is a lint error (it would be air).
 
