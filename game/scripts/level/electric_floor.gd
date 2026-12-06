@@ -12,6 +12,8 @@ const RAIL := [Color("4a3412"), Color("8a6d2a"), Color("c9a845"), Color("efcf5f"
 
 var rects: Array[Rect2] = []
 var damage := 3
+## True makes the shock throw the player (see damage_zone.gd); by default its damage decides.
+var heavy := false
 var _clock := 0.0
 var _zone
 var _t := 0.0
@@ -20,6 +22,7 @@ var _t := 0.0
 func _ready() -> void:
 	_zone = DamageZone.new()
 	_zone.damage = damage
+	_zone.heavy = heavy
 	_zone.collision_layer = 0
 	_zone.collision_mask = 0
 	for r in rects:

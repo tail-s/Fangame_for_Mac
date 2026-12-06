@@ -432,6 +432,7 @@ func _make_beam() -> void:
 	_free_beam()
 	_beam = DamageZone.new()
 	_beam.damage = 3
+	_beam.heavy = true  # the lattice lasers throw the player
 	_beam.collision_layer = 0
 	_beam.collision_mask = 0
 	for i in 2:

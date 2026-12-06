@@ -173,7 +173,11 @@ func _pick(p, delta: float) -> void:
 	var base := "idle"
 	var special: String = p.special_kind
 	if p.is_hurt():
+		# Light hit: "hurt". Heavy hit: "knockback" -> "down" -> "getup", or against a wall
+		# "hurt" -> "down_wall" -> "getup" (player.gd hurt_anim()).
 		base = "hurt"
+		if p.has_method("hurt_anim") and _sheet.meta.anims.has(p.hurt_anim()):
+			base = p.hurt_anim()
 	elif special in ["overdrive", "nova", "tag_strike"]:
 		base = "rush"
 	elif special == "skybreaker":
@@ -182,6 +186,10 @@ func _pick(p, delta: float) -> void:
 		base = "wall_slide"
 	elif on_floor and _field(p, "crouching", false) and _sheet.meta.anims.has("crouch"):
 		base = "crouch"
+		# Crouch slash (saber_attack.gd `low`): the kneeling thrust.
+		var low_atk = _field(p, "attack", null)
+		if low_atk != null and low_atk.get("low") == true and _sheet.meta.anims.has("crouch_slash"):
+			base = "crouch_slash"
 	elif p.air_dashing:
 		base = "air_dash"
 	elif p.is_dashing():
@@ -220,6 +228,10 @@ func _pick(p, delta: float) -> void:
 		_play(next)
 	else:
 		_anim_t += delta
+	# The flinch plays once: the recoil frame, then the recovery frame held (the sheet
+	# loops "hurt" for the hidden boss).
+	if anim == "hurt":
+		_anim_t = minf(_anim_t, 1.5 / float(anims.hurt.fps))
 
 
 ## Stage start (beam in, then "warp_in") and mission complete ("victory").
@@ -293,7 +305,7 @@ func _apply() -> void:
 ## Column of the weapon-arm sprite to show, or -1 to keep the animated near arm.
 func _arm_index() -> int:
 	var p = player
-	if p == null or _arm == null or anim in ["rush", "dive_rise", "dive", "hurt"]:
+	if p == null or _arm == null or anim in ["rush", "dive_rise", "dive", "hurt", "knockback", "down", "down_wall", "getup"]:
 		return -1
 	match _arm_name:
 		"buster":
@@ -447,11 +459,24 @@ func _spawn(name: String, offset: Vector2, world: bool, speed := 18.0) -> void:
 
 func _tint(p) -> void:
 	var frame_n := Engine.get_physics_frames()
-	modulate.a = 0.35 if (p.invuln_timer > 0.0 and frame_n % 4 < 2) else 1.0
+	# Invincibility: once control is back the whole figure flickers on and off, 3 frames
+	# each ("reduce flashes": a steady dim instead). The hit reaction itself stays solid
+	# so its pose can be read.
+	var alpha := 1.0
+	if p.invuln_timer > 0.0 and not p.is_hurt():
+		if not Autoloads.flashes():
+			alpha = 0.5
+		elif frame_n % 6 >= 3:
+			alpha = 0.0
+	modulate.a = alpha
 	var amount := 0.0
 	var tint := Color.WHITE
-	if p.is_hurt() and frame_n % 4 < 2:
-		amount = 0.85
+	if _field(p, "hit_flash", 0.0) > 0.0:
+		# The moment a hit lands: a white strobe ("reduce flashes": a steady light tint).
+		if not Autoloads.flashes():
+			amount = 0.3
+		elif frame_n % 4 < 2:
+			amount = 0.85
 	elif p.charge_level() == 2 or p.special_kind != "":
 		var fam := _family("arm")
 		if ArmorFx.SPECIAL_FAMILY.has(p.special_kind):

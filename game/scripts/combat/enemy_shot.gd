@@ -6,6 +6,9 @@ const PixelArt = preload("res://scripts/fx/pixel_art.gd")
 
 var velocity := Vector2.ZERO
 var damage := 2
+## A heavy shot throws the player (big charged shots, shrapnel of a blast); ordinary
+## shots only make the player flinch, whatever their damage.
+var heavy := false
 var life := 3.0
 
 
@@ -24,6 +27,11 @@ func _ready() -> void:
 func hit() -> void:
 	if not is_queued_for_deletion():
 		queue_free()
+
+
+## Hit strength for player.gd (Hit values): 1 = HEAVY, 0 = LIGHT.
+func hit_strength() -> int:
+	return 1 if heavy else 0
 
 
 func _physics_process(delta: float) -> void:

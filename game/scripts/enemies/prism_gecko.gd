@@ -75,6 +75,12 @@ func get_contact_damage() -> int:
 	return 0 if is_decoy else contact_damage
 
 
+## Hit strength of a touch for player.gd (Hit values): dropping from the ceiling or
+## leaping onto the player throws them (1 = HEAVY), otherwise the damage decides (-1).
+func hit_strength() -> int:
+	return 1 if state in [S.DROP, S.LEAP] else -1
+
+
 ## Returns true if this hit destroyed the boss (or popped a decoy).
 ## The weakness weapon hits harder and interrupts the current pattern, at most
 ## once per STAGGER_COOLDOWN (no infinite stun, GDD §5-2).

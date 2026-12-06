@@ -46,6 +46,11 @@ func try_parry() -> bool:
 	return false
 
 
+## ECHO shoots from a crouch without committing to it (see saber_attack.gd).
+func holds_crouch() -> bool:
+	return false
+
+
 func deactivate() -> void:
 	if form == "turret":
 		form = ""
@@ -120,7 +125,10 @@ func _fire_copy_round() -> void:
 	var shot := PlayerShot.new()
 	shot.setup_vector("copy", Vector2(p.visual_facing(), 0), p)
 	shot.position = p.clear_point(Vector2(0, -15), muzzle(Vector2(p.visual_facing(), 0)), 5.0)
-	shot.reach = maxf(p.position.y - 15.0 - shot.position.y, 0.0)
+	# Like the pistol shots: the old shot line stays in reach, and from a crouch the
+	# round sweeps the ground (a crawler is what it most often copies).
+	var floor_y: float = p.position.y - (2.0 if p.crouching else 15.0)
+	shot.reach = maxf(floor_y - shot.position.y, 0.0)
 	p.get_parent().add_child(shot)
 	_copy_cd = 0.8
 	Autoloads.sfx("shoot_mid", 1.1)

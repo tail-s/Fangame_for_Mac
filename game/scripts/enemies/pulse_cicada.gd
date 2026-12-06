@@ -338,6 +338,7 @@ func _add_hazard(rects: Array, warn: float, live: float, damage: int, bolt: bool
 	h.live = live
 	h.damage = damage
 	h.bolt = bolt
+	h.heavy = bolt  # a lightning strike throws the player; live floor lanes do not
 	h.floor_y = floor_y()
 	get_parent().add_child(h)
 	_hazards.append(h)

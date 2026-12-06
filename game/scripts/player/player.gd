@@ -8,6 +8,9 @@ extends CharacterBody2D
 ## takes over; the run fails only when both are down (or on pits / spikes).
 ##
 ## Movement: run, variable jump, dash, dash jump, wall slide, wall kick.
+## Getting hit (take_damage): a LIGHT hit is a short flinch, a HEAVY one throws the
+## character in an arc, onto the ground and back up (Hurt phases); both give
+## invincibility that outlasts the loss of control.
 ## IX's worn armor set changes `stats` through apply_armor() (armor_data.gd).
 ## Units are pixels and seconds at 60 Hz; the origin is at the feet.
 
@@ -29,8 +32,15 @@ const SpriteVisual = preload("res://scripts/player/sprite_visual.gd")
 const SaberAttack = preload("res://scripts/player/saber_attack.gd")
 const EchoAttack = preload("res://scripts/player/echo_attack.gd")
 const Explosion = preload("res://scripts/fx/explosion.gd")
+const SpriteFx = preload("res://scripts/fx/sprite_fx.gd")
 
 enum State { NORMAL, DASH, WALL_SLIDE, HURT, SPECIAL, DEAD, FROZEN }
+## Strength of a hit. AUTO lets the HP it takes decide (`heavy_damage`); a damage
+## source can force LIGHT or HEAVY (hit_strength_of()).
+enum Hit { AUTO = -1, LIGHT, HEAVY }
+## What State.HURT is doing: FLINCH is a light hit; a heavy hit runs
+## KNOCKBACK (thrown through the air) -> DOWN (on the ground) -> GETUP.
+enum Hurt { NONE, FLINCH, KNOCKBACK, DOWN, GETUP }
 
 const CHARACTERS := {
 	"ix": {"name": "IX", "walk": 1.0, "dash": 1.0, "hover": 0.0},
@@ -43,6 +53,13 @@ const MUZZLE := Vector2(13, -15)
 const CORE_MAX := 100.0
 const SPREAD_ANGLE := 0.26
 const TAG_WINDOW := 0.6
+## Heavy hits scale their throw with the HP lost up to this much.
+const KNOCK_DAMAGE_CAP := 8
+## Seconds the figure flashes white when a hit lands (sprite_visual.gd).
+const HIT_FLASH := 0.12
+## Room (px) the tumbling and lying poses need behind the body. With a wall closer
+## than this the thrown body is shown upright against it instead (hurt_anim()).
+const LIE_ROOM := 16.0
 const SWAP_COOLDOWN := 1.0
 ## [size, offset facing right] of the strike area per special; the effects drawn round
 ## IX (sprite_visual.gd) fill about this much.
@@ -82,8 +99,34 @@ const SPECIAL_BOX := {
 
 @export_group("Combat")
 @export var max_hp := 16
-@export var hurt_time := 0.35
-@export var invuln_time := 1.0
+## Light hit: seconds of flinch without control.
+@export var hurt_time := 0.25
+## Invincibility after a light hit, counted from the hit: the flinch plus 1.2 s with
+## control back.
+@export var invuln_time := 1.45
+## A hit that takes at least this much HP (after armor and difficulty scaling) is
+## HEAVY unless its source says otherwise. 4, not 3: a 2-damage crawler stays a light
+## hit on Hard (x1.5), and a boss's plain 3-damage touch only throws when the boss
+## marks the attack (rush, slam) or the damage is scaled up (Hard, Boost armor).
+@export var heavy_damage := 4
+## Light hit: push away from the source (px/s, braked to a stop within the flinch).
+@export var flinch_push := 70.0
+## Heavy hit: launch speed away from the source, plus `knock_per_damage` for every HP
+## lost (up to KNOCK_DAMAGE_CAP), and the upward speed of the arc.
+@export var knock_speed := 84.0
+@export var knock_per_damage := 5.0
+@export var knock_up := 170.0
+## Longest tumble: after this long in the air (knocked off a ledge, low gravity)
+## control comes back in mid-air instead of on the ground.
+@export var knock_air_time := 0.6
+## Heavy hit: seconds lying on the ground, then seconds getting up. A fresh jump or
+## dash press during the get-up skips the rest of it.
+@export var down_time := 0.18
+@export var getup_time := 0.26
+## Invincibility left at the moment control returns after a heavy hit.
+@export var heavy_invuln_time := 1.5
+## Defense armor braced against a heavy hit: slide speed (px/s) instead of a knockdown.
+@export var brace_push := 90.0
 @export var charge_lv1_time := 0.45
 @export var charge_lv2_time := 1.3
 @export var max_small_shots := 3
@@ -175,8 +218,19 @@ var hover_left := 0.0
 var wall_lock_timer := 0.0
 ## -1 = wall on the left, 1 = wall on the right, 0 = none.
 var wall_dir := 0
+## State.HURT: the phase it is in and that phase's clock (counts down; KNOCKBACK
+## counts the air time up).
+var hurt_phase := Hurt.NONE
 var hurt_timer := 0.0
+## Heavy hit: something solid is within LIE_ROOM behind the thrown body.
+var hurt_wall := false
 var invuln_timer := 0.0
+## Strength of the last hit that got through (Hit.LIGHT / Hit.HEAVY), for tests and HUD.
+var last_hit := Hit.LIGHT
+## Seconds left of the white hit flash.
+var hit_flash := 0.0
+## Defense armor: what is left of the slide from a braced heavy hit (px/s, signed).
+var _brace := 0.0
 var charging := false
 var charge_time := 0.0
 var shoot_pose_timer := 0.0
@@ -241,6 +295,9 @@ func _physics_process(delta: float) -> void:
 			return
 		State.HURT:
 			_process_hurt(delta)
+			# Knocked down: the partner can tag in as soon as the body is on the ground.
+			if state == State.HURT and tag_pressed and can_swap():
+				swap()
 		State.SPECIAL:
 			_process_special(delta)
 		_:
@@ -250,6 +307,10 @@ func _physics_process(delta: float) -> void:
 				swap()
 	_regen_core(delta)
 	_regen_partner(delta)
+	if _brace != 0.0:
+		# Defense armor braced against a heavy hit: it slides back but keeps control.
+		move_and_collide(Vector2(_brace * delta, 0.0))
+		_brace = move_toward(_brace, 0.0, brace_push * 4.0 * delta)
 	var was_floor := is_on_floor()
 	var fall_speed := velocity.y
 	move_and_slide()
@@ -257,6 +318,8 @@ func _physics_process(delta: float) -> void:
 		Autoloads.sfx("land")
 	if state == State.SPECIAL:
 		_special_after_move()
+	elif state == State.HURT:
+		_keep_in_level()
 	if global_position.y > kill_y:
 		die()
 		return
@@ -283,9 +346,11 @@ func partner():
 	return party[1 - active] if party.size() > 1 else null
 
 
+## Tag is open while moving freely, and also while knocked down on the ground
+## (the partner jumps in for the downed character).
 func can_swap() -> bool:
 	return party.size() > 1 and swap_cooldown <= 0.0 and party[1 - active].hp > 0 \
-			and state in [State.NORMAL, State.DASH, State.WALL_SLIDE] and not mini
+			and (state in [State.NORMAL, State.DASH, State.WALL_SLIDE] or is_down()) and not mini
 
 
 func swap() -> void:
@@ -341,6 +406,10 @@ func _leave_character() -> void:
 	if state == State.DASH:
 		air_dashing = false
 		state = State.NORMAL
+	if state == State.HURT:
+		state = State.NORMAL
+		hurt_phase = Hurt.NONE
+	_set_crouch(false)
 	if attack != null:
 		attack.deactivate()
 
@@ -417,7 +486,13 @@ func set_core(value: float) -> void:
 		core_changed.emit(core, CORE_MAX)
 
 
-func take_damage(amount: int, from_x: float) -> void:
+## Hurts the active character. `from_x` is where the blow came from (the body is pushed
+## the other way); `strength` is a Hit value: AUTO decides by the HP lost.
+##   LIGHT  a short flinch (hurt_time) with a small push
+##   HEAVY  thrown in an arc, lands on the ground, gets up (see _process_hurt)
+## Nothing happens during invincibility, a special, HEX BARRIER or a parry. The Defense
+## armor never loses control; ECHO's crawler form only ever flinches.
+func take_damage(amount: int, from_x: float, strength: int = Hit.AUTO) -> void:
 	if god_mode or invuln_timer > 0.0 or barrier_timer > 0.0 or state in [State.DEAD, State.FROZEN, State.SPECIAL]:
 		return
 	if attack != null and attack.try_parry():
@@ -429,28 +504,74 @@ func take_damage(amount: int, from_x: float) -> void:
 	if not is_on_floor():
 		scaled *= stats.air_damage_mult
 	scaled *= damage_taken_mult * stats.damage_taken
-	hp = maxi(hp - maxi(1, ceili(scaled)), 0)
-	get_tree().call_group("shaker", "hitstop", 0.07)
+	var lost := maxi(1, ceili(scaled))
+	var heavy := strength == Hit.HEAVY or (strength == Hit.AUTO and lost >= heavy_damage)
+	if mini:
+		heavy = false
+	last_hit = Hit.HEAVY if heavy else Hit.LIGHT
+	hp = maxi(hp - lost, 0)
+	get_tree().call_group("shaker", "hitstop", 0.1 if heavy else 0.07)
+	if heavy:
+		get_tree().call_group("shaker", "shake", 2.5, 0.2)
 	hp_changed.emit(hp, max_hp)
 	Autoloads.sfx("hurt")
 	if hp == 0:
 		_character_down()
 		return
-	invuln_timer = invuln_time
+	hit_flash = HIT_FLASH
 	flying = false
 	hovering = false
-	if not stats.knockback:
-		return  # Defense armor: keep control, no knockback
-	state = State.HURT
-	air_dashing = false
-	hurt_timer = hurt_time
-	dash_momentum = false
-	if attack != null:
-		attack.deactivate()
+	gliding = false
 	var away := signf(global_position.x - from_x)
 	if away == 0.0:
 		away = -facing
-	velocity = Vector2(away * 45.0, maxf(velocity.y, 0.0))
+	if not stats.knockback:
+		# Defense armor (super armor): control is never lost. A light hit only starts
+		# the invincibility; a heavy one also slides the braced armor back a little.
+		invuln_timer = heavy_invuln_time if heavy else invuln_time - hurt_time
+		if heavy:
+			_brace = away * brace_push
+		return
+	state = State.HURT
+	air_dashing = false
+	dash_momentum = false
+	wall_lock_timer = 0.0
+	shoot_pose_timer = 0.0
+	_set_crouch(false)
+	if attack != null:
+		attack.deactivate()
+	if heavy:
+		hurt_phase = Hurt.KNOCKBACK
+		hurt_timer = 0.0
+		hurt_wall = false
+		invuln_timer = heavy_invuln_time
+		# Thrown back first: the body turns to face what hit it.
+		facing = -int(away)
+		charging = false
+		charge_time = 0.0
+		Autoloads.stop_sfx("charge")
+		var speed := knock_speed + knock_per_damage * minf(lost, KNOCK_DAMAGE_CAP)
+		velocity = Vector2(away * speed, -knock_up)
+	else:
+		hurt_phase = Hurt.FLINCH
+		hurt_timer = hurt_time
+		invuln_timer = invuln_time
+		velocity = Vector2(away * flinch_push, maxf(velocity.y, 0.0))
+
+
+## Strength a damage source asks for (a Hit value). In order: a "heavy" meta on the
+## node (true = HEAVY, false = LIGHT), its hit_strength() (enemy bodies, enemy shots,
+## damage zones), a plain `heavy` property set to true, else AUTO.
+static func hit_strength_of(src) -> int:
+	if src == null or not (src is Object):
+		return Hit.AUTO
+	if src.has_meta("heavy"):
+		return Hit.HEAVY if src.get_meta("heavy") else Hit.LIGHT
+	if src.has_method("hit_strength"):
+		return clampi(int(src.hit_strength()), Hit.AUTO, Hit.HEAVY)
+	if src.get("heavy") == true:
+		return Hit.HEAVY
+	return Hit.AUTO
 
 
 func heal(amount: int) -> void:
@@ -514,6 +635,7 @@ func die() -> void:
 ## Stops all control (stage clear).
 func freeze() -> void:
 	state = State.FROZEN
+	hurt_phase = Hurt.NONE
 	velocity = Vector2.ZERO
 	charging = false
 	flying = false
@@ -562,6 +684,31 @@ func is_wall_sliding() -> bool:
 
 func is_hurt() -> bool:
 	return state == State.HURT
+
+
+## Thrown through the air by a heavy hit.
+func is_knocked_back() -> bool:
+	return state == State.HURT and hurt_phase == Hurt.KNOCKBACK
+
+
+## On the ground after a heavy hit (lying or getting up).
+func is_down() -> bool:
+	return state == State.HURT and hurt_phase in [Hurt.DOWN, Hurt.GETUP]
+
+
+## Animation of the current hit reaction (sprite_visual.gd plays it while is_hurt()):
+## "hurt" (flinch), "knockback" (tumble), "down" (flat on the ground), "getup". Thrown
+## against a wall there is no room to tumble or lie flat: the body slams upright into
+## it ("hurt") and slumps sitting against it ("down_wall").
+func hurt_anim() -> String:
+	match hurt_phase:
+		Hurt.KNOCKBACK:
+			return "hurt" if hurt_wall else "knockback"
+		Hurt.DOWN:
+			return "down_wall" if hurt_wall else "down"
+		Hurt.GETUP:
+			return "getup"
+	return "hurt"
 
 
 func state_name() -> String:
@@ -650,6 +797,7 @@ func _tick_timers(delta: float) -> void:
 	jump_buffer_timer = maxf(jump_buffer_timer - delta, 0.0)
 	wall_lock_timer = maxf(wall_lock_timer - delta, 0.0)
 	invuln_timer = maxf(invuln_timer - delta, 0.0)
+	hit_flash = maxf(hit_flash - delta, 0.0)
 	barrier_timer = maxf(barrier_timer - delta, 0.0)
 	shoot_pose_timer = maxf(shoot_pose_timer - delta, 0.0)
 	if jump_pressed:
@@ -703,7 +851,10 @@ func _process_move(delta: float) -> void:
 		elif air_dashes_left > 0 and state != State.WALL_SLIDE:
 			_start_dash(true)
 
-	_set_crouch(in_down and on_floor and state == State.NORMAL and not mini and not flying and not hovering)
+	# Crouch: Down on the ground. A crouch slash keeps the swordsman down until it ends.
+	var hold_low: bool = attack != null and attack.holds_crouch()
+	_set_crouch((in_down or hold_low) and on_floor and state == State.NORMAL and not mini and not flying
+			and not hovering)
 
 	if state == State.DASH:
 		facing = dash_dir
@@ -776,20 +927,94 @@ func _process_move(delta: float) -> void:
 			velocity.y = minf(velocity.y, glide_fall_speed)
 
 
+## State.HURT, one phase per frame:
+##   FLINCH     light hit: no control for hurt_time while the push brakes to a stop.
+##   KNOCKBACK  heavy hit: flies on the launch velocity under gravity until it lands
+##              (-> DOWN). Walls stop the flight and the body drops down them; after
+##              knock_air_time in the air control comes back there.
+##   DOWN       lies where it landed for down_time (skidding to a stop), then GETUP.
+##   GETUP      gets up for getup_time; a fresh jump or dash press ends it at once.
+## Invincibility is held at heavy_invuln_time through all heavy phases, so the full
+## time is still left when control returns.
 func _process_hurt(delta: float) -> void:
-	hurt_timer -= delta
-	velocity.x = move_toward(velocity.x, 0.0, 240.0 * delta)
-	if not is_on_floor():
-		velocity.y = minf(velocity.y + gravity * delta, max_fall_speed)
-	# Keep the charge while held; releasing during hit-stun drops it.
-	if charging:
-		if in_shoot:
-			charge_time += delta
-		else:
-			charging = false
-			charge_time = 0.0
-	if hurt_timer <= 0.0:
-		state = State.NORMAL
+	var on_floor := is_on_floor()
+	_zone = env.zone_at(global_position + Vector2(0, -BODY_SIZE.y / 2.0)) if env != null else ""
+	if not on_floor:
+		var grav := gravity * (0.45 if _zone == "water" else (0.3 if _zone == "lowg" else 1.0))
+		velocity.y = minf(velocity.y + grav * delta, max_fall_speed)
+	if hurt_phase != Hurt.FLINCH:
+		invuln_timer = maxf(invuln_timer, heavy_invuln_time)
+		hurt_wall = test_move(global_transform, Vector2(-facing * LIE_ROOM, 0.0))
+	match hurt_phase:
+		Hurt.KNOCKBACK:
+			hurt_timer += delta
+			if on_floor and velocity.y >= 0.0:
+				hurt_phase = Hurt.DOWN
+				hurt_timer = down_time
+				Autoloads.sfx("land")
+				_land_dust()
+			elif hurt_timer >= knock_air_time:
+				_end_hurt()
+		Hurt.DOWN, Hurt.GETUP:
+			velocity.x = move_toward(velocity.x, 0.0, 900.0 * delta)
+			hurt_timer -= delta
+			if not on_floor:
+				# The floor is gone (slid off a ledge, crumbled): tumbling again, but
+				# not for long.
+				hurt_phase = Hurt.KNOCKBACK
+				hurt_timer = knock_air_time * 0.5
+			elif hurt_phase == Hurt.DOWN:
+				if hurt_timer <= 0.0:
+					hurt_phase = Hurt.GETUP
+					hurt_timer = getup_time
+			elif hurt_timer <= 0.0:
+				_end_hurt()
+			elif jump_buffer_timer > 0.0 or dash_pressed:
+				# Quick rise: the press that ended the get-up acts in this same frame.
+				_end_hurt()
+				_process_move(delta)
+		_:
+			hurt_timer -= delta
+			velocity.x = move_toward(velocity.x, 0.0, flinch_push / maxf(hurt_time, 0.01) * delta)
+			# Keep the charge while held; releasing during the flinch drops it.
+			if charging:
+				if in_shoot:
+					charge_time += delta
+				else:
+					charging = false
+					charge_time = 0.0
+			if hurt_timer <= 0.0:
+				_end_hurt()
+
+
+## Dust kicked up where a thrown body hits the ground.
+func _land_dust() -> void:
+	if get_parent() == null:
+		return
+	var fx := SpriteFx.new()
+	fx.setup("land_dust")
+	fx.position = position + Vector2(0, -5.0)
+	get_parent().add_child(fx)
+
+
+## Control returns.
+func _end_hurt() -> void:
+	state = State.NORMAL
+	hurt_phase = Hurt.NONE
+	hurt_timer = 0.0
+
+
+## A thrown body never leaves the stage sideways. Walls and closed boss doors stop it
+## like any other move (it never moves faster than a dash); this covers a stage edge
+## that has no wall.
+func _keep_in_level() -> void:
+	if env == null or not env.has_method("pixel_size"):
+		return
+	var half := BODY_SIZE.x / 2.0
+	var x := clampf(global_position.x, half, maxf(env.pixel_size().x - half, half))
+	if x != global_position.x:
+		global_position.x = x
+		velocity.x = 0.0
 
 
 func _process_attack(delta: float) -> void:
@@ -805,6 +1030,10 @@ func _process_attack(delta: float) -> void:
 		Autoloads.sfx("weapon_switch")
 		charging = false
 		charge_time = 0.0
+		# The Brave blade only runs on the buster slot: a swing in progress ends with
+		# the switch instead of holding the player (locked, or down in a crouch slash).
+		if attack != null:
+			attack.deactivate()
 	if special_pressed and special_ready():
 		_start_special(stats.special)
 		return
@@ -877,28 +1106,40 @@ func _check_damage() -> void:
 		for area in hurtbox.get_overlapping_areas():
 			if area.is_in_group("enemy_shot"):
 				area.hit()
-	if invuln_timer > 0.0:
-		return
+	# Spikes kill on touch, invincible or not.
 	for area in hurtbox.get_overlapping_areas():
 		if area.is_in_group("hazard"):
 			die()
 			return
+	# Invincible: enemy shots and bodies pass through.
+	if invuln_timer > 0.0:
+		return
+	for area in hurtbox.get_overlapping_areas():
 		if area.is_in_group("damaging"):
-			take_damage(area.damage, global_position.x + signf(velocity.x) * 8.0)
+			take_damage(area.damage, global_position.x + signf(velocity.x) * 8.0, hit_strength_of(area))
 			return
 		if area.is_in_group("enemy_shot"):
 			if shield_blocks(area.global_position.x):
 				area.hit()
 				_shield_spark(area.global_position)
 				continue
-			take_damage(area.damage, area.global_position.x)
+			take_damage(area.damage, _shot_from_x(area), hit_strength_of(area))
 			area.hit()
 			return
 	for body in hurtbox.get_overlapping_bodies():
 		if body.is_in_group("enemy") and not body.is_queued_for_deletion() \
 				and body.get_contact_damage() > 0:
-			take_damage(body.get_contact_damage(), body.global_position.x)
+			take_damage(body.get_contact_damage(), body.global_position.x, hit_strength_of(body))
 			return
+
+
+## Where an enemy shot's blow comes from: behind the shot along its flight, so a shot
+## pushes the way it travels (one dropping straight down pushes away from its centre).
+func _shot_from_x(shot: Node2D) -> float:
+	var v = shot.get("velocity")
+	if typeof(v) == TYPE_VECTOR2 and absf(v.x) > 20.0:
+		return global_position.x - signf(v.x) * 8.0
+	return shot.global_position.x
 
 
 ## Defense armor: the front shield stops an enemy shot coming from the side IX faces,
@@ -1044,6 +1285,7 @@ func _character_down() -> void:
 	_puff(Color("e34f5b"))
 	_leave_character()
 	state = State.NORMAL
+	hurt_phase = Hurt.NONE
 	_activate(1 - active)
 	invuln_timer = 1.5
 	swap_cooldown = SWAP_COOLDOWN

@@ -104,6 +104,12 @@ func _init() -> void:
 	intro_time = 1.2
 
 
+## Heavy hits (the player is thrown): the lance charge, the glacier slam and the ice
+## pillars it raises. Icicles and frost shards only make the player flinch.
+func contact_heavy() -> bool:
+	return state in [S.CHARGE, S.WAVE_SLAM]
+
+
 func _boss_ready() -> void:
 	_lane_y = arena.end.y - hit_radius
 	_surface_y = maxf(arena.end.y - BAND - 4.0, arena.position.y + hit_radius)
@@ -690,6 +696,7 @@ class IcePillar extends "res://scripts/level/damage_zone.gd":
 	func _ready() -> void:
 		super()
 		damage = 2
+		heavy = true  # a pillar bursting out of the floor throws the player
 		collision_layer = 0
 		collision_mask = 0
 		var cs := CollisionShape2D.new()
