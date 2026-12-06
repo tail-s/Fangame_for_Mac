@@ -61,7 +61,7 @@ func _paint_columns(b: Batch) -> void:
 		# Archive slots: a dim stack of data cells inside the column.
 		var y: float = col[1] + 22.0
 		var i := 0
-		while y < 200.0:
+		while y < BOTTOM:
 			if (i + int(col[0])) % 3 != 0:
 				b.rect(Rect2(col[0] + col[2] * 0.5 - 2.0, y, 4, 1), Color("4a3f9a", 0.5))
 			y += 6.0

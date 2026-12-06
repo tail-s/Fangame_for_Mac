@@ -26,9 +26,10 @@ func build() -> void:
 func _paint_stars(b: Batch, star_seed: int) -> void:
 	var rng := RandomNumberGenerator.new()
 	rng.seed = star_seed
-	stars(b, rng, 30, Rect2(0, 0, W, 150), Color("c8d8ff"), 0.25, 0.7)
+	var area := sky_area(150.0)
+	stars(b, rng, scaled(30, area, Rect2(0, 0, W, 150)), area, Color("c8d8ff"), 0.25, 0.7)
 	for i in 2:
-		var p := Vector2(roundf(rng.randf_range(20, W - 20)), roundf(rng.randf_range(8, 90)))
+		var p := Vector2(roundf(rng.randf_range(area.position.x + 20, area.end.x - 20)), roundf(rng.randf_range(8, 90)))
 		var col := Color("dfe8ff", 0.5)
 		b.rect(Rect2(p, Vector2.ONE), Color(col, 0.8))
 		for d in [Vector2(-1, 0), Vector2(1, 0), Vector2(0, -1), Vector2(0, 1)]:

@@ -1,6 +1,8 @@
 extends RefCounted
 ## Shared helpers for the code-drawn pixel art: HUD gauges, pickups, shots and
-## explosions. Everything lands on whole pixels of the 384x216 canvas.
+## explosions. Everything lands on whole world units (one "pixel" of this art is one
+## unit, about 7.66 device pixels fullscreen on the target); text tags for the HUD
+## (tag()) are drawn by the font at the screen's own resolution instead.
 ##   - Small fixed sprites are built once into ImageTextures (cached by key), either
 ##     from ASCII rows + a palette or from a per-pixel shading pass, then drawn as
 ##     one texture so each pixel is written exactly once.
@@ -161,6 +163,22 @@ static func line(ci: CanvasItem, a: Vector2, b: Vector2, col: Color) -> void:
 	for i in n + 1:
 		var p := a.lerp(b, float(i) / maxf(n, 1)).round()
 		ci.draw_rect(Rect2(p, Vector2.ONE), col)
+
+
+## Short tag (a letter or two) in the UI font, drawn at the screen's own resolution:
+## its capitals fill `box` (height = cap height in units), centred across it. For HUD
+## chips and labels; the 3x5 `text` below stays for world pixel art. `outline` (alpha
+## > 0) adds an ink rim. Returns the width drawn.
+static func tag(ci: CanvasItem, box: Rect2, s: String, col: Color, outline := Color(0, 0, 0, 0)) -> float:
+	var font := ThemeDB.fallback_font
+	# Capitals are about 0.72 em tall in the UI font.
+	var size := maxi(roundi(box.size.y / 0.72), 1)
+	var w := font.get_string_size(s, HORIZONTAL_ALIGNMENT_LEFT, -1, size).x
+	var at := Vector2(box.position.x + (box.size.x - w) * 0.5, box.end.y)
+	if outline.a > 0.0:
+		ci.draw_string_outline(font, at, s, HORIZONTAL_ALIGNMENT_LEFT, -1, size, 2, outline)
+	ci.draw_string(font, at, s, HORIZONTAL_ALIGNMENT_LEFT, -1, size, col)
+	return w
 
 
 ## 3x5 pixel text; returns the width drawn. Characters missing from FONT are skipped.

@@ -15,6 +15,8 @@ const C_TEXT := Color("d7edf3")
 const C_DIM := Color("6f8fae")
 const C_ACCENT := Color("3de0ee")
 const C_GOLD := Color("f0b84a")
+## Line pitch of the record bars (units).
+const RECORD_STEP := 13.0
 
 ## {"kind": "armor"|"boss"|"record", "name", "status", "unlocked": bool,
 ##  "part": slot armor id (armor), "portrait": id (boss), "value": 0..1 (record)}
@@ -99,9 +101,12 @@ func _draw() -> void:
 					draw_rect(Rect2(nx, ny, 2, 1), Color(C_DIM, 0.35))
 				_text(r.position + Vector2(8, r.size.y * 0.5 + 4), "NO DATA", 12, C_DIM)
 		"record":
-			# Every record row as a bar, the selected one highlighted.
+			# The record rows as bars, the selected one highlighted; as many as fit in
+			# the frame, scrolled so the selected one is among them.
 			var y := r.position.y + 14.0
-			for i in entries.size():
+			var fit := int((r.size.y - 8.0) / RECORD_STEP)
+			var top := clampi(index - fit + 1, 0, maxi(entries.size() - fit, 0))
+			for i in range(top, mini(top + fit, entries.size())):
 				var rec: Dictionary = entries[i]
 				var on := i == index
 				_text(Vector2(r.position.x + 6, y), rec.get("status", ""), 7, C_TEXT if on else C_DIM, 150)
@@ -109,7 +114,7 @@ func _draw() -> void:
 				draw_rect(bar, Color(C_FRAME, 0.4))
 				draw_rect(Rect2(bar.position, Vector2(bar.size.x * clampf(rec.get("value", 0.0), 0.0, 1.0), 3)),
 						C_GOLD if on else C_ACCENT)
-				y += 13.0
+				y += RECORD_STEP
 	draw_rect(r.grow(1), C_FRAME, false, 1.0)
 	for c in [r.position, Vector2(r.end.x - 5, r.position.y), Vector2(r.position.x, r.end.y - 5), r.end - Vector2(5, 5)]:
 		draw_rect(Rect2(c - Vector2(1, 1), Vector2(6, 6)), C_ACCENT, false, 1.0)

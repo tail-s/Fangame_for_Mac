@@ -2,10 +2,25 @@ extends Node2D
 ## Base for one stage backdrop theme (see backdrop_set.gd): a fixed sky on a
 ## CanvasLayer behind everything, then Parallax2D layers from far to near.
 ##
-## Coordinates are screen pixels (384 x 216) as seen when the camera's top edge is
-## at REF_TOP (the usual view of a 20-row stage). Layers scroll only a little
-## vertically, so taller stages shift them by a few pixels: draw every layer down
-## to BOTTOM so no gap shows.
+## Coordinates are the DESIGN SCREEN: 384 x 216 units as seen when the camera's top
+## edge is at REF_TOP (the usual view of a 20-row stage, camera at the bottom). Layers
+## scroll only a little vertically, so taller stages shift them by a few units: draw
+## every layer down to BOTTOM so no gap shows.
+##
+## The live view (Game.view_size()) can be taller or wider than the design screen
+## (384 x 241 fullscreen on a MacBook Air). design_shift() says where the design
+## screen sits inside it, and relayout() keeps everything there:
+##   - in a stage (a camera scrolls the layers) the design screen sits at the BOTTOM
+##     of the view: the stage floor and the horizons keep the relation the theme was
+##     composed with, and a taller view shows more sky / ceiling above. Content that
+##     must reach the top edge starts at y -40 or higher.
+##   - without a camera (title, menus) it is centred, like the menus' design frame
+##     (main.gd draws the world with Game.frame_offset() then).
+## The sky gradient is stretched so its design rows stay on the design screen (its
+## end colours continue beyond); sky extras (stars, glows) live in the sky's art node,
+## which sits at design_shift(). Fill the parts of the view outside the design screen
+## with sky_area() / cover(). Everything is laid out again when the view changes
+## (window resized, fullscreen toggled) and when a stage camera comes or goes.
 ##
 ## Rules for readability: stay darker and lower in contrast than the stage tiles
 ## (fill #1c375b, cyan #00b8be top edges); no bright straight horizontal lines
@@ -16,10 +31,15 @@ extends Node2D
 
 const Painter = preload("res://scripts/level/backdrops/painter.gd")
 const Batch = preload("res://scripts/level/backdrops/batch.gd")
+## Live view sizes (static functions; also usable from -s test scripts).
+const GameView = preload("res://scripts/autoload/game.gd")
+const Autoloads = preload("res://scripts/core/autoloads.gd")
 const W := 384.0
 const H := 216.0
 const REF_TOP := 104.0
 const BOTTOM := 300.0
+## Rows of the sky gradient texture (drawn with linear filtering: no 7 px bands).
+const SKY_ROWS := 512
 
 ## The BackdropSet that owns this theme (for flashes_enabled).
 var root: Node
@@ -28,6 +48,16 @@ var flash_count := 0
 var _t := 0.0
 ## [CanvasItem, alpha lo, alpha hi, speed (rad/s), phase]
 var _pulses: Array = []
+var _layers: Array[Parallax2D] = []
+var _sky_rect: TextureRect
+var _sky_tex: GradientTexture2D
+var _sky_stops: Array = []
+var _sky_art: Node2D
+## A stage camera was current at the last layout (see design_shift()).
+var _camera_seen := false
+## View and design shift of the last layout (painters redraw when they change).
+var _laid_view := Vector2.ZERO
+var _laid_shift := Vector2(-1, -1)
 
 
 ## Builds the sky and the layers as children. Overridden by each theme.
@@ -40,7 +70,20 @@ func animate(_delta: float) -> void:
 	pass
 
 
+## Called after every layout (view or camera change) for theme-specific parts sized
+## from the view. Overridden by themes that need it.
+func view_laid_out() -> void:
+	pass
+
+
+func _ready() -> void:
+	Autoloads.on_view_changed(relayout)
+	relayout()
+
+
 func _process(delta: float) -> void:
+	if _has_camera() != _camera_seen:
+		relayout()
 	_t += delta
 	for p in _pulses:
 		p[0].modulate.a = lerpf(p[1], p[2], 0.5 + 0.5 * sin(_t * p[3] + p[4]))
@@ -57,45 +100,140 @@ func stop_flashes() -> void:
 	pass
 
 
+# --- the live view -------------------------------------------------------------------
+
+func _has_camera() -> bool:
+	var vp := get_viewport()
+	return vp != null and vp.get_camera_2d() != null
+
+
+## Top-left of the design screen inside the live view (see the header): bottom-
+## anchored in a stage, centred without a camera. Zero for a 384 x 216 view.
+func design_shift() -> Vector2:
+	if _camera_seen:
+		return Vector2(0.0, GameView.view_extra().y)
+	return GameView.frame_offset()
+
+
+## The whole live view in design coordinates (sky art / design-screen space).
+func cover() -> Rect2:
+	return Rect2(-design_shift(), GameView.view_size())
+
+
+## The sky from the top edge of the live view down to design y `bottom`, across the
+## whole view width, in design coordinates (where a theme scatters its stars).
+func sky_area(bottom: float) -> Rect2:
+	var c := cover()
+	return Rect2(c.position, Vector2(c.size.x, bottom - c.position.y))
+
+
+## `count` scaled from a design-screen area to `area` (same density of stars).
+static func scaled(count: int, area: Rect2, design: Rect2) -> int:
+	return roundi(count * area.get_area() / maxf(design.get_area(), 1.0))
+
+
+## Fits the sky, its art and the parallax layers to the live view (see the header).
+## Runs on view changes, when a stage camera comes or goes, and once on entering.
+func relayout() -> void:
+	if not is_inside_tree():
+		return
+	_camera_seen = _has_camera()
+	var view := GameView.view_size()
+	var shift := design_shift()
+	if _sky_rect != null:
+		# One unit of margin: the stretch is fractional, the edges must not show.
+		_sky_rect.position = Vector2(-1, -1)
+		_sky_rect.size = view + Vector2(2, 2)
+		_sky_tex.gradient = _sky_gradient((shift.y + 1.0) / (view.y + 2.0), H / (view.y + 2.0))
+		_sky_art.position = shift
+	for layer in _layers:
+		var s := layer.scroll_scale
+		if _camera_seen:
+			# Parallax2D draws local y at screen y = y + scroll_offset.y - s.y * camera
+			# top. This puts local y at design y (screen y - shift.y) while the camera's
+			# bottom edge is at REF_TOP + H, as a 216-unit view's was; from there the
+			# layer drifts by s.y of the camera's motion as before. (x is left alone:
+			# autoscrolling layers keep their progress there.)
+			layer.scroll_offset.y = s.y * REF_TOP + shift.y * (1.0 - s.y)
+		else:
+			# No camera: whatever the last one left behind goes; local == design (the
+			# world itself is drawn with the centred frame offset).
+			layer.screen_offset = Vector2.ZERO
+			layer.scroll_offset.y = 0.0
+	if not view.is_equal_approx(_laid_view) or not shift.is_equal_approx(_laid_shift):
+		_laid_view = view
+		_laid_shift = shift
+		_redraw_painters(self)
+	view_laid_out()
+
+
+## The sky gradient with its design rows from view fraction `top`, `span` long; the
+## end colours continue above and below.
+func _sky_gradient(top: float, span: float) -> Gradient:
+	var offsets := PackedFloat32Array()
+	var colors := PackedColorArray()
+	if top > 0.0:
+		offsets.append(0.0)
+		colors.append(_sky_stops[0][1])
+	for s in _sky_stops:
+		offsets.append(clampf(top + float(s[0]) * span, 0.0, 1.0))
+		colors.append(s[1])
+	if top + span < 1.0:
+		offsets.append(1.0)
+		colors.append(_sky_stops[-1][1])
+	var gradient := Gradient.new()
+	gradient.offsets = offsets
+	gradient.colors = colors
+	return gradient
+
+
+func _redraw_painters(node: Node) -> void:
+	if node is Painter:
+		node.queue_redraw()
+	for c in node.get_children():
+		_redraw_painters(c)
+
+
 # --- building blocks ----------------------------------------------------------------
 
-## Fixed sky: vertical gradient [[offset, Color], ...] on CanvasLayer -10. Fixed
-## extras (stars, glows, lightning) can be added to the returned layer.
-func add_sky(stops: Array) -> CanvasLayer:
+## Fixed sky: vertical gradient [[offset, Color], ...] (offsets over the design
+## screen's height) on CanvasLayer -10, covering the whole view. Returns the sky's art
+## node: fixed extras (stars, glows, lightning) go there, in design coordinates.
+func add_sky(stops: Array) -> Node2D:
 	var layer := CanvasLayer.new()
 	layer.name = "Sky"
 	layer.layer = -10
-	var gradient := Gradient.new()
-	var offsets := PackedFloat32Array()
-	var colors := PackedColorArray()
-	for s in stops:
-		offsets.append(s[0])
-		colors.append(s[1])
-	gradient.offsets = offsets
-	gradient.colors = colors
-	var tex := GradientTexture2D.new()
-	tex.gradient = gradient
-	tex.fill_to = Vector2(0, 1)
-	tex.width = 1
-	tex.height = int(H)
-	var rect := TextureRect.new()
-	rect.texture = tex
-	rect.stretch_mode = TextureRect.STRETCH_SCALE
-	rect.size = Vector2(W, H)
-	rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	layer.add_child(rect)
+	_sky_stops = stops
+	_sky_tex = GradientTexture2D.new()
+	_sky_tex.gradient = _sky_gradient(0.0, 1.0)
+	_sky_tex.fill_to = Vector2(0, 1)
+	_sky_tex.width = 1
+	_sky_tex.height = SKY_ROWS
+	_sky_rect = TextureRect.new()
+	_sky_rect.texture = _sky_tex
+	_sky_rect.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR
+	# Any size (not at least the texture's SKY_ROWS), the gradient stretched over it.
+	_sky_rect.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	_sky_rect.stretch_mode = TextureRect.STRETCH_SCALE
+	_sky_rect.size = Vector2(W, H)
+	_sky_rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	layer.add_child(_sky_rect)
+	_sky_art = Node2D.new()
+	_sky_art.name = "Art"
+	layer.add_child(_sky_art)
 	add_child(layer)
-	return layer
+	return _sky_art
 
 
 ## A Parallax2D layer. `scroll` is how much it follows the camera (far = small);
-## `width` > 0 repeats it sideways every `width` px (content must tile there).
+## `width` > 0 repeats it sideways every `width` units (content must tile there).
 ## The painter (if given) is its first child.
 func add_layer(scroll: Vector2, width: float, paint := Callable()) -> Parallax2D:
 	var layer := Parallax2D.new()
 	layer.scroll_scale = scroll
-	# Local y == screen y when the camera top is at REF_TOP.
+	# Local y == design y when the camera top is at REF_TOP; relayout() keeps it so.
 	layer.scroll_offset = Vector2(0, scroll.y * REF_TOP)
+	_layers.append(layer)
 	if width > 0.0:
 		layer.repeat_size = Vector2(width, 0)
 		layer.repeat_times = 3

@@ -1,6 +1,9 @@
 extends CanvasLayer
 ## Full-screen story pages (prologue, mid event, endings). Z / Enter: next page
 ## (finishes the typing first), Esc: skip. Emits `finished` after the last page.
+## The page is laid out in the 384 x 216 design frame, centred in the live view; the
+## background covers the whole view and the page hint sits at its bottom edge (both
+## follow Game.view_changed).
 
 const Autoloads = preload("res://scripts/core/autoloads.gd")
 
@@ -13,6 +16,7 @@ const CHARS_PER_SEC := 40.0
 var pages: Array = []  # [[title, body], ...]
 var page := 0
 
+var _bg: ColorRect
 var _title: Label
 var _body: Label
 var _hint: Label
@@ -23,10 +27,10 @@ var _guard := 2
 func _ready() -> void:
 	process_mode = Node.PROCESS_MODE_ALWAYS
 	layer = 30
-	var bg := ColorRect.new()
-	bg.color = Color(0.03, 0.05, 0.11, 0.97)
-	bg.size = Vector2(384, 216)
-	add_child(bg)
+	_bg = ColorRect.new()
+	_bg.color = Color(0.03, 0.05, 0.11, 0.97)
+	_bg.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	add_child(_bg)
 	var line := ColorRect.new()
 	line.color = Color(0.0, 0.72, 0.75, 0.6)
 	line.position = Vector2(40, 52)
@@ -37,7 +41,21 @@ func _ready() -> void:
 	_body.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_hint = _label(8, Vector2(40, 196), Vector2(304, 12), Color("6f8fae"))
 	_hint.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	_layout()
+	Game.view_changed.connect(_layout)
 	_show_page()
+
+
+## Centres the design frame in the live view; background and hint reach its edges.
+func _layout() -> void:
+	offset = Game.frame_offset()
+	var cover := Game.cover_rect(1.0)
+	_bg.position = cover.position
+	_bg.size = cover.size
+	var bottom := Game.cover_rect().end.y
+	# y 196 in a 216-unit view; the body may use what a taller view adds below it.
+	_hint.position.y = bottom - 20.0
+	_body.size.y = bottom - 96.0
 
 
 func _process(delta: float) -> void:

@@ -2,6 +2,9 @@ extends CanvasLayer
 ## ARMOR LAB (GDD v0.2 §4-1, §7-2, phase 15): pick IX's armor set among the unlocked
 ## ones (기본 / 블레이브 / 부스트 / 디펜스 / 레인저 / 얼티밋). Opened from stage select
 ## or at a checkpoint (safe zone). Locked armors show how many capsule halves are found.
+## Laid out in the 384 x 216 design frame centred in the live view; the background
+## covers the whole view and the status line sits at its bottom edge (both follow
+## Game.view_changed).
 
 signal closed
 
@@ -15,6 +18,7 @@ const C_ACCENT := Color("3de0ee")
 const ROWS := ["neutral", "brave", "boost", "defense", "ranger", "ultimate", "close"]
 
 var selected := 0
+var _bg: ColorRect
 var _labels: Array = []
 var _info: Label
 var _role: Label
@@ -28,10 +32,10 @@ var _guard := 2
 func _ready() -> void:
 	process_mode = Node.PROCESS_MODE_ALWAYS
 	layer = 25
-	var bg := ColorRect.new()
-	bg.color = Color(0.04, 0.07, 0.15, 0.94)
-	bg.size = Vector2(384, 216)
-	add_child(bg)
+	_bg = ColorRect.new()
+	_bg.color = Color(0.04, 0.07, 0.15, 0.94)
+	_bg.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	add_child(_bg)
 	var panel := ColorRect.new()
 	panel.color = Color("1a3552")
 	panel.position = Vector2(10, 28)
@@ -58,7 +62,19 @@ func _ready() -> void:
 	_status = _make_label("", 8, Vector2(10, 202), Vector2(364, 12), C_DIM)
 	_status.text = "↑↓ 선택   Z 장착   Esc 닫기   (전투 중 G: 다음 아머로 교체)"
 	selected = maxi(ROWS.find(Game.armor()), 0)
+	_layout()
+	Game.view_changed.connect(_layout)
 	_refresh()
+
+
+## Centres the design frame in the live view; background and status line reach its edges.
+func _layout() -> void:
+	offset = Game.frame_offset()
+	var cover := Game.cover_rect(1.0)
+	_bg.position = cover.position
+	_bg.size = cover.size
+	# y 202 in a 216-unit view.
+	_status.position.y = Game.cover_rect().end.y - 14.0
 
 
 func _process(delta: float) -> void:

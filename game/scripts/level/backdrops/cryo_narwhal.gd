@@ -19,7 +19,8 @@ func build() -> void:
 	painter(sky, func(b: Batch) -> void:
 		var rng := RandomNumberGenerator.new()
 		rng.seed = 51
-		stars(b, rng, 40, Rect2(0, 0, W, 110), Color("cfe4ff"), 0.15, 0.5))
+		var area := sky_area(110.0)
+		stars(b, rng, scaled(40, area, Rect2(0, 0, W, 110)), area, Color("cfe4ff"), 0.15, 0.5))
 	# Aurora: two curtains on slow layers that also drift by themselves.
 	for spec in [[0.02, -3.0, 52, Color("2fd3a0"), 0.0], [0.03, -5.0, 53, Color("7a6ad8"), 2.0]]:
 		var layer := add_layer(Vector2(spec[0], 0.01), AURORA_W)
@@ -62,8 +63,9 @@ func _paint_far(b: Batch) -> void:
 		var h := roundf(rng.randf_range(6.0, 16.0))
 		_berg(b, Vector2(x, SEA_Y), w, h, rng)
 		x += w + rng.randf_range(40.0, 140.0)
-	for i in 50:
-		var p := Vector2(roundf(rng.randf_range(0, FAR_W - 12)), roundf(rng.randf_range(SEA_Y + 4, 200)))
+	# Down to 236: deep stages scroll the layer a few units up.
+	for i in 70:
+		var p := Vector2(roundf(rng.randf_range(0, FAR_W - 12)), roundf(rng.randf_range(SEA_Y + 4, 236)))
 		b.rect(Rect2(p, Vector2(roundf(rng.randf_range(3, 9)), 1)), Color("1a3a52", 0.45))
 
 

@@ -687,6 +687,8 @@ func open_lab() -> void:
 	_lab = ArmorLab.new()
 	_lab.closed.connect(_close_lab)
 	add_child(_lab)
+	if hud != null:
+		hud.set_covered(true)
 	if level != null:
 		get_tree().paused = true
 
@@ -695,6 +697,8 @@ func _close_lab() -> void:
 	if _lab != null:
 		_lab.queue_free()
 		_lab = null
+	if hud != null:
+		hud.set_covered(false)
 	if level != null:
 		get_tree().paused = false
 	else:
@@ -799,12 +803,17 @@ func _show_menu(title: String, subtitle: String, items: Array, footer: String,
 	if on_cancel.is_valid():
 		_menu.cancelled.connect(on_cancel)
 	add_child(_menu)
+	# Over a stage (pause, options): the menu's footer takes the HUD's bottom lines' place.
+	if hud != null:
+		hud.set_covered(dim)
 
 
 func _close_menu() -> void:
 	if _menu != null:
 		_menu.queue_free()
 		_menu = null
+	if hud != null:
+		hud.set_covered(false)
 
 
 # --- stage ----------------------------------------------------------------------------

@@ -29,7 +29,7 @@ func build() -> void:
 			[1.0, Color("222235")]])
 	_flash = ColorRect.new()
 	_flash.color = Color(C_BOLT, 0.0)
-	_flash.size = Vector2(W, H)
+	_flash.size = Vector2(W, H)  # the whole view: see view_laid_out()
 	_flash.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_flash.visible = false
 	sky.add_child(_flash)
@@ -43,6 +43,13 @@ func build() -> void:
 	add_layer(Vector2(0.08, 0.03), FAR_W, _paint_far)
 	var mid := add_layer(Vector2(0.2, 0.08), MID_W, _paint_mid)
 	pulse(painter(mid, _paint_glints), 0.2, 0.8, 2.6)
+
+
+## The flash covers the whole live view (the sky art node sits at design_shift()).
+func view_laid_out() -> void:
+	var c := cover().grow(1.0)
+	_flash.position = c.position
+	_flash.size = c.size
 
 
 func animate(delta: float) -> void:
