@@ -40,15 +40,19 @@ func _ready() -> void:
 	panel.color = Color("1a3552")
 	panel.position = Vector2(10, 28)
 	panel.size = Vector2(108, 150)
+	# The preview is drawn inside the panel: wide wings (Boost, Ultimate) end at its edges.
+	panel.clip_contents = true
 	add_child(panel)
 	_make_label("ARMOR LAB / IX", 11, Vector2(10, 6), Vector2(364, 16), C_ACCENT)
 
 	_puppet = PreviewPuppet.new()
 	_preview = PlayerVisual.new()
 	_preview.player = _puppet
-	_preview.position = Vector2(64, 160)
-	_preview.scale = Vector2(3, 3)
-	add_child(_preview)
+	# Feet at design (64, 168); the HD figures with their helmets (up to about 46 units
+	# tall with Ultimate's crown) fit under the panel's top edge at this scale.
+	_preview.position = Vector2(54, 140)
+	_preview.scale = Vector2(2.6, 2.6)
+	panel.add_child(_preview)
 
 	_cursor = ColorRect.new()
 	_cursor.color = Color(0.0, 0.72, 0.75, 0.2)
