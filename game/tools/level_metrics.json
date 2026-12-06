@@ -138,23 +138,23 @@
 		"shot": {
 			"brave": {
 				"band": [
-					18.5,
-					38.5
+					18.9,
+					38.9
 				],
 				"crouch_band": [
-					8.4,
-					28.4
+					8.5,
+					28.5
 				],
 				"range_px": 480.0
 			},
 			"defense": {
 				"band": [
-					16.1,
-					36.1
+					17.9,
+					37.9
 				],
 				"crouch_band": [
-					7.3,
-					27.3
+					8.8,
+					28.8
 				],
 				"range_px": 480.0
 			}
@@ -169,7 +169,7 @@
 		"jump_shot_rows": 6.0,
 		"ceiling_plug_min": {
 			"brave": true,
-			"defense": false,
+			"defense": true,
 			"drill": false
 		},
 		"ceiling_plug_max": {
@@ -184,7 +184,7 @@
 		"lift_fall_through_max_tiles": 3.0,
 		"min_allowance_px": 16.0
 	},
-	"measured_at": "2026-12-06T12:49:01",
+	"measured_at": "2026-12-06T13:07:51",
 	"tables": {
 		"water_jump_px": {
 			"1": 95.2,
@@ -258,14 +258,14 @@
 			],
 			"ceil3_sable_tag_brave_airdash": [
 				5,
-				6
+				5
 			],
 			"ceil3_sable_tag_strike": [
 				11,
 				12
 			],
 			"ceil3_echo_hover_tag_brave_airdash": [
-				12,
+				11,
 				12
 			]
 		}
@@ -293,25 +293,25 @@
 	},
 	"shot_bands_measured": {
 		"brave": [
-			18.5,
-			38.5
+			18.9,
+			38.9
 		],
 		"brave_crouch": [
-			8.4,
-			28.4
+			8.5,
+			28.5
 		],
 		"defense": [
-			16.1,
-			36.1
+			17.9,
+			37.9
 		],
 		"defense_crouch": [
-			7.3,
-			27.3
+			8.8,
+			28.8
 		]
 	},
 	"ceiling_plug_measured": {
 		"brave": true,
-		"defense": false,
+		"defense": true,
 		"drill": false
 	},
 	"crush_face_measured": {
@@ -355,25 +355,25 @@
 		}
 	},
 	"design_limits": {
-		"walked_min_rows": 3,
-		"required_min_rows": 4,
-		"gap_same": 7,
-		"gap_drop2": 8,
-		"gap_ceiling3": 3,
-		"gap_ceiling4": 4,
-		"step_up": 3,
-		"blind_drop": 6,
-		"crawl_min": 6,
-		"crawl_max": 16,
-		"wall_spike_clear_px": 96,
-		"checkpoint_gap": 60,
-		"cp_door": 8,
-		"cp_safe_cells": 6,
-		"nodes_max": 400,
-		"enemies_min": 14,
-		"enemies_max": 30,
-		"enemies_training": 8,
-		"build_ms": 100
+		"walked_min_rows": 3.0,
+		"required_min_rows": 4.0,
+		"gap_same": 7.0,
+		"gap_drop2": 8.0,
+		"gap_ceiling3": 3.0,
+		"gap_ceiling4": 4.0,
+		"step_up": 3.0,
+		"blind_drop": 6.0,
+		"crawl_min": 6.0,
+		"crawl_max": 16.0,
+		"wall_spike_clear_px": 96.0,
+		"checkpoint_gap": 60.0,
+		"cp_door": 8.0,
+		"cp_safe_cells": 6.0,
+		"nodes_max": 400.0,
+		"enemies_min": 14.0,
+		"enemies_max": 30.0,
+		"enemies_training": 8.0,
+		"build_ms": 100.0
 	},
 	"model_check": {
 		"open_ix_dash": {
@@ -432,5 +432,13 @@
 			"model_max": 10,
 			"ok": true
 		}
-	}
+	},
+	"findings": [
+		"under a 3-tile ceiling IX dash-jumps 4 tiles holding jump but 5 with a timed release (bible: 4); BASIC_MAX models the release",
+		"SABLE dash jump + tag to Brave IX + air dash under a 3-tile ceiling: [5, 5] tiles (bible: about 7.6); the tag does not refill the air dash (player.gd air_dashes_left stays at SABLE's 0)",
+		"an armed tag strike under a 3-tile ceiling crosses [11, 12] tiles: a 10-tile band G holds only with no strike source within 12 tiles (bible rule kept)",
+		"ECHO dash jump + hover under a 3-tile ceiling: [13, 13] tiles (bible band 8-12)",
+		"Brave Dive does not descend a lift column (bible 4.3 IX_BRAVE assumes it does): BASIC_MIN uses the measurement, BASIC_MAX keeps the bible's assumption",
+		"flush ceiling plug (B.7) with the head against it: Brave shot true, Defense shot true, Core Drill false"
+	]
 }

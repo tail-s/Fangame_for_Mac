@@ -5,16 +5,18 @@ extends SceneTree
 ## shortcuts, exams and beams, for today's map syntax and the bible's section 3 syntax.
 ##
 ##   godot --headless --fixed-fps 60 --path game -s res://tools/validate_levels.gd -- \
-##       [stage ids or res:// map paths] [--replay] [--json=<path>] [--quiet]
+##       [stage ids or res:// map paths] [--replay] [--json=<path>] [--png=<dir>] [--quiet]
 ##
 ## No ids: every levels/*.txt with an @id. --replay drives the real player.gd along the
-## BASIC_MIN route for IX (neutral), SABLE and ECHO alone. Exit code 1 on any failure.
+## BASIC_MIN route for IX (neutral), SABLE and ECHO alone. --png writes one picture per
+## stage (tools/levels/render.gd). Exit code 1 on any failure.
 ## Movement numbers come from tools/level_metrics.json (tools/levels/measure_metrics.gd).
 
 const LevelMap = preload("res://tools/levels/level_map.gd")
 const Physics = preload("res://tools/levels/physics.gd")
 const Checks = preload("res://tools/levels/checks_lint.gd")
 const Replay = preload("res://tools/levels/replay.gd")
+const Render = preload("res://tools/levels/render.gd")
 const Level = preload("res://scripts/level/level.gd")
 const InputSetup = preload("res://scripts/core/input_setup.gd")
 const METRICS := "res://tools/level_metrics.json"
@@ -45,6 +47,7 @@ func _run() -> void:
 	var replay := false
 	var quiet := false
 	var json_path := ""
+	var png_dir := ""
 	for a in args:
 		if a == "--replay":
 			replay = true
@@ -52,6 +55,8 @@ func _run() -> void:
 			quiet = true
 		elif a.begins_with("--json="):
 			json_path = a.substr(7)
+		elif a.begins_with("--png="):
+			png_dir = a.substr(6)
 		else:
 			ids.append(a)
 	if ids.is_empty():
@@ -74,6 +79,10 @@ func _run() -> void:
 		ck.run_all()
 		if replay:
 			await run_replays(ck, path)
+		if png_dir != "":
+			var png := png_dir.path_join(ck.id + ".png")
+			if Render.render(ck, png):
+				print("picture: %s" % png)
 		var ms := Time.get_ticks_msec() - t0
 		var summary := summarize(ck)
 		summary["ms"] = ms

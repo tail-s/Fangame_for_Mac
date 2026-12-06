@@ -794,6 +794,28 @@ func _model_check() -> void:
 			rows[key] = {"measured_hold": meas[0], "measured_best": meas[1], "model_min": model_min, "model_max": model_max,
 					"ok": model_min <= meas[0] and model_max >= meas[1]}
 	out["model_check"] = rows
+	_findings()
+
+
+## Where today's measurements differ from the numbers the bible was written with.
+func _findings() -> void:
+	var f := []
+	var g: Dictionary = out.tables.get("gaps", {})
+	var m: Dictionary = out.measured
+	if g.has("ceil3_ix_dash") and int(g.ceil3_ix_dash[1]) > int(g.ceil3_ix_dash[0]):
+		f.append("under a 3-tile ceiling IX dash-jumps %d tiles holding jump but %d with a timed release (bible: 4); BASIC_MAX models the release" % [g.ceil3_ix_dash[0], g.ceil3_ix_dash[1]])
+	if g.has("ceil3_sable_tag_brave_airdash"):
+		f.append("SABLE dash jump + tag to Brave IX + air dash under a 3-tile ceiling: %s tiles (bible: about 7.6); the tag does not refill the air dash (player.gd air_dashes_left stays at SABLE's 0)" % str(g.ceil3_sable_tag_brave_airdash))
+	if g.has("ceil3_sable_tag_strike"):
+		f.append("an armed tag strike under a 3-tile ceiling crosses %s tiles: a 10-tile band G holds only with no strike source within 12 tiles (bible rule kept)" % str(g.ceil3_sable_tag_strike))
+	if g.has("ceil3_echo_dash_hover"):
+		f.append("ECHO dash jump + hover under a 3-tile ceiling: %s tiles (bible band 8-12)" % str(g.ceil3_echo_dash_hover))
+	if not m.get("brave_dive_descends_lift", true):
+		f.append("Brave Dive does not descend a lift column (bible 4.3 IX_BRAVE assumes it does): BASIC_MIN uses the measurement, BASIC_MAX keeps the bible's assumption")
+	var plug: Dictionary = out.get("ceiling_plug_measured", {})
+	if not plug.is_empty():
+		f.append("flush ceiling plug (B.7) with the head against it: Brave shot %s, Defense shot %s, Core Drill %s" % [plug.get("brave"), plug.get("defense"), plug.get("drill")])
+	out["findings"] = f
 
 
 ## Section 8.1 step 0 items that need engine extensions that do not exist yet: the
