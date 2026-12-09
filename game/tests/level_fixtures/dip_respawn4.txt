@@ -1,5 +1,6 @@
 ; validator fixture: the same dip under a respawn=4 crumble: it closes over a lingering player and is solid
 ; from below, so the dip is a soft-lock (check 5).
+; @format 2
 ; @def R c respawn=4
 ########################################
 ########################################

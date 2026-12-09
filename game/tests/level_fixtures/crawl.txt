@@ -1,4 +1,5 @@
 ; validator fixture: a covered 1-tile crawl pipe into a capsule chamber (type F).
+; @format 2
 ; @route ranger_1 6 keys=ECHO_CRAWL type=F hidden=covered
 ################################################
 ################################################

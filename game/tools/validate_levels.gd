@@ -2,7 +2,8 @@ extends SceneTree
 ## Level validator (refs/levels/BIBLE.md section 4): reachability of the required route
 ## with BASIC_MIN, keyed routes, exclusion of every non-key configuration, hiddenness,
 ## soft-locks, cross-stage rules, the arena contract, the metrics lint, rhythm, budget,
-## shortcuts, exams and beams, for today's map syntax and the bible's section 3 syntax.
+## shortcuts, exams and beams, for the map syntax the engine builds (levels/README.md;
+## check 0 also runs the engine's own lint, scripts/level/map_format.gd).
 ##
 ##   godot --headless --path game -s res://tools/validate_levels.gd -- \
 ##       [stage ids or map paths] [--replay] [--json=<path>] [--png=<dir>] [--quiet]
@@ -12,8 +13,7 @@ extends SceneTree
 ## No ids: every levels/*.txt with an @id. --replay drives the real player.gd along the
 ## BASIC_MIN route for IX (neutral), SABLE and ECHO alone; a step the real body cannot do
 ## is banned and the route planned again (up to 3 times, each listed in the result and the
-## disproved edge logged as a BASIC_MIN model finding), and a map that needs an engine
-## extension the engine does not build yet is not replayed. Without --replay check 1 says
+## disproved edge logged as a BASIC_MIN model finding). Without --replay check 1 says
 ## that the confirmation replay did not run.
 ## --png writes one picture per stage (tools/levels/render.gd). Exit code 1 on any failure.
 ## Movement numbers come from tools/level_metrics.json (tools/levels/measure_metrics.gd).
@@ -188,13 +188,8 @@ func _check_pacing() -> void:
 
 
 func _replay_layouts(ck, path: String) -> void:
-	# The replay runs today's engine: a map that needs an extension the engine does not
-	# build yet cannot be replayed meaningfully (the validator checks it as specified).
-	var ext: Array = ck.map.lint.filter(func(l): return l.msg.contains("engine extension") and (l.msg.begins_with("glyph") or l.msg.begins_with("@def")))
-	if not ext.is_empty():
-		ck._add(1, "replay", "skip", "replay skipped: %s; the engine does not build it yet" % ext[0].msg)
-		ck.executed += 1
-		return
+	# The engine builds every glyph the validator knows (a 'j' hopper as a walker, and
+	# the replay removes enemies anyway), so every map is replayed.
 	var findings := {}   # disproved BASIC_MIN edge -> [layout ch, ...]
 	for name in ck.required:
 		var info: Dictionary = ck.required[name]

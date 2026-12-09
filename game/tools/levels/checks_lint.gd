@@ -396,7 +396,7 @@ func _metrics_layout(lname: String, info: Dictionary, pfx: String) -> void:
 				elif dy > 0 and patrol.has(q):
 					hit.append("enemy %s's patrol at %s" % [cell_txt(pl.patrol_of.get(q, q)), cell_txt(q)])
 		if not hit.is_empty():
-			mover_bad.append("mover %s (%s, amp %d): %s" % [cell_txt(mv.cells[0]), mv.axis, mv.amp, ", ".join(hit.slice(0, 3))])
+			mover_bad.append("mover %s (%s, amp %s): %s" % [cell_txt(mv.cells[0]), mv.axis, str(mv.amp), ", ".join(hit.slice(0, 3))])
 	if pl.movers.size() > 0:
 		_add(8, "mover sweeps", "pass" if mover_bad.is_empty() else "fail", pfx + ("%d mover sweeps are clear (2 rows of rider room)" % pl.movers.size() if mover_bad.is_empty() else "; ".join(mover_bad.slice(0, 6))))
 	# (k) zones touching another zone.
@@ -1072,14 +1072,15 @@ func check_exams() -> void:
 # --- check 14: beams --------------------------------------------------------------------------------
 
 ## The cells a beam passes and the mirrors it turns at ([cell, glyph]), like level.gd
-## _add_laser plus E4 `dir=` / `reach=`.
+## _trace_beam: E4 `dir=` / `reach=` (a fractional reach rounds up), stopped by solids,
+## gates (closed: the validator traces the layout as loaded) and level.gd BEAM_STOPS.
 func trace_beam(lay, pl, at: Vector2i) -> Dictionary:
 	var g: String = lay.g(at.x, at.y)
 	var pr: Dictionary = lay.p(at.x, at.y)
 	var d: Vector2i = Glyphs.EMITTER_DIR.get(g, Vector2i.ZERO)
 	if pr.has("dir"):
 		d = Glyphs.DIR_NAMES.get(pr.dir, d)
-	var reach := int(pr.get("reach", "400"))
+	var reach := int(ceilf(float(pr.get("reach", "400"))))
 	var pos := at
 	var cells := []
 	var mirrors := []
@@ -1090,7 +1091,7 @@ func trace_beam(lay, pl, at: Vector2i) -> Dictionary:
 			end = "edge"
 			break
 		var c: String = lay.g(pos.x, pos.y)
-		if Glyphs.role(c) in ["solid", "gate"] or c in ["x", "D", "d", "c", "m", "n"]:
+		if Glyphs.role(c) in ["solid", "gate"] or c in Level.BEAM_STOPS:
 			end = "solid"
 			break
 		cells.append(pos)

@@ -1,0 +1,26 @@
+; validator fixture: the redesign glyphs as the engine builds them (format 2). The required
+; route touches switch J, walks through its gate Q and jumps a kill-zone pit; a sealed upper
+; chamber holds ceiling and floor spikes, a flyer, a ceiling turret, a reach= emitter and cover,
+; under a trim slab with a pane; a catwalk and back-wall props line the corridor.
+; @format 2
+; @def J s group=b
+; @def Q g group=b
+; @def E < phase=0 reach=2
+########################################
+########################################
+##AAAA..................r............E##
+##..................y.................##
+##....................................##
+;F|............%%%
+##......^^^^..........................##
+##==========WW========================##
+##............Q.......................##
+##............Q.......................##
+##............Q.......................##
+;B|.....L!!!....................T
+##............Q.............-----.....##
+##............Q.......................##
+##.P....J.....Q.....................G.##
+####################***#################
+########################################
+########################################

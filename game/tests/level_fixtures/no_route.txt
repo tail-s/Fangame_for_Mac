@@ -1,5 +1,6 @@
 ; validator fixture: key_gate without its @route line: the capsule's keys and exclusion would never be
 ; tested, so check 2 fails it by name.
+; @format 2
 ########################################
 ########################################
 ##....................................##

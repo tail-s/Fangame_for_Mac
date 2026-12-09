@@ -1,4 +1,5 @@
 ; validator fixture: authoring errors the lint must name.
+; @format 2
 ##########
 #........#
 #..Q.....#

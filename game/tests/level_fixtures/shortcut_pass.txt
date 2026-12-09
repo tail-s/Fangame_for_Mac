@@ -1,4 +1,5 @@
 ; validator fixture: a far-side shortcut switch (E6) behind its gate.
+; @format 2
 ; @def J s group=b persist=1
 ; @def Q g group=b
 ; @shortcut lower groups=b near=(5,11) skip=(2,2)-(41,4);(40,5)-(41,8)

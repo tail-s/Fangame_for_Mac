@@ -10,7 +10,11 @@ extends SceneTree
 ## hiddenness rules (a half-covered room, an open capsule, a capsule without a route), an
 ## exit crumble before the reward, the route lints on the route that keeps section 2's
 ## limits, a road without a checkpoint, the replay harness on the real player.gd (and its
-## refusal to teleport down an updraft) and the CLI's exit code. Every fixture
+## refusal to teleport down an updraft), the CLI's exit code, and the agreement with
+## the engine (the glyph table against level.gd / map_format.gd, the engine's lint in
+## check 0, the default gate group, fractional mover sweeps, fractional beam reach, flyer
+## patrols and the 'j' stand-in, each compared with what level.gd builds, and a format 2
+## map of redesign glyphs replayed through a switch gate on the real engine). Every fixture
 ## asserts the outcome of the checks it was built for; EXPECTED_CHECKS guards against a
 ## function that aborts silently (a script error would otherwise still print "0 failed").
 ## Run: godot --headless --fixed-fps 60 --path game -s res://tests/level_validator_test.gd
@@ -23,8 +27,12 @@ const Glyphs = preload("res://tools/levels/glyphs.gd")
 const Validator = preload("res://tools/validate_levels.gd")
 const InputSetup = preload("res://scripts/core/input_setup.gd")
 const Replay = preload("res://tools/levels/replay.gd")
+const Level = preload("res://scripts/level/level.gd")
+const MapFormat = preload("res://scripts/level/map_format.gd")
+const ArmorData = preload("res://scripts/armor/armor_data.gd")
+const Walker = preload("res://scripts/enemies/walker.gd")
 const DIR := "res://tests/level_fixtures/"
-const EXPECTED_CHECKS := 90
+const EXPECTED_CHECKS := 110
 
 var _pass := 0
 var _fail := 0
@@ -72,6 +80,11 @@ func _run_all() -> void:
 	await test_replay_no_teleport()
 	test_cli_exit_code()
 	test_run_all_executes_every_check()
+	test_glyphs_match_engine()
+	test_engine_lint_in_check_0()
+	test_gate_default_group()
+	test_devices_match_engine()
+	await test_engine_glyphs_replay()
 	_check(_pass + _fail == EXPECTED_CHECKS, "all %d checks ran (%d)" % [EXPECTED_CHECKS, _pass + _fail])
 	print("\n%d passed, %d failed" % [_pass, _fail])
 	quit(1 if _fail > 0 else 0)
@@ -89,6 +102,19 @@ func _check(ok: bool, msg: String) -> void:
 func _checks(file: String):
 	var m = LevelMap.load_file(DIR + file)
 	return Checks.new(m, metrics, phys, {"tree": self})
+
+
+## Checks on a map given as text (no file: check 0's engine lint still runs).
+func _checks_text(text: String):
+	return Checks.new(LevelMap.from_text(text), metrics, phys, {})
+
+
+## The engine's level built from `text` (caller frees it).
+func _engine(text: String):
+	var lv = Level.new()
+	lv.report_errors = false
+	lv.load_from_text(text)
+	return lv
 
 
 ## Results of check number `n` whose name contains `name` (all when empty).
@@ -144,7 +170,7 @@ func test_key_gate() -> void:
 	ck.check_required()
 	ck.check_routes()
 	ck.check_hidden()
-	_check(_all(_results(ck, 0), "warn") or _results(ck, 0).all(func(r): return r.status != "fail"), "key_gate lints clean (only extension warnings)")
+	_check(_all(_results(ck, 0), "warn") or _results(ck, 0).all(func(r): return r.status != "fail"), "key_gate lints clean in format 2 (validator and engine lint)")
 	_check(_all(_results(ck, 1), "pass"), "key_gate: BASIC_MIN reaches the goal")
 	var reach := _results(ck, 2)
 	_check(reach.size() == 4 and _all(reach, "pass"), "key_gate: SABLE, IX_BRAVE, IX_DEFENSE and IX_DRILL each reach the capsule (%s)" % str(_statuses(reach)))
@@ -258,7 +284,7 @@ func test_new_syntax() -> void:
 	ck.check_lint()
 	ck.check_required()
 	ck.check_metrics()
-	_check(_results(ck, 0).all(func(r): return r.status != "fail"), "new_syntax: '-', '*', 'A' and @def lint as extensions, not errors")
+	_check(_results(ck, 0).all(func(r): return r.status != "fail"), "new_syntax: '-', '*', 'A' and @def lint clean in format 2 (validator and engine lint)")
 	_check(_all(_results(ck, 1), "pass"), "new_syntax: BASIC_MIN crosses the kill-zone pit")
 	var pl = ck.planner_for({})
 	pl.build_grid()
@@ -552,3 +578,175 @@ func test_run_all_executes_every_check() -> void:
 	_check(_all(_results(ck, 8, "walked spaces"), "pass") and _results(ck, 8, "crawl pipes").is_empty(),
 			"run_all: key_gate's 3-tall crack gate is no 2-row space after check 5 ran (%s)" % _results(ck, 8, "walked").map(func(r): return r.msg.left(120)))
 	_check(ck.report.has("required") and ck.report.has("routes") and ck.report.has("budget") and ck.report.has("rhythm"), "the JSON report has the 4.5 sections")
+
+
+# --- agreement with the engine ------------------------------------------------------------------
+
+static func _uniq(items) -> Array:
+	var out := []
+	for i in items:
+		if not out.has(i):
+			out.append(i)
+	out.sort()
+	return out
+
+
+static func _chars(text: String) -> Array:
+	var out := []
+	for ch in text:
+		out.append(ch)
+	return _uniq(out)
+
+
+func _role_set(role: String) -> Array:
+	return _uniq(Glyphs.FIXED.keys().filter(func(g): return Glyphs.role(g) == role))
+
+
+## The validator's glyph table is the engine's: the same fixed and free glyphs, `@def`
+## keys and overlay alphabets, and roles that match level.gd's own tables.
+func test_glyphs_match_engine() -> void:
+	var fixed: Array = _chars(MapFormat.FIXED + MapFormat.CAPSULES)
+	_check(_uniq(Glyphs.FIXED.keys()) == fixed and Glyphs.free_list() == MapFormat.free_glyphs(),
+			"glyph registry: the validator's fixed and free glyphs are map_format.gd's (%d fixed, free %s)" % [fixed.size(), Glyphs.free_list()])
+	_check(Glyphs.DEF_KEYS == MapFormat.DEF_KEYS and _uniq(Glyphs.COVER_GLYPHS.keys()) == _chars(MapFormat.FRONT_GLYPHS)
+			and _uniq(Glyphs.BACK_GLYPHS.keys()) == _chars(MapFormat.BACK_GLYPHS),
+			"@def keys and the ;F| / ;B| alphabets are the engine's")
+	var solids: Array = _uniq(Level.SOLID_CHARS.filter(func(c): return c != "g"))
+	_check(_role_set("solid") == solids and _role_set("gate") == ["g"] and _role_set("cracked") == ["x"],
+			"solid roles are level.gd SOLID_CHARS (%s), 'g' a gate, 'x' cracked" % str(solids))
+	var lethal: Array = _uniq(Level.SPIKES.keys() + ["*"])
+	var zones_ok: bool = _role_set("zone") == _uniq(Level.ZONES.keys())
+	for z in Level.ZONES:
+		zones_ok = zones_ok and Glyphs.kind(z) == Level.ZONES[z]
+	_check(_role_set("lethal") == lethal and zones_ok and _role_set("oneway") == ["-"] and _role_set("crumble") == ["c"]
+			and _role_set("holo") == ["O", "o"] and _role_set("mover") == ["m", "n"] and _role_set("switch") == ["s"],
+			"lethal roles are level.gd SPIKES + '*', zones are level.gd ZONES, and the device roles match its builders")
+	var enemies: Array = _uniq(Glyphs.FIXED.keys().filter(func(g): return Glyphs.kind(g) == "enemy"))
+	var dirs_ok := true
+	for e in Level.EMITTERS:
+		dirs_ok = dirs_ok and Glyphs.EMITTER_DIR.get(e) == Level.EMITTERS[e][0]
+	for d in Level.DIRS:
+		dirs_ok = dirs_ok and Glyphs.DIR_NAMES.get(d) == Level.DIRS[d]
+	var halves_ok: bool = Glyphs.CAPSULE_HALF.size() == ArmorData.CAPSULE_CODES.size()
+	for c in ArmorData.CAPSULE_CODES:
+		halves_ok = halves_ok and Glyphs.CAPSULE_HALF.get(c) == ArmorData.CAPSULE_CODES[c]
+	_check(enemies == _uniq(Level.ENEMIES.keys()) and dirs_ok and _uniq(Glyphs.EMITTER_DIR.keys()) == _uniq(Level.EMITTERS.keys()) and halves_ok,
+			"enemy glyphs are level.gd ENEMIES, emitter directions and dir= names are level.gd's, capsule halves are ArmorData's")
+	_check(Glyphs.STAND_INS.keys() == ["j"] and Level.ENEMIES["j"][0] == Walker,
+			"the one stand-in glyph is 'j', which the engine builds as a walker")
+
+
+## Check 0 runs the engine's own lint: a map the engine rejects never passes.
+func test_engine_lint_in_check_0() -> void:
+	var room := "##########\n#........#\n#.P....G.#\n##########"
+	# A format 1 map with redesign syntax is a new map that forgot its header.
+	var a = _checks_text("; validator test\n" + room.replace("#.P....G.#", "#.P..-.G.#"))
+	a.check_lint()
+	_check(_any(_results(a, 0, "lint").filter(func(r): return r.name == "lint"), "fail") and _any(_results(a, 0, "engine lint"), "fail"),
+			"check 0: a format 1 map using '-' fails in the validator's lint and the engine's (%s)" % str(_statuses(_results(a, 0))))
+	# Format 2: a plain emitter has no phase and a wall spike hangs on air; only the
+	# engine's lint knows both.
+	var b = _checks_text("; @format 2\n##########\n#........#\n#>.......#\n#..[.....#\n#.P....G.#\n##########")
+	b.check_lint()
+	var eng := _results(b, 0, "engine lint")
+	_check(not _any(_results(b, 0, "lint").filter(func(r): return r.name == "lint"), "fail") and _any(eng, "fail")
+			and eng[0].msg.contains("phase") and eng[0].msg.contains("'['"),
+			"check 0: the engine's lint fails a format 2 map the validator's own lint passes (%s)" % (eng[0].msg.left(160) if not eng.is_empty() else "none"))
+	# A legacy map (no redesign syntax): its syntax problems are warnings in both.
+	var c = _checks_text("; validator test\n##########\n#........#\n#.P....G.\n##########")
+	c.check_lint()
+	var c0 := _results(c, 0)
+	_check(not _any(c0, "fail") and _any(_results(c, 0, "format"), "warn") and _any(_results(c, 0, "engine lint"), "warn")
+			and c.map.lint.any(func(l): return l.msg.contains("ragged") and l.severity == "warning"),
+			"check 0: a format 1 map's ragged row is a warning in both lints, with the legacy note (%s)" % str(_statuses(c0)))
+	_check(c.report.lint.has("engine"), "the JSON report keeps the engine's lint lines")
+
+
+## A `@def` of 'g' with no `group=` is a gate of group a (level.gd), not a sealed wall;
+## a plain 'g' stays sealed.
+func test_gate_default_group() -> void:
+	var rows := ["########################", "########################", "##........Q...........##", "##........Q...........##",
+			"##........Q...........##", "##.P...s..Q.......G...##", "########################", "########################"]
+	var text := "; @format 2\n; @def Q g\n" + "\n".join(rows)
+	var ck = _checks_text(text)
+	ck.check_lint()
+	ck.check_required()
+	var pl = ck.planner_for({})
+	_check(pl.gates.has("a") and pl.gates.a.size() == 4 and _all(_results(ck, 1), "pass") and not _any(_results(ck, 0), "fail"),
+			"a @def gate without group= opens with switch group a: BASIC_MIN walks through it (%s)" % str(_statuses(_results(ck, 1))))
+	var lv = _engine(text)
+	_check(lv.gates.size() == 1 and lv.gates[0].group == "a" and lv.switches.size() == 1 and lv.switches[0].group == "a",
+			"level.gd builds the same: one gate body of group a and its switch")
+	lv.free()
+	var sealed = _checks_text("; @format 2\n" + "\n".join(rows).replace("Q", "g").replace("s", "."))
+	sealed.check_required()
+	_check(_any(_results(sealed, 1), "fail") and sealed.planner_for({}).gates.is_empty(), "a plain 'g' is sealed for good")
+
+
+## Devices the validator models as the engine builds them: a fractional mover amp reaches
+## into the next cell (level.gd mover_sweeps), a fractional beam reach rounds up
+## (_trace_beam), a flyer patrols up to 3 cells along its row (_flyer_span), and the
+## 'j' stand-in patrols like the walker it is.
+func test_devices_match_engine() -> void:
+	var rows := ["################################", "################################",
+			"##............................##", "##............................##",
+			"##..#.y.......................##", "##............................##",
+			"##E...........................##", "##............................##",
+			"##..........RR................##", "##............................##",
+			"##.P.....j..................G.##", "################################", "################################"]
+	var text := "; @format 2\n; @def R m axis=x amp=1.25 phase=0\n; @def E > reach=2.5 phase=0\n" + "\n".join(rows)
+	var ck = _checks_text(text)
+	var pl = ck.planner_for({})
+	var lv = _engine(text)
+	var sweeps: Array = lv.mover_sweeps()
+	var eng_cells := []
+	if sweeps.size() == 1:
+		var r: Rect2i = sweeps[0].sweep
+		for y in range(r.position.y, r.end.y):
+			for x in range(r.position.x, r.end.x):
+				eng_cells.append(Vector2i(x, y))
+	var val_cells: Array = pl.movers[0].sweep if pl.movers.size() == 1 else []
+	_check(not eng_cells.is_empty() and _uniq(val_cells) == _uniq(eng_cells) and val_cells.size() == 6,
+			"mover amp 1.25: the validator's sweep is level.gd's, partly covered cells included (%d cells, engine %d)" % [val_cells.size(), eng_cells.size()])
+	var tr: Dictionary = ck.trace_beam(pl.lay, pl, Vector2i(2, 6))
+	var seg: Array = lv._trace_beam(2, 6, ">").segments
+	var eng_end: float = seg[seg.size() - 1][1].x if not seg.is_empty() else -1.0
+	_check(tr.cells.size() == 3 and tr.end == "reach" and is_equal_approx(eng_end, (tr.last.x + 1) * 16.0),
+			"beam reach 2.5: 3 cells in both (validator ends at %s, engine at x %.0f)" % [str(tr.last), eng_end])
+	var span: Vector2 = lv._flyer_span(6, 4)
+	var lo := int(roundf((span.x - 7.0) / 16.0))
+	var hi := int(roundf((span.y + 7.0) / 16.0)) - 1
+	var row4: Array = _uniq(pl.enemy_cells.filter(func(c): return c.y == 4).map(func(c): return c.x))
+	_check(row4 == range(lo, hi + 1) and lo == 5 and hi == 9,
+			"flyer patrol: the validator's cells %s are level.gd's span %d-%d" % [str(row4), lo, hi])
+	_check(pl.walkers.has(Vector2i(9, 10)) and pl.patrol_of.get(Vector2i(12, 10)) == Vector2i(9, 10),
+			"'j' patrols its floor like the walker the engine spawns")
+	lv.free()
+
+
+## A format 2 map of redesign glyphs (engine_glyphs.txt): both lints pass it, BASIC_MIN
+## finds the route through the switch gate, and the real player.gd walks that route on
+## the engine's own switch and gate bodies (the body touch opens the gate).
+func test_engine_glyphs_replay() -> void:
+	var ck = _checks("engine_glyphs.txt")
+	ck.check_lint()
+	ck.check_required()
+	_check(not _any(_results(ck, 0), "fail") and _all(_results(ck, 1), "pass"),
+			"engine_glyphs: both lints pass and BASIC_MIN reaches the goal through the switch gate (%s)" % str(_statuses(_results(ck, 0) + _results(ck, 1))))
+	if not ck.required.has("BEFORE"):
+		_check(false, "engine_glyphs: no route to replay (IX)")
+		_check(false, "engine_glyphs: no route to replay (ECHO)")
+		return
+	var info: Dictionary = ck.required.BEFORE
+	var st: Vector2i = ck.start
+	var goals: Array = info.planner.marks.get("G", [])
+	for ch in ["ix", "echo"]:
+		var rp = Replay.new()
+		rp.setup(self, DIR + "engine_glyphs.txt", "fixture", {}, [ch], "neutral", Vector2(st.x * 16 + 8, (st.y + 1) * 16), info.planner)
+		var r: Dictionary = await rp.run(info.route, goals)
+		var opened: bool = rp.lv.open_groups.has("b") and rp.lv.gates.size() == 1
+		rp.teardown()
+		await physics_frame
+		_check(r.ok and r.fired == "goal" and opened,
+				"engine_glyphs: the real player.gd (%s) touches switch b, passes its gate and reaches the goal (%s)" % [ch.to_upper(), str(r.log.slice(r.log.size() - 1))])
+

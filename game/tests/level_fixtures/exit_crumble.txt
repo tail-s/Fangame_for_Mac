@@ -1,6 +1,7 @@
 ; validator fixture: key_gate's chamber with a crumble floor between the crack (the entrance) and the
 ; capsule; the crumble drops into a corridor below, so it is an exit crumble in the wrong place (BIBLE
 ; 4.4.8: exit crumbles sit beyond the reward): check 8 fails it.
+; @format 2
 ; @route cr 3 keys=SABLE|IX_BRAVE|IX_DEFENSE|IX_DRILL type=D hidden=covered
 ########################################
 ########################################

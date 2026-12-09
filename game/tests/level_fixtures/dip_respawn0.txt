@@ -1,5 +1,6 @@
 ; validator fixture: a teaching dip under a respawn=0 crumble (E4): it stays open once dropped, so a wall kick
 ; leads back out (no soft-lock).
+; @format 2
 ; @def R c respawn=0
 ########################################
 ########################################

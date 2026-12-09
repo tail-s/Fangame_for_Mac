@@ -1,4 +1,5 @@
 ; validator fixture: a capsule in a sealed, covered chamber behind a cracked wall (type D).
+; @format 2
 ; @route brave_2 3 keys=SABLE|IX_BRAVE|IX_DEFENSE|IX_DRILL type=D hidden=covered
 ########################################
 ########################################

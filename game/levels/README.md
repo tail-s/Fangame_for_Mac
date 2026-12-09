@@ -37,6 +37,12 @@ note that it is a format 1 (legacy) map. A map without `; @format 2` that uses a
 redesign syntax (`@def`, `;F|`, `;B|`, or a glyph of `- A [ ] * s y r j = W`) is an
 error even in format 1: it is a new map that forgot the header.
 
+The level validator (`godot --headless --path game -s res://tools/validate_levels.gd
+[-- <stage id | file.txt> ...]`, BIBLE section 4) reads the glyphs as this file defines
+them (`tools/levels/glyphs.gd` takes its glyph set and `@def` keys from `map_format.gd`,
+and `tests/level_validator_test.gd` compares its roles with `level.gd`), and its check 0
+runs this lint on both layouts.
+
 Authoring rules the lint enforces in format 2: no blank or ragged rows, no trailing
 whitespace, header lines at column 0, every glyph fixed or bound, one role per glyph,
 no digit other than the capsules `1`-`8` and none in training or Eden, overlay lines
@@ -66,7 +72,7 @@ counts as solid).
 | `back` | `auto` (default in format 2) or `off`: the automatic back wall |
 | `trim` | theme of the atlas for `=` and `&` cover (default `trim`, riveted girders) |
 | `sky_floor` | last row that may be exterior sky (default 27) |
-| `route`, `shortcut`, `exam`, `beam`, `lethal_budget`, `checkpoint_gap` | read by the validator (BIBLE section 4); the engine ignores them |
+| `route`, `shortcut`, `exam`, `beam`, `lethal_budget`, `checkpoint_gap` | read by the validator (`tools/validate_levels.gd`, BIBLE section 4); the engine ignores them |
 
 Requirements: `bosses:N`, `cleared:<stage id>`, `+eclipse` / `+fragment`, joined with `+`.
 Cross-stage rule: nothing may exist only in the *before* layout (a boss clear must never

@@ -1,5 +1,6 @@
 ; validator fixture: a type D chamber declared covered whose cover hides only the capsule's half: the bare
 ; half (7-11, 8-10) is in view of the route, so check 4 fails (cover is no wall of the room).
+; @format 2
 ; @route half 3 keys=SABLE|IX_BRAVE|IX_DEFENSE|IX_DRILL type=D hidden=covered
 ########################################
 ########################################

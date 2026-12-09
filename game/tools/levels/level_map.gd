@@ -1,14 +1,22 @@
 extends RefCounted
 ## A stage file as the level validator reads it: grid rows, `;F|` / `;B|` overlay lines,
-## header keys (today's and the bible's section 3 / 4.2 declarations), a strict lint,
-## and resolved layouts (BEFORE / AFTER `@alt`, `@def` bases and parameters, cover).
-## Syntax reference: levels/README.md (today) and refs/levels/BIBLE.md sections 3-4.
+## header keys (the engine's and the bible's section 4.2 declarations), a lint, and
+## resolved layouts (BEFORE / AFTER `@alt`, `@def` bases and parameters, cover).
+## Syntax reference: levels/README.md (what the engine builds) and refs/levels/BIBLE.md
+## sections 3-4. Like the engine (map_format.gd), a `; @format 2` map's syntax problems
+## are errors and an older map's are warnings, unless it uses redesign syntax (a new map
+## that forgot the header). Declaration problems (`@route`, `@shortcut`, `@exam`,
+## `@beam`, `@crawl`) are errors in either format: they are the validator's own input.
 
 const Glyphs = preload("res://tools/levels/glyphs.gd")
 
 var path := ""
 var id := ""
 var meta := {}
+## The file as read (check 0 hands it to the engine's own lint).
+var source := ""
+## 1 (legacy) or 2 (`; @format 2`), as map_format.gd reads it.
+var format := 1
 ## Map rows exactly as written (trailing CR removed).
 var rows := PackedStringArray()
 ## 1-based file line of each map row.
@@ -30,6 +38,8 @@ var crawls: Array = []
 var changes: Array = []
 ## [{severity: "error"|"warning", line, msg}]
 var lint: Array = []
+## Indices of lint lines that are declaration problems (never demoted in format 1).
+var _decl := {}
 
 
 static func load_file(p: String):
@@ -54,6 +64,12 @@ func _warn(line: int, msg: String) -> void:
 	lint.append({"severity": "warning", "line": line, "msg": msg})
 
 
+## A problem in a validator declaration: an error in every format.
+func _decl_err(line: int, msg: String) -> void:
+	_decl[lint.size()] = true
+	_err(line, msg)
+
+
 func errors() -> Array:
 	return lint.filter(func(l): return l.severity == "error")
 
@@ -61,6 +77,7 @@ func errors() -> Array:
 # --- parsing --------------------------------------------------------------------------------
 
 func parse(text: String) -> void:
+	source = text
 	var lines := text.split("\n")
 	var last_kind := ""   # "row", "overlay", "header", "comment", "blank"
 	var seen_row := false
@@ -128,7 +145,10 @@ func parse(text: String) -> void:
 	for r in rows:
 		width = maxi(width, r.length())
 	id = meta.get("id", "")
+	var fmt := str(meta.get("format", "1"))
+	format = int(fmt) if fmt.is_valid_int() else 1
 	_lint_rows()
+	_legacy_severity()
 
 
 func _header(body: String, ln: int) -> void:
@@ -183,7 +203,7 @@ func _header(body: String, ln: int) -> void:
 		"crawl":
 			var rect = _rect(value)
 			if rect == null:
-				_err(ln, "@crawl needs <c0,r0>-<c1,r1>")
+				_decl_err(ln, "@crawl needs <c0,r0>-<c1,r1>")
 			else:
 				crawls.append(rect)
 		_:
@@ -239,30 +259,30 @@ func _parse_route(value: String, ln: int) -> Dictionary:
 	var r := {"line": ln, "name": "", "target": "", "keys": [], "keys_text": "", "type": "", "hidden": "",
 			"exit": "walk", "ok": false}
 	if w.size() < 3:
-		_err(ln, "@route needs <name> <target> keys=<expr>")
+		_decl_err(ln, "@route needs <name> <target> keys=<expr>")
 		return r
 	r.name = w[0]
 	r.target = w[1]
 	var kv := _kv(w, 2)
 	if not kv.has("keys"):
-		_err(ln, "@route %s has no keys=" % r.name)
+		_decl_err(ln, "@route %s has no keys=" % r.name)
 		return r
 	r.keys_text = kv.keys
 	var parsed = parse_keys(kv.keys)
 	if parsed is String:
-		_err(ln, "@route %s keys: %s" % [r.name, parsed])
+		_decl_err(ln, "@route %s keys: %s" % [r.name, parsed])
 		return r
 	r.keys = parsed
 	r.type = kv.get("type", "")
 	r.hidden = kv.get("hidden", "")
 	if r.hidden != "" and not r.hidden in ["covered", "teased", "open"]:
-		_err(ln, "@route %s hidden= must be covered, teased or open" % r.name)
+		_decl_err(ln, "@route %s hidden= must be covered, teased or open" % r.name)
 	r.exit = kv.get("exit", "walk")
 	if not r.exit in ["walk", "lethal"]:
-		_err(ln, "@route %s exit= must be walk or lethal" % r.name)
+		_decl_err(ln, "@route %s exit= must be walk or lethal" % r.name)
 	for letter in r.type.split("+", false):
 		if not letter in ["A", "B", "D", "E", "F", "G", "H", "I", "J", "K", "T"]:
-			_err(ln, "@route %s type '%s' is not in the section 5 taxonomy" % [r.name, letter])
+			_decl_err(ln, "@route %s type '%s' is not in the section 5 taxonomy" % [r.name, letter])
 	r.ok = true
 	return r
 
@@ -298,17 +318,17 @@ func _parse_shortcut(value: String, ln: int) -> Dictionary:
 	var s := {"line": ln, "name": w[0] if w.size() > 0 else "", "groups": [], "near": null, "skip": [], "ok": false}
 	var kv := _kv(w, 1)
 	if not kv.has("groups") or not kv.has("near") or not kv.has("skip"):
-		_err(ln, "@shortcut needs groups=, near= and skip=")
+		_decl_err(ln, "@shortcut needs groups=, near= and skip=")
 		return s
 	s.groups = Array(kv.groups.split(",", false))
 	s.near = cell_of(kv.near)
 	if s.near == null:
-		_err(ln, "@shortcut near= is not <col,row>")
+		_decl_err(ln, "@shortcut near= is not <col,row>")
 		return s
 	for part in kv.skip.split(";", false):
 		var rr = _rect(part)
 		if rr == null:
-			_err(ln, "@shortcut skip part '%s' is not <c0,r0>-<c1,r1>" % part)
+			_decl_err(ln, "@shortcut skip part '%s' is not <c0,r0>-<c1,r1>" % part)
 			return s
 		s.skip.append(rr)
 	s.ok = true
@@ -321,16 +341,16 @@ func _parse_exam(value: String, ln: int) -> Dictionary:
 			"entry": null, "via": [], "ok": false}
 	var kv := _kv(w, 2)
 	if not kv.has("entry") or not kv.has("via"):
-		_err(ln, "@exam needs <name> <target> entry= via=")
+		_decl_err(ln, "@exam needs <name> <target> entry= via=")
 		return e
 	e.entry = cell_of(kv.entry)
 	if e.entry == null:
-		_err(ln, "@exam entry= is not <col,row>")
+		_decl_err(ln, "@exam entry= is not <col,row>")
 		return e
 	for part in kv.via.split(";", false):
 		var rr = _rect(part)
 		if rr == null:
-			_err(ln, "@exam via part '%s' is not <c0,r0>-<c1,r1> (name the cells, not the girders)" % part)
+			_decl_err(ln, "@exam via part '%s' is not <c0,r0>-<c1,r1> (name the cells, not the girders)" % part)
 			return e
 		e.via.append(rr)
 	e.ok = true
@@ -341,22 +361,22 @@ func _parse_beam(value: String, ln: int) -> Dictionary:
 	var w := value.split(" ", false)
 	var b := {"line": ln, "emitter": null, "mirrors": [], "ok": false}
 	if w.size() < 2:
-		_err(ln, "@beam needs <emitter col,row> mirrors=<col,row><glyph>[;...]")
+		_decl_err(ln, "@beam needs <emitter col,row> mirrors=<col,row><glyph>[;...]")
 		return b
 	b.emitter = cell_of(w[0])
 	var kv := _kv(w, 1)
 	if b.emitter == null or not kv.has("mirrors"):
-		_err(ln, "@beam needs <emitter col,row> mirrors=")
+		_decl_err(ln, "@beam needs <emitter col,row> mirrors=")
 		return b
 	for part in kv.mirrors.split(";", false):
 		var p: String = part.strip_edges()
 		if p.length() < 4:
-			_err(ln, "@beam mirror '%s' is not <col,row><glyph>" % p)
+			_decl_err(ln, "@beam mirror '%s' is not <col,row><glyph>" % p)
 			return b
 		var g := p.substr(p.length() - 1)
 		var c = cell_of(p.substr(0, p.length() - 1))
 		if c == null or not g in ["/", "\\"]:
-			_err(ln, "@beam mirror '%s' is not <col,row></ or \\>" % p)
+			_decl_err(ln, "@beam mirror '%s' is not <col,row></ or \\>" % p)
 			return b
 		b.mirrors.append([c, g])
 	b.ok = true
@@ -377,7 +397,7 @@ func _lint_rows() -> void:
 		bound[g] = "def"
 	var training_or_eden: bool = id in ["training", "final_eden_core"]
 	var unknown := {}
-	var extensions := {}
+	var stand_ins := {}
 	for y in rows.size():
 		var r: String = rows[y]
 		var ln: int = row_lines[y]
@@ -395,8 +415,8 @@ func _lint_rows() -> void:
 			elif training_or_eden and Glyphs.CAPSULE_HALF.has(g):
 				_err(ln, "(%d,%d): capsule digit in %s (none allowed)" % [x, y, id])
 			if Glyphs.is_fixed(g):
-				if Glyphs.is_extension(g):
-					extensions[g] = true
+				if Glyphs.STAND_INS.has(g):
+					stand_ins[g] = true
 				continue
 			if not bound.has(g) and not unknown.has(g):
 				unknown[g] = true
@@ -410,12 +430,38 @@ func _lint_rows() -> void:
 		for k in (back_rows[y] as String).length():
 			if back_rows[y][k] == "_" and y > int(meta.get("sky_floor", "27")):
 				_err(row_lines[y] + 1, "(%d,%d): window '_' below @sky_floor" % [k, y])
-	for g in extensions:
-		_warn(0, "glyph '%s' needs engine extension %s (validated as specified)" % [g, Glyphs.EXTENSION.get(g, "?")])
+	for g in stand_ins:
+		_warn(0, "glyph '%s': %s (validated as specified)" % [g, Glyphs.STAND_INS[g]])
+
+
+## map_format.gd's rule: a format 1 (legacy) map's syntax problems are warnings, unless
+## it uses redesign syntax (`@def`, `;F|`, `;B|` or a redesign glyph), which makes it a
+## new map that forgot `; @format 2`: then they stay errors, and that is one more.
+func _legacy_severity() -> void:
+	if format >= 2:
+		return
+	var used := []
 	if not defs.is_empty():
-		_warn(0, "@def needs engine extension E4 (validated as specified)")
+		used.append("@def")
 	if not cover_rows.is_empty():
-		_warn(0, ";F| cover needs engine extension E3 (validated as specified)")
+		used.append(";F|")
+	if not back_rows.is_empty():
+		used.append(";B|")
+	var glyphs := ""
+	for r in rows:
+		glyphs += r
+	for a in alts:
+		glyphs += a.before + a.after
+	for ch in Glyphs.MapFormat.NEW_GLYPHS:
+		if glyphs.contains(ch):
+			used.append("'%s'" % ch)
+	if not used.is_empty():
+		_err(0, "a format 1 map uses redesign syntax (%s): start it with '; @format 2'" % ", ".join(used))
+		return
+	for i in lint.size():
+		if lint[i].severity == "error" and not _decl.has(i):
+			lint[i].severity = "warning"
+			lint[i].msg += " (format 1: a warning)"
 
 
 # --- layouts ---------------------------------------------------------------------------------

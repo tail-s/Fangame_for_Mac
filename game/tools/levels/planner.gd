@@ -45,6 +45,11 @@ extends RefCounted
 
 const Glyphs = preload("res://tools/levels/glyphs.gd")
 const Physics = preload("res://tools/levels/physics.gd")
+## Engine defaults and tables the planner reads (an undefined mover's amplitude, a
+## crumble's shake and respawn, the cells a flyer's patrol stops at).
+const Mover = preload("res://scripts/level/mover.gd")
+const Crumble = preload("res://scripts/level/crumble_block.gd")
+const Level = preload("res://scripts/level/level.gd")
 
 const T := 16
 const RISE := 0
@@ -70,13 +75,14 @@ var crumble_of := PackedInt32Array()
 var switches := {}
 var gates := {}
 var persist_groups := {}
-## Mover runs: [{cells: [Vector2i], sweep: [Vector2i], axis: "x"|"y", amp: int}]
+## Mover runs: [{cells: [Vector2i], sweep: [Vector2i], axis: "x"|"y", amp: float tiles}]
 var movers: Array = []
 var lift_runs: Array = []   # [{x, top, bottom}]
 var lift_of := PackedInt32Array()
 var walkers: Array = []
+var flyers: Array = []
 var enemy_cells: Array = []
-## Patrol cell -> the walker spawn that patrols it (messages name the spawn).
+## Patrol cell -> the walker / flyer spawn that patrols it (messages name the spawn).
 var patrol_of := {}
 var hazard_cells: Array = []
 var marks := {}   # glyph -> [Vector2i]
@@ -199,8 +205,12 @@ func _analyse() -> void:
 				while x < W and g(x, y) == "c" and lay.defglyph.get(Vector2i(x, y), "c") == dg:
 					x += 1
 				var pr: Dictionary = lay.p(x0, y)
-				var run := {"rect": Rect2i(x0, y, x - x0, 1), "respawn": float(pr.get("respawn", "4.0")),
-						"delay": float(pr.get("delay", str(metrics.get("measured", {}).get("crumble_fall_s", 0.52))))}
+				# Measured: the default run falls `crumble_fall_s` after the first touch, a
+				# little before its shake time (crumble_block.gd SHAKE); a `delay=` run is
+				# taken to fall that much early too.
+				var fall := float(metrics.get("measured", {}).get("crumble_fall_s", Crumble.SHAKE))
+				var run := {"rect": Rect2i(x0, y, x - x0, 1), "respawn": float(pr.get("respawn", str(Crumble.RESPAWN))),
+						"delay": float(pr.get("delay", str(Crumble.SHAKE))) - (Crumble.SHAKE - fall)}
 				for xx in range(x0, x):
 					crumble_of[idx(xx, y)] = crumbles.size()
 				crumbles.append(run)
@@ -218,16 +228,18 @@ func _analyse() -> void:
 					x += 1
 				var pr: Dictionary = lay.p(x0, y)
 				var axis: String = pr.get("axis", "x" if gg == "m" else "y")
-				var amp := int(round(float(pr.get("amp", "3"))))
+				var amp := float(pr.get("amp", str(Mover.AMPLITUDE / T)))
 				var cells := []
 				var sweep := []
 				for xx in range(x0, x):
 					cells.append(Vector2i(xx, y))
+				# Every cell the run's rect touches while it moves +-amp: level.gd
+				# mover_sweeps() / _cells_of (a half-tile amp reaches into the next cell).
 				if axis == "x":
-					for xx in range(x0 - amp, x + amp):
+					for xx in range(floori(x0 - amp + 0.001), ceili(x + amp - 0.001)):
 						sweep.append(Vector2i(xx, y))
 				else:
-					for yy in range(y - amp, y + amp + 1):
+					for yy in range(floori(y - amp + 0.001), ceili(y + 1 + amp - 0.001)):
 						for xx in range(x0, x):
 							sweep.append(Vector2i(xx, yy))
 				movers.append({"cells": cells, "sweep": sweep, "axis": axis, "amp": amp, "glyph": dg})
@@ -247,17 +259,21 @@ func _analyse() -> void:
 					if pr.get("persist", "0") == "1":
 						persist_groups[grp] = true
 				"g":
-					if pr.has("group"):
-						var grp: String = pr.group
+					var grp := gate_group(x, y)
+					if grp != "":
 						if not gates.has(grp):
 							gates[grp] = []
 						gates[grp].append(Vector2i(x, y))
 						if pr.get("persist", "0") == "1":
 							persist_groups[grp] = true
-				"w":
+				"w", "j":
+					# 'j' (E10 hopper) is a walker in the engine until E10 lands.
 					walkers.append(Vector2i(x, y))
 					enemy_cells.append(Vector2i(x, y))
-				"t", "y", "r", "j":
+				"y":
+					flyers.append(Vector2i(x, y))
+					enemy_cells.append(Vector2i(x, y))
+				"t", "r":
 					enemy_cells.append(Vector2i(x, y))
 				">", "<", "v", "u", "e":
 					hazard_cells.append(Vector2i(x, y))
@@ -278,6 +294,15 @@ func _analyse() -> void:
 				lift_runs.append({"x": x, "top": y0, "bottom": y - 1})
 			else:
 				y += 1
+	# Flyers patrol up to 3 cells each way along their row (level.gd _flyer_span).
+	for fc in flyers:
+		for dir in [-1, 1]:
+			for k in range(1, 4):
+				var c := Vector2i(fc.x + dir * k, fc.y)
+				if not _flyer_free(c.x, c.y):
+					break
+				enemy_cells.append(c)
+				patrol_of[c] = fc
 	# Walker patrols count as strike sources along their floor run.
 	for wc in walkers:
 		var r: int = wc.y
@@ -287,6 +312,24 @@ func _analyse() -> void:
 				xx += dir
 				enemy_cells.append(Vector2i(xx, r))
 				patrol_of[Vector2i(xx, r)] = wc
+
+
+## A cell a flyer's patrol may cross (level.gd _flyer_span): not solid, not a beam stop
+## (crack, door, crumble, mover home), no gate, no fake tile, no cover.
+func _flyer_free(x: int, y: int) -> bool:
+	if not inside(x, y) or lay.covered(x, y):
+		return false
+	var gg := g(x, y)
+	return not Glyphs.role(gg) in ["solid", "gate"] and not gg in Level.BEAM_STOPS and gg != "f"
+
+
+## The switch group of the gate at (x, y), "" for a sealed one. As in level.gd: a plain
+## 'g' never opens (an `@alt` target); a `@def` of 'g' opens with its `group=`, group a
+## when it names none.
+func gate_group(x: int, y: int) -> String:
+	if g(x, y) != "g" or not lay.defglyph.has(Vector2i(x, y)):
+		return ""
+	return str(lay.p(x, y).get("group", "a"))
 
 
 func _solidish(x: int, y: int) -> bool:
@@ -329,8 +372,7 @@ func build_grid() -> void:
 						else:
 							blk[i] = 1; std[i] = 1; kick[i] = 1
 				"gate":
-					var pr: Dictionary = lay.p(x, y)
-					var grp: String = pr.get("group", "")
+					var grp := gate_group(x, y)
 					if grp == "" or not open_groups.has(grp):
 						if grp != "" and ghost_groups.has(grp):
 							std[i] = 1; kick[i] = 1

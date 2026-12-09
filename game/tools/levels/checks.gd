@@ -9,6 +9,8 @@ const Planner = preload("res://tools/levels/planner.gd")
 const Physics = preload("res://tools/levels/physics.gd")
 const Config = preload("res://tools/levels/config.gd")
 const Glyphs = preload("res://tools/levels/glyphs.gd")
+## The engine's level builder (check 0 runs its lint).
+const EngineLevel = preload("res://scripts/level/level.gd")
 
 const T := 16
 const VIEW_COLS := 14
@@ -203,7 +205,45 @@ func check_lint() -> void:
 		_add(0, "lint", "fail", "%d lint errors: %s" % [errs.size(), "; ".join(lines)], {"errors": errs})
 	for w in warns:
 		_add(0, "lint", "warn", ("line %d: " % w.line if w.line > 0 else "") + w.msg)
+	if map.format < 2:
+		_add(0, "format", "warn", "format 1 (legacy) map: its syntax problems are warnings, the engine keeps the walkable strip above row 0 (see the roof check) and scan-order laser phases; a redesigned map starts with '; @format 2'")
+	_engine_lint()
 	executed += 1
+
+
+## The engine's own lint (scripts/level/map_format.gd, what tools/level_lint.gd prints) on
+## the BEFORE and AFTER layouts: the validator never passes a map the engine rejects
+## (device phases, spikes and ceiling turrets against their solid, mover sweeps, switch
+## groups, `@def` values, the `@sky_floor` seam, ...).
+func _engine_lint() -> void:
+	if map.source.is_empty():
+		_add(0, "engine lint", "skip", "no map text to hand to the engine")
+		return
+	var layouts := [Callable()]
+	if not all_flags().is_empty():
+		layouts.append(func(_req: String) -> bool: return true)
+	var seen := {}
+	var errs := []
+	var warns := []
+	for cond in layouts:
+		var lv = EngineLevel.new()
+		lv.stage_id = str(map.meta.get("id", ""))
+		lv.condition = cond
+		lv.report_errors = false
+		lv.load_from_text(map.source)
+		for p in lv.lint():
+			if seen.has(p.text):
+				continue
+			seen[p.text] = true
+			(errs if p.error else warns).append(p.text)
+		lv.free()
+	report.lint["engine"] = {"errors": errs, "warnings": warns}
+	if not errs.is_empty():
+		_add(0, "engine lint", "fail", "the engine's lint (map_format.gd) finds %d errors: %s" % [errs.size(), "; ".join(errs.slice(0, 6))], {"errors": errs})
+	elif not warns.is_empty():
+		_add(0, "engine lint", "warn", "the engine's lint (map_format.gd) finds %d warnings: %s" % [warns.size(), "; ".join(warns.slice(0, 6))])
+	else:
+		_add(0, "engine lint", "pass", "the engine's lint (map_format.gd) finds nothing")
 
 
 # --- check 1: required route --------------------------------------------------------------------

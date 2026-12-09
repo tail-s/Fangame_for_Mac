@@ -1,4 +1,5 @@
 ; validator fixture: teased.txt with its cover removed: the fake wall into the reward room is bare (check 4 fails).
+; @format 2
 ; @route brave_1 1 keys=ANY type=A+T hidden=teased
 ############################################
 ############################################

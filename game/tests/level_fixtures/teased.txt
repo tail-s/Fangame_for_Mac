@@ -1,5 +1,6 @@
 ; validator fixture: BIBLE type A + T (teased light-lie, like prism brave_1). The room is seen through panes;
 ; the only way in is a 3-tall fake wall under cover.
+; @format 2
 ; @route brave_1 1 keys=ANY type=A+T hidden=teased
 ############################################
 ############################################

@@ -1,14 +1,17 @@
 extends RefCounted
 ## The ONE place that knows what a map glyph means to the level validator
-## (tools/validate_levels.gd). Today's glyphs (levels/README.md) and the new fixed
-## glyphs of the level bible (refs/levels/BIBLE.md section 3, "Glyph registry") are
-## both listed here; when the engine lands a glyph, only this table changes.
+## (tools/validate_levels.gd). It follows what the engine builds (levels/README.md,
+## scripts/level/map_format.gd and level.gd): the glyph set, the `@def` keys and the
+## overlay alphabets come from the engine's own tables or must equal them, and
+## tests/level_validator_test.gd test_glyphs_match_engine compares the roles below with
+## level.gd (solids, spikes, zones, enemies, beam stops), so the two cannot drift.
 ##
 ## A role is one of:
 ##   air       nothing (also fake 'f', mirrors, markers, pickups, enemies)
 ##   solid     collision for everyone, kickable, standable
 ##   cracked   'x': solid until a breaker opens its merged rectangle
-##   gate      'g': solid; with `@def ... g group=` a switch gate (E6)
+##   gate      'g': plain 'g' is a sealed solid (an `@alt` target); any `@def` of 'g' is a
+##             switch gate of its `group=` (group a when it names none, like level.gd, E6)
 ##   lethal    kills on contact (spikes, kill zone)
 ##   oneway    '-': standable from above, passable upward and downward (E5)
 ##   crumble   'c': standable, falls when stood on, solid from below and the side
@@ -18,6 +21,8 @@ extends RefCounted
 ##   switch    's': fires on body touch (E6)
 ## plus a `kind` tag the checks read (spawn, checkpoint, goal, enemy, capsule, tank,
 ## trigger, door, arena, emitter, electric, ice, mirror, fake).
+
+const MapFormat = preload("res://scripts/level/map_format.gd")
 
 ## glyph -> [role, kind]
 const FIXED := {
@@ -54,33 +59,14 @@ const FIXED := {
 	"K": ["air", "arena"], "Y": ["air", "arena"],
 }
 
-## Glyphs the engine of today (phase 17) builds. Everything else in FIXED is a bible
-## extension; the validator implements its semantics already (the engine is built in
-## parallel) and the report names an extension glyph used before it exists.
-const ENGINE_TODAY := ".#><vuiegx^fo/\\O~z|cmnPCGwt12345678+BbDdKY"
+## Fixed glyphs the engine reads but does not build as the bible specifies yet: glyph ->
+## what it builds instead (levels/README.md "Tiles"). The terrain is the same, so the
+## validator checks such a map as specified and the replay still runs it.
+const STAND_INS := {"j": "E10 hopper is not built yet: the engine spawns a walker"}
 
-## Bible extension that brings each new glyph / header (for the report).
-const EXTENSION := {
-	"=": "E2", "W": "E2", "-": "E5", "A": "E7", "[": "E7", "]": "E7", "*": "E7",
-	"s": "E6", "y": "E8", "r": "E8", "j": "E10",
-}
-
-## `@def <glyph> <base> key=value`: the bases E4 accepts and their keys.
-const DEF_KEYS := {
-	"m": ["axis", "amp", "period", "phase", "look"],
-	"n": ["axis", "amp", "period", "phase", "look"],
-	">": ["dir", "on", "off", "warn", "phase", "reach", "cut"],
-	"<": ["dir", "on", "off", "warn", "phase", "reach", "cut"],
-	"v": ["dir", "on", "off", "warn", "phase", "reach", "cut"],
-	"u": ["dir", "on", "off", "warn", "phase", "reach", "cut"],
-	"o": ["group", "phase"], "O": ["group", "phase"],
-	"e": ["group", "phase", "cut"],
-	"c": ["delay", "respawn"],
-	"w": ["facing"], "t": ["facing"], "y": ["facing"], "r": ["facing"], "j": ["facing"],
-	"s": ["group", "persist"],
-	"g": ["group", "persist"],
-	"+": ["id"],
-}
+## `@def <glyph> <base> key=value`: the bases and keys the engine accepts (E4 plus the
+## engine's `period=` on holograms and `on=` / `off=` / `warn=` on electric floors).
+const DEF_KEYS = MapFormat.DEF_KEYS
 
 ## Overlay line alphabets (separate namespaces, E2 / E3).
 const COVER_GLYPHS := {".": "", "%": "stage", "&": "trim"}
@@ -131,6 +117,3 @@ static func free_list() -> String:
 			out += g
 	return out
 
-
-static func is_extension(g: String) -> bool:
-	return FIXED.has(g) and not ENGINE_TODAY.contains(g)
