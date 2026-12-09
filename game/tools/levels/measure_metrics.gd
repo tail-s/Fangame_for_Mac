@@ -9,8 +9,9 @@ extends SceneTree
 ##
 ## Method (refs/levels/abilities.md): place the player, drive the inputs frame by frame,
 ## record positions / landings / deaths. Searches try every jump-release frame where the
-## bible's question is "can anyone do it". Things that need engine extensions that do
-## not exist yet (E4-E7) are written under "pending" with the bible's model values.
+## bible's question is "can anyone do it". Section 8.1 step 0 items this script does not
+## measure yet are written under "pending" with the bible's model values (the engine
+## builds them since the level engine merged; tests/level_engine_test.gd checks them).
 
 const Level = preload("res://scripts/level/level.gd")
 const Player = preload("res://scripts/player/player.gd")
@@ -904,8 +905,9 @@ func _findings() -> void:
 	out["findings"] = f
 
 
-## Section 8.1 step 0 items that need engine extensions that do not exist yet: the
-## validator uses the bible's numbers for them.
+## Section 8.1 step 0 items this script does not measure yet: the validator uses the
+## bible's numbers for them. ("needs" names the extension that built them; the engine has
+## them all now and tests/level_engine_test.gd checks their behaviour, not these numbers.)
 func _pending() -> void:
 	out["pending"] = {
 		"one_way_wall_probe": {"needs": "E5", "model": "a '-' is standable, passable up and down (drop with down + jump), never a wall face"},
