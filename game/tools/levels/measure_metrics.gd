@@ -4,7 +4,8 @@ extends SceneTree
 ## writes tools/level_metrics.json, which the level validator reads. A re-measure
 ## updates the validator, not its code.
 ##
-##   godot --headless --fixed-fps 60 --path game -s res://tools/levels/measure_metrics.gd [-- --out=<path>]
+##   godot --headless --fixed-fps 60 --path game -s res://tools/levels/measure_metrics.gd \
+##       [-- --out=<path>] [--only=m_lift,m_zones]
 ##
 ## Method (refs/levels/abilities.md): place the player, drive the inputs frame by frame,
 ## record positions / landings / deaths. Searches try every jump-release frame where the
@@ -344,11 +345,12 @@ func m_gaps() -> void:
 	out["tables"]["gaps"] = tab
 
 
-## Feet rise of a held jump from the floor of a zone `d` rows deep (air above).
+## Feet rise of a held jump from the floor of a zone exactly `d` rows deep (air above):
+## rows 24-d..23 are zone, the floor is row 24.
 func zone_jump(glyph: String, d: int) -> float:
 	var rows := []
 	for y in 24:
-		if y >= 22 - d:
+		if y >= 24 - d:
 			rows.append("#" + glyph.repeat(10) + "#")
 		else:
 			rows.append("#" + ".".repeat(10) + "#")
@@ -371,7 +373,7 @@ func zone_jump(glyph: String, d: int) -> float:
 func m_zones() -> void:
 	var water := {}
 	var lowg := {}
-	for d in [1, 2, 3, 4, 6, 8, 10, 12]:
+	for d in [1, 2, 3, 4, 6, 8, 10, 12, 16]:
 		water[str(d)] = await zone_jump("~", d)
 		lowg[str(d)] = await zone_jump("z", d)
 	out.tables["water_jump_px"] = water
@@ -416,19 +418,93 @@ func m_lift() -> void:
 		await physics_frame
 		low = maxf(low, p.position.y)
 	out.measured["lift8_fall_stop_px_above_floor"] = snappedf(40 * T - low, 0.1)
-	# Brave Dive from inside a tall column: does it descend the lift (bible 8.1)?
-	lv = stage(rows)
+	# Fall-through: a body falling into a column of n tiles (from 5 and from 18 rows above
+	# it) either lands on the floor under it or is caught. The adversary may pass every
+	# column no taller than the tallest one fallen through from some height.
+	var through := {}
+	var thru_max := 0
+	for n in [1, 2, 3, 4, 5]:
+		var hit := false
+		for up in [5, 18]:
+			rows = []
+			rows.append("#".repeat(11))
+			for y in range(1, 40):
+				rows.append("#...." + ("|" if y >= 20 and y < 20 + n else ".") + "....#")
+			rows.append("#".repeat(11))
+			lv = stage(rows)
+			p = await player(lv, Vector2i(5, 20 - up))
+			var landed := false
+			for f in 400:
+				await physics_frame
+				if p.is_on_floor() and p.position.y > 39 * T:
+					landed = true
+					break
+			hit = hit or landed
+		through[str(n)] = hit
+		if hit and n == thru_max + 1:
+			thru_max = n
+	out.measured["lift_fall_through"] = through
+	if not out.has("limits"):
+		out["limits"] = {}
+	out.limits["lift_fall_through_max_tiles"] = thru_max
+	# Brave Dive from inside a tall column (bible 8.1 step 0): the dive is a special
+	# (State.SPECIAL skips _process_move, so the updraft does not act on it). It counts as
+	# descending when the dive itself reaches the floor under the column; the deepest feet
+	# are taken while the special runs (afterwards the updraft lifts the body again).
+	lv = stage(rows_lift_dive())
 	p = await player(lv, Vector2i(5, 2), ["ix"], "brave")
-	for f in 60:
+	var ride := 0
+	while ride < 240 and not (lv.zone_at(p.position - Vector2(0, 13)) == "lift" and p.velocity.y < 0.0):
+		await physics_frame
+		ride += 1
+	for f in 20:
+		await physics_frame
+	var feet_at_press: float = p.position.y
+	p.set_core(100.0)
+	p.in_special = true
+	await physics_frame
+	p.in_special = false
+	var deepest: float = p.position.y
+	var floor_in_dive := false
+	for f in 120:
+		await physics_frame
+		if p.state != Player.State.SPECIAL:
+			break
+		deepest = maxf(deepest, p.position.y)
+		if p.is_on_floor() and p.position.y > 39 * T:
+			floor_in_dive = true
+	out.measured["brave_dive_from_feet_px"] = snappedf(feet_at_press, 0.1)
+	# And then out: the same dive with a direction held from the press on. Does the body
+	# end on the floor beside the column (a step out before the updraft takes it back)?
+	lv = stage(rows_lift_dive())
+	p = await player(lv, Vector2i(5, 2), ["ix"], "brave")
+	ride = 0
+	while ride < 240 and not (lv.zone_at(p.position - Vector2(0, 13)) == "lift" and p.velocity.y < 0.0):
+		await physics_frame
+		ride += 1
+	for f in 20:
 		await physics_frame
 	p.set_core(100.0)
 	p.in_special = true
 	await physics_frame
 	p.in_special = false
-	for f in 90:
+	p.in_dir = 1
+	for f in 150:
 		await physics_frame
-		low = maxf(low, p.position.y)
-	out.measured["brave_dive_descends_lift"] = p.is_on_floor() and p.position.y > 39 * T
+	var outside: bool = p.is_on_floor() and p.position.y > 39 * T and lv.zone_at(p.position - Vector2(0, 13)) != "lift"
+	clear(p)
+	out.measured["brave_dive_steps_out"] = outside
+	out.measured["brave_dive_deepest_feet_px"] = snappedf(deepest, 0.1)
+	out.measured["brave_dive_descends_lift"] = floor_in_dive
+
+
+## A 40-row shaft whose rows 10-39 are a 30-tile updraft over a solid floor (row 40).
+func rows_lift_dive() -> Array:
+	var rows := []
+	for y in 40:
+		rows.append("#....|....#" if y >= 10 else "#.........#")
+	rows.append("###########")
+	return rows
 
 
 func m_crumble() -> void:
@@ -564,11 +640,11 @@ func m_abilities() -> void:
 			await physics_frame
 			top = minf(top, p.position.y)
 		ab["dive_rise_air_px" if from_air else "dive_rise_floor_px"] = snappedf(y0 - top, 0.1)
-	# ECHO crawler: jump on land and from a 3-deep pool floor (8.1 step 0).
+	# ECHO crawler: jump on land and from a 3-deep pool floor (8.1 step 0): rows 21-23.
 	for glyph in [".", "~"]:
 		var rows := []
 		for y in 24:
-			rows.append("#" + (glyph if y >= 20 else ".").repeat(10) + "#")
+			rows.append("#" + (glyph if y >= 21 else ".").repeat(10) + "#")
 		rows.append("#".repeat(12))
 		var lv = stage(rows)
 		var p = await player(lv, Vector2i(5, 23), ["echo"])
@@ -691,6 +767,11 @@ func _run() -> void:
 		out["tables"] = {}
 	_constants()
 	var steps := [m_speeds, m_jump, m_kick, m_zones, m_lift, m_crumble, m_abilities, m_shots, m_breakers, m_gaps]
+	# --only=m_lift,m_zones re-runs some steps and keeps the rest of the file.
+	for a in args:
+		if a.begins_with("--only="):
+			var names: PackedStringArray = a.substr(7).split(",")
+			steps = steps.filter(func(c): return names.has(c.get_method()))
 	for s in steps:
 		var t0 := Time.get_ticks_msec()
 		await s.call()
@@ -811,7 +892,10 @@ func _findings() -> void:
 	if g.has("ceil3_echo_dash_hover"):
 		f.append("ECHO dash jump + hover under a 3-tile ceiling: %s tiles (bible band 8-12)" % str(g.ceil3_echo_dash_hover))
 	if not m.get("brave_dive_descends_lift", true):
-		f.append("Brave Dive does not descend a lift column (bible 4.3 IX_BRAVE assumes it does): BASIC_MIN uses the measurement, BASIC_MAX keeps the dive as an option next to the lift's catch")
+		f.append("Brave Dive did not reach the floor under a 30-tile updraft (bible 4.3: it descends lifts); BASIC_MIN + IX_BRAVE gets no dive edge")
+	var ft: Dictionary = m.get("lift_fall_through", {})
+	if not ft.is_empty() and int(out.limits.get("lift_fall_through_max_tiles", 0)) >= 4:
+		f.append("a falling body passes lift columns of up to %d tiles (%s); the bible says columns of 4+ tiles cannot be descended" % [int(out.limits.lift_fall_through_max_tiles), str(ft)])
 	if g.has("open_ix_walk") and g.has("open_ix_dash"):
 		f.append("tables.gaps open_* are spike strips on a flat floor: walking %s, dash %s tiles (bible section 2 says 4 and 10 for a pit onto a slab); the planner integrates its own pit arcs, these rows only bracket it" % [str(g.open_ix_walk), str(g.open_ix_dash)])
 	var plug: Dictionary = out.get("ceiling_plug_measured", {})
@@ -832,6 +916,12 @@ func _pending() -> void:
 		"wall_spike_knockback": {"needs": "E7", "model": "'[' / ']' strips kill; a strip must end 96 px above floors within 1 tile of its wall"},
 		"dash_kick_below_spike_strip": {"needs": "E7", "model": "a kick from under a strip rises 57.75 px; contacts inside a strip cell are lethal"},
 		"kill_zone": {"needs": "E7 + F1", "model": "'*' kills on contact at any speed and during specials"},
+	}
+	# Where each planner limit comes from (only the fall-through is measured here).
+	out["limits_source"] = {
+		"lip_max_passable_tiles": "bible section 2 value (abilities.md: 2/616 expert attempts pass a 4-tile lip, 0/616 a 5-tile one); not re-measured by this script",
+		"lift_fall_through_max_tiles": "measured (m_lift: tallest column a falling body lands under, from 5 and 18 rows up)",
+		"min_allowance_px": "BASIC_MIN model margin (edge-to-edge take-off slack), not a measurement",
 	}
 	out["design_limits"] = out.get("design_limits", {
 		"walked_min_rows": 3, "required_min_rows": 4, "gap_same": 7, "gap_drop2": 8, "gap_ceiling3": 3,

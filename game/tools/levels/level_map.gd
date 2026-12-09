@@ -78,7 +78,7 @@ func parse(text: String) -> void:
 			var table: Dictionary = Glyphs.COVER_GLYPHS if raw[1] == "F" else Glyphs.BACK_GLYPHS
 			for k in body.length():
 				if not table.has(body[k]):
-					_err(ln, "overlay glyph '%s' at column %d is not in the %s alphabet" % [body[k], k, "cover" if raw[1] == "F" else "back"])
+					_err(ln, "(%d,%d): overlay glyph '%s' is not in the %s alphabet" % [k, target, body[k], "cover" if raw[1] == "F" else "back"])
 			if raw[1] == "F":
 				if cover_rows.has(target):
 					_err(ln, "second ;F| line for map row %d" % target)
@@ -388,19 +388,19 @@ func _lint_rows() -> void:
 		for x in r.length():
 			var g := r[x]
 			if g == " " or g == "\t":
-				_err(ln, "row %d column %d: whitespace in the grid" % [y, x])
+				_err(ln, "(%d,%d): whitespace in the grid" % [x, y])
 				continue
 			if g in ["0", "9"]:
-				_err(ln, "row %d column %d: digit '%s' is no capsule" % [y, x, g])
+				_err(ln, "(%d,%d): digit '%s' is no capsule" % [x, y, g])
 			elif training_or_eden and Glyphs.CAPSULE_HALF.has(g):
-				_err(ln, "row %d column %d: capsule digit in %s (none allowed)" % [y, x, id])
+				_err(ln, "(%d,%d): capsule digit in %s (none allowed)" % [x, y, id])
 			if Glyphs.is_fixed(g):
 				if Glyphs.is_extension(g):
 					extensions[g] = true
 				continue
 			if not bound.has(g) and not unknown.has(g):
 				unknown[g] = true
-				_err(ln, "row %d column %d: glyph '%s' is not fixed and has no @alt / @def binding (the engine draws it as air)" % [y, x, g])
+				_err(ln, "(%d,%d): glyph '%s' is not fixed and has no @alt / @def binding (the engine draws it as air)" % [x, y, g])
 	for y in cover_rows:
 		if (cover_rows[y] as String).length() > width:
 			_err(row_lines[y] + 1, "cover overlay wider than the map")
@@ -409,7 +409,7 @@ func _lint_rows() -> void:
 			_err(row_lines[y] + 1, "back overlay wider than the map")
 		for k in (back_rows[y] as String).length():
 			if back_rows[y][k] == "_" and y > int(meta.get("sky_floor", "27")):
-				_err(row_lines[y] + 1, "window '_' below @sky_floor at column %d" % k)
+				_err(row_lines[y] + 1, "(%d,%d): window '_' below @sky_floor" % [k, y])
 	for g in extensions:
 		_warn(0, "glyph '%s' needs engine extension %s (validated as specified)" % [g, Glyphs.EXTENSION.get(g, "?")])
 	if not defs.is_empty():

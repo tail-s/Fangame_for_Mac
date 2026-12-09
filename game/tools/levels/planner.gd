@@ -31,6 +31,14 @@ extends RefCounted
 ## from itself; every lift column ends a BASIC_MIN arc, and a falling body is caught only
 ## if the updraft stops it before its centre leaves the column (or on the column's floor)
 ## and nothing lethal lies in that sink.
+##
+## Lifts are one-way up (BIBLE 2: columns of 4+ tiles cannot be descended): a lift node is
+## a body riding one run that entered it at a given row, and it leaves at that row or
+## above; inside an updraft no move goes down (a body that leaves the column and comes
+## back from the side is caught again where it re-enters). Descents: BASIC_MAX falls
+## through columns up to the measured fall-through height and dives through any column
+## with Brave; BASIC_MIN + IX_BRAVE has a straight-down dive edge from the lift node to
+## the column's floor (measured: the dive ignores the updraft).
 ## BASIC_MAX uses the generous side of every approximation (the adversary of checks 3,
 ## 5, 13); BASIC_MIN the conservative side plus margins (required routes, check 1-2),
 ## and the replay harness confirms its routes on the real player.gd.
@@ -514,6 +522,9 @@ func flood(l: Dictionary, pr: Dictionary, trace := false) -> Dictionary:
 	var allowance: float = pr.allowance
 	var feet0: int = l.feet0
 	var own_lift: int = l.get("own_lift", -1)
+	# The row a lift launch leaves its own column from (feet row of the body slot).
+	var own_row: int = l.get("own_row", H)
+	var run_own: Dictionary = lift_runs[own_lift] if own_lift >= 0 else {}
 	var thru: Dictionary = l.get("pass", {})
 	var ft: PackedInt32Array = ftop[mode]
 	var lip_max: int = pr.lip_max
@@ -633,14 +644,19 @@ func flood(l: Dictionary, pr: Dictionary, trace := false) -> Dictionary:
 				touch_list.append(ci)
 				if mode == NORMAL and y >= 1:
 					touch_list.append(ci - W)
-			# Lift: the updraft takes over (unless it is our own). BASIC_MAX: a falling body
-			# may also pass a short column, or a Brave Dive cut through any column (both are
-			# options, never forced). BASIC_MIN: every column ends the arc; a falling body is
-			# caught only if the updraft stops it before its centre leaves the column.
+			# Lift: the updraft takes over. BASIC_MAX: a falling body may also pass a short
+			# column, or a Brave Dive cut through any column (both are options, never forced).
+			# BASIC_MIN: every column ends the arc; a falling body is caught only if the
+			# updraft stops it before its centre leaves the column. A launch from a lift rides
+			# its own column freely at and above the row it leaves from; below that row the
+			# column catches it again (an updraft is never descended by falling in it: a
+			# vertical move down its own column is not expanded, see below, so only a body
+			# that left the column and came back from the side gets here).
+			var lift_hold := false
 			if zone[ci] == 3 or (mode == NORMAL and y >= 1 and zone[ci - W] == 3):
 				var lrow := y if zone[ci] == 3 else y - 1
 				var lid := lift_of[idx(x, lrow)]
-				if lid != own_lift:
+				if lid != own_lift or y > own_row:
 					var run: Dictionary = lift_runs[lid]
 					var caught := true
 					if not maxk and phase == FALL:
@@ -658,10 +674,14 @@ func flood(l: Dictionary, pr: Dictionary, trace := false) -> Dictionary:
 								caught = false
 					if caught and (not out_lift.has(lid) or out_lift[lid][0].y < y):
 						out_lift[lid] = [Vector2i(x, y), srcid]
-					var short: bool = run.bottom - run.top + 1 <= fall_through
-					if not (maxk and phase == FALL and (short or pr.dive)):
+					if not _lift_pass(run, maxk, phase, pr, fall_through):
 						continue
-			var is_stand := y + 1 < H and std[ci + W] == 1 and not (has_thru and thru.has(ci + W))
+				elif not _lift_pass(run_own, maxk, phase, pr, fall_through):
+					# Riding its own column: the updraft holds the body (no move down).
+					lift_hold = true
+			# The foot of an updraft is no landing (it lifts the body): a dive or fall-through
+			# that reaches it was recorded as a lift entry above.
+			var is_stand := y + 1 < H and std[ci + W] == 1 and not (has_thru and thru.has(ci + W)) and lift_at(mode, x, y) < 0
 			# A launch's own cells (steps 0, no rise yet) can still be walked off.
 			var at_source := steps == 0 and A == 0 and src_cells.has(ci)
 			if is_stand and not at_source:
@@ -729,6 +749,8 @@ func flood(l: Dictionary, pr: Dictionary, trace := false) -> Dictionary:
 				if vert:
 					ny = y - 1 if phase == RISE else y + 1
 					if ny < 0 or ny >= H:
+						continue
+					if lift_hold and phase == FALL:
 						continue
 				var nx: int = x + dxs
 				if nx < 0 or nx >= W:
@@ -833,6 +855,26 @@ func flood(l: Dictionary, pr: Dictionary, trace := false) -> Dictionary:
 	return res
 
 
+## A falling body passes lift column `run` instead of being caught: BASIC_MAX only, a
+## column no taller than the measured fall-through or a Brave Dive (an option, never
+## forced). BASIC_MIN dives by the explicit straight-down edge of the lift node (reach()).
+func _lift_pass(run: Dictionary, maxk: bool, phase: int, pr: Dictionary, fall_through: int) -> bool:
+	if not maxk or phase != FALL:
+		return false
+	return run.bottom - run.top + 1 <= fall_through or pr.dive
+
+
+## Feet row of the floor a Brave Dive from row `row` of lift column x lands on (straight
+## down, through the updraft), or -1 when it ends in something lethal or off the map.
+func _dive_landing(x: int, row: int, mode: int) -> int:
+	for y in range(row, H):
+		if not slot_ok(mode, x, y) or leth[idx(x, y)] == 1:
+			return -1
+		if stand(mode, x, y):
+			return y
+	return -1
+
+
 ## Earliest time the feet reach height h on the way up (BASIC_MIN clock): the full-hold
 ## jump table, above its apex Boost flight from the apex (the conservative order).
 func _up(up_t: PackedFloat32Array, apex_t: PackedFloat32Array, h: int, jmax: int, flight: float) -> float:
@@ -934,6 +976,18 @@ var seg_of := [PackedInt32Array(), PackedInt32Array()]
 var seg_cells := [[], []]
 
 
+## The lift run a body in slot (x, y) is inside (feet or head row in an updraft), or -1.
+func lift_at(mode: int, x: int, y: int) -> int:
+	if not inside(x, y):
+		return -1
+	if zone[idx(x, y)] == 3:
+		return lift_of[idx(x, y)]
+	if mode == NORMAL and y >= 1 and zone[idx(x, y - 1)] == 3:
+		return lift_of[idx(x, y - 1)]
+	return -1
+
+
+## Floor runs a body can walk and take off from (the foot of an updraft is none: it lifts).
 func build_segments() -> void:
 	for mode in [NORMAL, MINI]:
 		var so := PackedInt32Array()
@@ -943,11 +997,11 @@ func build_segments() -> void:
 		for y in H:
 			var x := 0
 			while x < W:
-				if stand(mode, x, y):
+				if stand(mode, x, y) and lift_at(mode, x, y) < 0:
 					# A crumble run under the feet is its own segment (BASIC_MIN times it).
 					var fc := _floor_crum(x, y)
 					var run := []
-					while x < W and stand(mode, x, y) and _floor_crum(x, y) == fc:
+					while x < W and stand(mode, x, y) and lift_at(mode, x, y) < 0 and _floor_crum(x, y) == fc:
 						so[idx(x, y)] = cells.size()
 						run.append(Vector2i(x, y))
 						x += 1
@@ -990,7 +1044,9 @@ func _crumble_walk_ok(x: int, y: int, dx: int, pr: Dictionary) -> bool:
 
 # --- global search -------------------------------------------------------------------------------
 
-## Node ids: stand cell mode*N + ci; contact 2N + ((ci*2+side)*2+mode); lift 6N + run*2+mode.
+## Node ids: stand cell mode*N + ci; contact 2N + ((ci*2+side)*2+mode); lift 6N +
+## ((run*H + entry row)*2 + mode). A lift node is a body riding one run that entered it at
+## that row: it leaves at that row or above, never lower (an updraft is not descended).
 func nid_stand(mode: int, ci: int) -> int:
 	return mode * W * H + ci
 
@@ -1004,7 +1060,7 @@ func node_kind(nid: int) -> String:
 	return "lift"
 
 
-## {cell: Vector2i, mode: int} of a node (contacts: the body cell; lifts: the run top).
+## {cell: Vector2i, mode: int} of a node (contacts: the body cell; lifts: the entry cell).
 func node_cell(nid: int) -> Dictionary:
 	var n := W * H
 	if nid < 2 * n:
@@ -1014,9 +1070,15 @@ func node_cell(nid: int) -> Dictionary:
 		var k := nid - 2 * n
 		var ci := k >> 2
 		return {"cell": Vector2i(ci % W, ci / W), "mode": k & 1, "side": 1 if ((k >> 1) & 1) else -1}
-	var lid := (nid - 6 * n) >> 1
+	var k := nid - 6 * n
+	var lid := (k >> 1) / H
+	var row := (k >> 1) % H
 	var run: Dictionary = lift_runs[lid]
-	return {"cell": Vector2i(run.x, run.top), "mode": (nid - 6 * n) & 1, "lift": lid}
+	return {"cell": Vector2i(run.x, row), "mode": k & 1, "lift": lid, "entry": row}
+
+
+func nid_lift(lid: int, row: int, mode: int) -> int:
+	return 6 * W * H + (lid * H + row) * 2 + mode
 
 
 var _flood_cache := {}
@@ -1090,19 +1152,22 @@ static func sig_of(pr: Dictionary) -> String:
 
 ## Reachability of one profile from `starts` (stand cells, NORMAL body) on the current
 ## grid. Returns {dist: {nid: cost}, par: {nid: [prev nid, edge info]}, kick: {contact nid:
-## feet px}, lift_entry: {lift run: lowest entry row}}.
-func reach(pr: Dictionary, starts: Array, crawl := false, adj = null, stop := {}, stop_all := {}, ban := {}) -> Dictionary:
+## feet px}}.
+## `pen` (optional) is an extra cost for an edge into a stand or contact node, given its
+## edge info:
+## a large one per broken design limit makes the search find the route with the fewest
+## limit breaks first (checks 8-9 read the required route that way).
+func reach(pr: Dictionary, starts: Array, crawl := false, adj = null, stop := {}, stop_all := {}, ban := {}, pen := Callable()) -> Dictionary:
 	var sig := sig_of(pr)
 	var n := W * H
 	var dist := {}
 	var par := {}
 	var kickf := {}
-	var lift_entry := {}
 	var done := {}
 	var got_all := {}
 	var buckets := [[]]
 	for s in starts:
-		if stand(NORMAL, s.x, s.y):
+		if stand(NORMAL, s.x, s.y) and lift_at(NORMAL, s.x, s.y) < 0:
 			var nid := nid_stand(NORMAL, idx(s.x, s.y))
 			dist[nid] = 0
 			par[nid] = [-1, {"kind": "start", "to": s}]
@@ -1118,15 +1183,13 @@ func reach(pr: Dictionary, starts: Array, crawl := false, adj = null, stop := {}
 			if dist.get(nid, 1 << 30) < cost:
 				continue
 			if stop.has(nid):
-				return {"dist": dist, "par": par, "kick": kickf, "lift_entry": lift_entry, "stopped": nid}
+				return {"dist": dist, "par": par, "kick": kickf, "stopped": nid}
 			if stop_all.has(nid) and not got_all.has(nid):
 				got_all[nid] = true
 				if got_all.size() == stop_all.size():
-					return {"dist": dist, "par": par, "kick": kickf, "lift_entry": lift_entry, "stopped": nid}
+					return {"dist": dist, "par": par, "kick": kickf, "stopped": nid}
 			if done.has(nid):
 				if kind == "contact" and kickf[nid] < done[nid] - 1:
-					pass
-				elif kind == "lift" and lift_entry[(nid - 6 * n) >> 1] > done[nid]:
 					pass
 				else:
 					continue
@@ -1140,12 +1203,19 @@ func reach(pr: Dictionary, starts: Array, crawl := false, adj = null, stop := {}
 				var min_crum: bool = pr.base == "min"
 				for dx in [-1, 1]:
 					if stand(mode, x + dx, y) and (not min_crum or _crumble_walk_ok(x, y, dx, pr)):
-						edges.append([nid_stand(mode, ci + dx), 1, {"kind": "walk", "from": Vector2i(x, y), "to": Vector2i(x + dx, y)}])
+						# Walking into the foot of an updraft: it lifts the body (a lift node).
+						var wl := lift_at(mode, x + dx, y)
+						if wl >= 0:
+							edges.append([nid_lift(wl, y, mode), 1, {"kind": "walk>lift", "from": Vector2i(x, y), "to": Vector2i(x + dx, y)}, y])
+						else:
+							edges.append([nid_stand(mode, ci + dx), 1, {"kind": "walk", "from": Vector2i(x, y), "to": Vector2i(x + dx, y)}])
 				if crawl:
 					var other := 1 - mode
 					if stand(other, x, y):
 						edges.append([nid_stand(other, ci), 2, {"kind": "morph", "from": Vector2i(x, y), "to": Vector2i(x, y)}])
 				var sid: int = seg_of[mode][ci]
+				if sid < 0:
+					continue
 				var cells: Array = seg_cells[mode][sid]
 				if min_crum and _floor_crum(x, y) > 0:
 					# BASIC_MIN takes off from a crumble cell only where it stands.
@@ -1177,8 +1247,24 @@ func reach(pr: Dictionary, starts: Array, crawl := false, adj = null, stop := {}
 				var info := node_cell(nid)
 				var lid: int = info.lift
 				var run: Dictionary = lift_runs[lid]
-				var entry: int = lift_entry.get(lid, run.bottom)
+				var entry: int = info.entry
 				done[nid] = entry
+				if pr.dive and pr.base == "min":
+					# Brave Dive (BASIC_MIN + IX_BRAVE): straight down the column to its floor,
+					# ignoring the updraft (player.gd SPECIAL skips _process_move; measured).
+					# It lands on the column's floor; a direction held through the dive steps it
+					# out beside the column before the updraft takes it back (measured).
+					var dv := _dive_landing(run.x, entry, info.mode)
+					var outs := []
+					if dv >= 0 and lift_at(info.mode, run.x, dv) < 0:
+						outs.append(run.x)
+					elif dv >= 0 and bool(metrics.measured.get("brave_dive_steps_out", false)):
+						for ddx in [-1, 1]:
+							if stand(info.mode, run.x + ddx, dv) and lift_at(info.mode, run.x + ddx, dv) < 0:
+								outs.append(run.x + ddx)
+					for ox in outs:
+						edges.append([nid_stand(info.mode, idx(ox, dv)), dv - entry + 3, {"kind": "dive",
+								"from": Vector2i(run.x, entry), "to": Vector2i(ox, dv)}])
 				for q in range(run.top, entry + 1):
 					var c := Vector2i(run.x, q)
 					# Held jump rides the feet to 2 px above the column's top (measured); BASIC_MIN
@@ -1188,7 +1274,7 @@ func reach(pr: Dictionary, starts: Array, crawl := false, adj = null, stop := {}
 						# Riding with jump held, the feet reach the column's top edge (measured).
 						f0 = T * q + (4 if pr.base == "min" else 0) - int(metrics.measured.get("lift_top_px_above_run_held", 2.0))
 					var fl := _cached_flood("lift%d/%d/%d|%s" % [lid, q, info.mode, sig], {"sources": [c],
-							"feet0": f0, "kind": "lift", "mode": info.mode, "phase": RISE, "own_lift": lid}, pr)
+							"feet0": f0, "kind": "lift", "mode": info.mode, "phase": RISE, "own_lift": lid, "own_row": q}, pr)
 					_edges_from(fl, [c], idx(c.x, c.y), info.mode, edges, "lift")
 			if not ban.is_empty():
 				edges = edges.filter(func(e): return not ban.has("%d>%d" % [nid, e[0]]))
@@ -1201,17 +1287,13 @@ func reach(pr: Dictionary, starts: Array, crawl := false, adj = null, stop := {}
 				var tn: int = e[0]
 				var nc: int = cost + maxi(1, int(e[1]))
 				var tk := node_kind(tn)
+				if pen.is_valid() and tk != "lift":
+					nc += int(pen.call(e[2]))
 				var improved := false
 				if tk == "contact":
 					var kf2: int = e[3]
 					if not kickf.has(tn) or kickf[tn] > kf2 + 1:
 						kickf[tn] = kf2
-						improved = done.has(tn)
-				elif tk == "lift":
-					var lid2 := (tn - 6 * n) >> 1
-					var row: int = e[3]
-					if not lift_entry.has(lid2) or lift_entry[lid2] < row:
-						lift_entry[lid2] = row
 						improved = done.has(tn)
 				if not improved and dist.has(tn) and dist[tn] <= nc:
 					continue
@@ -1224,7 +1306,7 @@ func reach(pr: Dictionary, starts: Array, crawl := false, adj = null, stop := {}
 					buckets.append([])
 				buckets[nc].append(tn)
 		cost += 1
-	return {"dist": dist, "par": par, "kick": kickf, "lift_entry": lift_entry}
+	return {"dist": dist, "par": par, "kick": kickf}
 
 
 ## Graph edges of a flood leaving source cell `ci` (only edges whose best source is that
@@ -1255,7 +1337,7 @@ func _edges_from(fl: Dictionary, sources: Array, ci: int, mode: int, edges: Arra
 		if multi and idx(src.x, src.y) != ci:
 			continue
 		var at: Vector2i = rec[0]
-		edges.append([6 * n + lid * 2 + mode, absi(at.x - x0) + absi(at.y - y0) + 3, {"kind": how + ">lift", "from": src, "to": at}, at.y])
+		edges.append([nid_lift(lid, at.y, mode), absi(at.x - x0) + absi(at.y - y0) + 3, {"kind": how + ">lift", "from": src, "to": at}, at.y])
 
 
 ## The route to node `target` as a list of steps {kind, from, to, node, node_kind, side,
@@ -1344,12 +1426,33 @@ func _drop_sets(cells: Array) -> Dictionary:
 	return out
 
 
+## A fixed grid state for reading the map (lints, the replay): what a BASIC_MIN life had
+## opened ({x: {rect}, g: {group}, c: {crumble}}, e.g. solve()'s final_state), nothing
+## else: no ghosts, no forbidden or removed cells, fake walls as air. Builds the grid and
+## the floor runs.
+func apply_state(state := {}) -> void:
+	broken = state.get("x", {}).duplicate()
+	open_groups = state.get("g", {}).duplicate()
+	open_crumbles = state.get("c", {}).duplicate()
+	ghost_x = {}
+	ghost_groups = {}
+	ghost_crumbles = {}
+	forbid = {}
+	removed = {}
+	x_always_solid = false
+	fake_solid = false
+	crumble_through = true
+	build_grid()
+	build_segments()
+
+
 ## Reachability with the fixpoint over switches, breakers, the crawler and respawn-0
 ## crumbles. opts: persist_open, open_groups (Array), forbid / removed ({idx: true}),
 ## x_solid, no_breakers, no_switches, no_crumble_drops, no_crumble_through, broken ({rect:
 ## true}, open for good), state ({x: {rect}, g: {group}, c: {crumble}}: opened earlier in
 ## this life; ghosts for BASIC_MAX, open for BASIC_MIN), fake_solid, all_starts, adj, stop
-## (any node), stop_all (every node), ban ({"from>to": true} edges skipped), max_iter.
+## (any node), stop_all (every node), ban ({"from>to": true} edges skipped), penalty
+## (Callable(edge info) -> extra cost of an edge into a stand node), max_iter.
 ## Returns the reach (BASIC_MAX: the last iteration, a superset of the earlier ones;
 ## BASIC_MIN: the union of every iteration, first path wins) plus touch, log, broken /
 ## open_groups (everything opened), crawl, first_iter {nid: iteration that first reached
@@ -1384,7 +1487,7 @@ func solve(pr: Dictionary, starts: Array, opts := {}) -> Dictionary:
 		oc[k] = true
 	var crawl := false
 	var res := {}
-	var total := {"dist": {}, "par": {}, "kick": {}, "lift_entry": {}, "touch": {}}
+	var total := {"dist": {}, "par": {}, "kick": {}, "touch": {}}
 	var first_iter := {}
 	var first_par := {}
 	var first_kick := {}
@@ -1419,7 +1522,7 @@ func solve(pr: Dictionary, starts: Array, opts := {}) -> Dictionary:
 				rest[nid] = true
 		if it > 0 and opts.has("stop_all") and rest.is_empty():
 			break
-		res = reach(pr, starts, crawl, adj, opts.get("stop", {}), rest, opts.get("ban", {}))
+		res = reach(pr, starts, crawl, adj, opts.get("stop", {}), rest, opts.get("ban", {}), opts.get("penalty", Callable()))
 		if adj != null:
 			res["adj"] = adj
 		var touch := _touch_acc
@@ -1518,9 +1621,6 @@ func _merge_reach(total: Dictionary, res: Dictionary) -> void:
 			total.par[nid] = res.par[nid]
 			if res.kick.has(nid):
 				total.kick[nid] = res.kick[nid]
-	for lid in res.lift_entry:
-		if not total.lift_entry.has(lid) or total.lift_entry[lid] < res.lift_entry[lid]:
-			total.lift_entry[lid] = res.lift_entry[lid]
 	for t in res.touch:
 		total.touch[t] = true
 	if res.has("adj") and total.has("adj"):

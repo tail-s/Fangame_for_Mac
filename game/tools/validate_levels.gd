@@ -4,13 +4,17 @@ extends SceneTree
 ## soft-locks, cross-stage rules, the arena contract, the metrics lint, rhythm, budget,
 ## shortcuts, exams and beams, for today's map syntax and the bible's section 3 syntax.
 ##
-##   godot --headless --fixed-fps 60 --path game -s res://tools/validate_levels.gd -- \
-##       [stage ids or res:// map paths] [--replay] [--json=<path>] [--png=<dir>] [--quiet]
+##   godot --headless --path game -s res://tools/validate_levels.gd -- \
+##       [stage ids or map paths] [--replay] [--json=<path>] [--png=<dir>] [--quiet]
 ##
+## Add --fixed-fps 60 before --path when using --replay: without it the headless loop
+## paces physics in real time (same result, about 25x slower; the tool says so).
 ## No ids: every levels/*.txt with an @id. --replay drives the real player.gd along the
 ## BASIC_MIN route for IX (neutral), SABLE and ECHO alone; a step the real body cannot do
-## is banned and the route planned again (up to 3 times, each listed in the result), and a
-## map that needs an engine extension the engine does not build yet is not replayed.
+## is banned and the route planned again (up to 3 times, each listed in the result and the
+## disproved edge logged as a BASIC_MIN model finding), and a map that needs an engine
+## extension the engine does not build yet is not replayed. Without --replay check 1 says
+## that the confirmation replay did not run.
 ## --png writes one picture per stage (tools/levels/render.gd). Exit code 1 on any failure.
 ## Movement numbers come from tools/level_metrics.json (tools/levels/measure_metrics.gd).
 
@@ -64,6 +68,11 @@ func _run() -> void:
 	if ids.is_empty():
 		for s in Level.load_registry("res://levels"):
 			ids.append(s.id)
+	if replay:
+		await _check_pacing()
+	if png_dir != "":
+		var abs_dir := ProjectSettings.globalize_path(png_dir) if png_dir.begins_with("res://") or png_dir.begins_with("user://") else png_dir
+		DirAccess.make_dir_recursive_absolute(abs_dir)
 	var metrics := load_metrics()
 	var phys = Physics.new(metrics)
 	var out := {}
@@ -80,11 +89,15 @@ func _run() -> void:
 		var ck = Checks.new(m, metrics, phys, {"tree": self})
 		ck.run_all()
 		if replay:
-			await run_replays(ck, path)
+			await _replay_layouts(ck, path)
+		else:
+			ck._add(1, "replay", "skip", "confirmation replay on the real player.gd not run (add --replay)")
 		if png_dir != "":
 			var png := png_dir.path_join(ck.id + ".png")
 			if Render.render(ck, png):
 				print("picture: %s" % png)
+			else:
+				print("picture FAILED: %s could not be written" % png)
 		var ms := Time.get_ticks_msec() - t0
 		var summary := summarize(ck)
 		summary["ms"] = ms
@@ -156,22 +169,22 @@ static func _jsonable(v):
 	return v
 
 
-## Check 1 confirmation: the real player.gd along the BASIC_MIN route, every layout,
-## IX (neutral armor), SABLE and ECHO alone.
-func run_replays(ck, path: String) -> void:
-	# Physics ticks are fixed 1/60 s either way, but without --fixed-fps the headless loop
-	# paces them in real time (Engine.time_scale would change the physics step, so it is
-	# not an option): same result, about 30x slower. Say so once.
+## Physics ticks are fixed 1/60 s either way, but without --fixed-fps the headless loop
+## paces them in real time (Engine.time_scale would change the physics step, so it is not
+## an option): same result, about 25x slower. Timed before any check runs, so no backlog
+## of catch-up frames hides it.
+var real_time := false
+
+
+func _check_pacing() -> void:
+	for i in 3:
+		await process_frame
 	var t0 := Time.get_ticks_msec()
 	for i in 30:
 		await physics_frame
-	if Time.get_ticks_msec() - t0 > 300 and not _warned:
-		_warned = true
-		print("note: physics is running in real time; add --fixed-fps 60 before --path for a fast --replay")
-	await _replay_layouts(ck, path)
-
-
-var _warned := false
+	real_time = Time.get_ticks_msec() - t0 > 300
+	if real_time:
+		print("note: --replay without --fixed-fps 60: physics runs in real time (same result, about 25x slower). Put --fixed-fps 60 before --path for a fast replay.")
 
 
 func _replay_layouts(ck, path: String) -> void:
@@ -182,10 +195,11 @@ func _replay_layouts(ck, path: String) -> void:
 		ck._add(1, "replay", "skip", "replay skipped: %s; the engine does not build it yet" % ext[0].msg)
 		ck.executed += 1
 		return
+	var findings := {}   # disproved BASIC_MIN edge -> [layout ch, ...]
 	for name in ck.required:
 		var info: Dictionary = ck.required[name]
 		var met: Dictionary = {} if name == "BEFORE" else ck.met_after()
-		var pl = info.planner
+		var pl = ck.state_planner(met)
 		var goals: Array = pl.marks.get("B", pl.marks.get("G", []))
 		var st: Vector2i = ck.start
 		for ch in ["ix", "sable", "echo"]:
@@ -194,10 +208,22 @@ func _replay_layouts(ck, path: String) -> void:
 			var steps: int = r.route.size()
 			var replans: Array = r.replans
 			var rp_txt := ("; re-planned around: " + "; ".join(replans)) if not replans.is_empty() else ""
+			for e in replans:
+				if not findings.has(e):
+					findings[e] = []
+				findings[e].append("%s %s" % [name, ch.to_upper()])
 			if r.ok:
-				ck._add(1, "replay", "pass", "%s %s: the real player.gd reaches the %s along the planned route (%d steps, %d retried%s)%s" % [name, ch.to_upper(), Replay.fired_name(r.fired), steps, tight.size(), (": " + "; ".join(tight.slice(0, 4))) if not tight.is_empty() else "", rp_txt])
+				ck._add(1, "replay", "pass", "%s %s: the real player.gd reaches the %s along the %s route (%d steps, %d retried%s)%s" % [name, ch.to_upper(), Replay.fired_name(r.fired), "re-planned" if not replans.is_empty() else "planned", steps, tight.size(), (": " + "; ".join(tight.slice(0, 4))) if not tight.is_empty() else "", rp_txt])
+				if not replans.is_empty():
+					# The route the real body took (the report keeps both).
+					var rep: Dictionary = ck.report.get("required", {}).get(name, {})
+					if not rep.has("replayed_route"):
+						rep["replayed_route"] = {}
+					rep.replayed_route[ch] = ck._steps_json(r.route)
 			else:
 				ck._add(1, "replay", "fail", "%s %s: replay stopped at step %d/%d: %s%s" % [name, ch.to_upper(), r.step, steps, "; ".join(r.log.slice(r.log.size() - 1)), rp_txt])
+	for e in findings:
+		ck._add(1, "BASIC_MIN model finding", "warn", "the planner's BASIC_MIN admits %s, which the replay could not do on the real player.gd with any of its input variants (%s): a model gap or a controller limit; the replay took another route (kept in the JSON report), checks 8-9 read the planned ones" % [e, ", ".join(findings[e])])
 	ck.executed += 1
 
 
@@ -207,13 +233,12 @@ func _replay_layouts(ck, path: String) -> void:
 func replay_with_replans(ck, path: String, lname: String, met: Dictionary, ch: String, info: Dictionary, goals: Array, st: Vector2i) -> Dictionary:
 	const Config = preload("res://tools/levels/config.gd")
 	var route: Array = info.route
-	var pl = info.planner
 	var bans := {}
 	var replans := []
 	var r := {}
 	for attempt in 4:
 		var rp = Replay.new()
-		rp.setup(self, path, ck.id, met, [ch], "neutral", Vector2(st.x * 16 + 8, (st.y + 1) * 16), pl)
+		rp.setup(self, path, ck.id, met, [ch], "neutral", Vector2(st.x * 16 + 8, (st.y + 1) * 16), ck.state_planner(met))
 		r = await rp.run(route, goals)
 		rp.teardown()
 		await physics_frame

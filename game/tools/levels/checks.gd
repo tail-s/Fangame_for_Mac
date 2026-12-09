@@ -24,6 +24,7 @@ var executed := 0
 var opts := {}
 var arena_ref := {}
 var _planners := {}
+var _state_planners := {}
 var _solves := {}
 ## Filled by check 1: {layout key: {res, route, planner}} and the route stand cells.
 var required := {}
@@ -82,6 +83,24 @@ func planner_for(met: Dictionary):
 	return _planners[k]
 
 
+## A planner of layout `met` in a fixed state: the BASIC_MIN state check 1 ended with in
+## that layout (no ghosts, no breaks; the switch gates and respawn-0 crumbles its route
+## opened). The shared planner_for() grid holds whatever the last solve left, so every
+## check that reads the grid directly (8-11, 14, shortcut start cells) and the replay
+## read it from here instead.
+func state_planner(met: Dictionary):
+	var k := lkey(met)
+	if not _state_planners.has(k):
+		var name := "AFTER" if not met.is_empty() else "BEFORE"
+		var st := {}
+		if required.has(name):
+			st = required[name].res.get("final_state", {})
+		var pl = Planner.new(planner_for(met).lay, metrics, phys)
+		pl.apply_state(st)
+		_state_planners[k] = pl
+	return _state_planners[k]
+
+
 ## Cached planner.solve(); `cfg` is a Config, `sopts` the planner options.
 func solve(cfg, met: Dictionary, starts: Array, sopts := {}) -> Dictionary:
 	var pr: Dictionary = cfg.profile(metrics)
@@ -102,6 +121,8 @@ static func _opts_key(o: Dictionary) -> String:
 	var out := []
 	for k in ks:
 		var v = o[k]
+		if typeof(v) == TYPE_CALLABLE:
+			continue   # keyed by its "penalty_tag" option instead
 		if typeof(v) == TYPE_DICTIONARY or typeof(v) == TYPE_ARRAY:
 			out.append("%s=%d" % [k, str(v).hash()])
 		else:
@@ -239,6 +260,8 @@ func check_required() -> void:
 			_add(1, "required corridor", "pass", "the required corridor has the same collision BEFORE and AFTER")
 		else:
 			_add(1, "required corridor", "fail", "required corridor collision differs between layouts: %s" % ", ".join(diffs.slice(0, 10)))
+	# The grid states of the lints follow what this check found.
+	_state_planners.clear()
 	executed += 1
 
 
@@ -271,13 +294,35 @@ func _route_stand_cells(steps: Array) -> Array:
 	return out
 
 
+## Checkpoints a route passes, in order: a step's swept body box (the 12 x 26 body from
+## take-off to landing, up to the arc's apex) overlaps the checkpoint's 16 x 40 area
+## (checkpoint.gd, standing on the C cell's floor).
 func _route_checkpoints(steps: Array, pl) -> Array:
 	var cps: Array = pl.marks.get("C", [])
 	var out := []
 	for e in steps:
-		if e.has("to") and cps.has(e.to) and not out.has(cell_txt(e.to)):
-			out.append(cell_txt(e.to))
+		if not e.has("to"):
+			continue
+		var box := step_box(e)
+		for c in cps:
+			if not out.has(cell_txt(c)) and box.intersects(checkpoint_area(c)):
+				out.append(cell_txt(c))
 	return out
+
+
+static func checkpoint_area(c: Vector2i) -> Rect2:
+	return Rect2(c.x * T, (c.y + 1) * T - 40, 16, 40)
+
+
+## The box a body sweeps over one route step (px).
+static func step_box(e: Dictionary) -> Rect2:
+	var a: Vector2i = e.get("from", e.to)
+	var b: Vector2i = e.to
+	var x0 := float(mini(a.x, b.x) * T + 2)
+	var x1 := float(maxi(a.x, b.x) * T + 14)
+	var feet_top := minf(float((a.y + 1) * T) - float(e.get("apex", 0)), float((b.y + 1) * T))
+	var bottom := float((maxi(a.y, b.y) + 1) * T)
+	return Rect2(x0, feet_top - 26.0, x1 - x0, bottom - feet_top + 26.0)
 
 
 ## Cells a route moves through: every step's box from its take-off to its landing, body
@@ -326,6 +371,11 @@ func _term_met(term: Array) -> Dictionary:
 
 func check_routes() -> void:
 	report["routes"] = []
+	_missing_routes()
+	var declared: Array = map.routes.filter(func(r): return r.ok)
+	if declared.is_empty():
+		_add(2, "keyed reachability", "skip", "no @route")
+		_add(3, "exclusion", "skip", "no @route")
 	for r in map.routes:
 		if not r.ok:
 			continue
@@ -361,6 +411,7 @@ func check_routes() -> void:
 				any = true
 		if any:
 			entry.exclusion = {"status": "n/a (keys ANY)"}
+			_add(3, "exclusion", "skip", "@route %s: keys ANY (knowledge only), nothing to exclude" % r.name)
 			report.routes.append(entry)
 			continue
 		var banned := ""
@@ -385,7 +436,8 @@ func check_routes() -> void:
 				if tn >= 0:
 					witness = _steps_json(res.planner.first_route(res, tn))
 				leaks.append({"config": cfg.label(), "witness": witness, "log": res.log})
-				_add(3, "exclusion", "fail", "@route %s: non-key configuration %s reaches %s; witness %s; fixpoint %s" % [r.name, cfg.label(), r.target, _witness_text(witness), str(res.log)])
+				var opened: String = ("; opened first: " + "; ".join(res.log)) if not res.log.is_empty() else ""
+				_add(3, "exclusion", "fail", "@route %s: non-key configuration %s reaches %s; witness %s%s" % [r.name, cfg.label(), r.target, _witness_text(witness), opened])
 		if leaks.is_empty():
 			_add(3, "exclusion", "pass", "@route %s: none of %d maximal non-key configurations reaches %s" % [r.name, cfgs.size(), r.target])
 			entry.exclusion = {"status": "pass", "configs": cfgs.map(func(c): return c.label())}
@@ -393,6 +445,34 @@ func check_routes() -> void:
 			entry.exclusion = {"status": "fail", "leaks": leaks}
 		report.routes.append(entry)
 	executed += 1
+
+
+## Every capsule digit and every HP tank with a stable id needs a @route (its keys and
+## its exclusion are tested only through one): check 2 fails each one that has none.
+func _missing_routes() -> void:
+	var targets := {}
+	for r in map.routes:
+		if r.ok:
+			targets[r.target] = true
+	var lays := [planner_for({}).lay]
+	if not all_flags().is_empty():
+		lays.append(planner_for(met_after()).lay)
+	var said := {}
+	for lay in lays:
+		for d in Glyphs.CAPSULE_HALF:
+			for c in lay.cells_of(d):
+				if not targets.has(d) and not said.has(d):
+					said[d] = true
+					_add(2, "keyed reachability", "fail", "capsule %s at %s has no @route: its keys and its exclusion are never tested (declare `; @route <name> %s keys=... type=...`)" % [d, cell_txt(c), d])
+		for c in lay.cells_of("+"):
+			if not lay.defglyph.has(c):
+				continue
+			var gl: String = lay.defglyph[c]
+			var tid := str(lay.p(c.x, c.y).get("id", ""))
+			if tid == "" or targets.has(tid) or targets.has(gl) or said.has(tid):
+				continue
+			said[tid] = true
+			_add(2, "keyed reachability", "fail", "HP tank %s at %s has no @route (declare one with target %s, hidden=open if it is in plain sight)" % [tid, cell_txt(c), tid])
 
 
 ## The way back from a route's target (BIBLE 4.5 "exit path"): plain IX movement from
@@ -437,6 +517,11 @@ func _witness_text(w: Array) -> String:
 		if s.kind == "walk" or s.kind == "start":
 			continue
 		bits.append("%s %s->%s" % [s.kind, _pt(s.get("from")), _pt(s.get("to"))])
+	if bits.is_empty():
+		# A pure walk: say where it goes.
+		var walks: Array = w.filter(func(s): return s.kind == "walk")
+		if not walks.is_empty():
+			return "walk %s->%s" % [_pt(walks[0].get("from")), _pt(walks[walks.size() - 1].get("to"))]
 	if bits.size() > 12:
 		bits = bits.slice(bits.size() - 12)
 	return " | ".join(bits)
@@ -450,7 +535,7 @@ func _witness_text(w: Array) -> String:
 ## opens), with the knowledge entrances closed (fake 'f' walls solid, no crumble dropped
 ## through, no switch touched), from every required-route cell. Covered also forbids
 ## cover cells. Reaching the target that way means a path without a gate.
-func _ungated_reach(pl, forbid_cover: bool) -> Dictionary:
+func _ungated_reach(pl, met: Dictionary, rcells: Array, forbid_cover: bool) -> Dictionary:
 	var forbid := {}
 	if forbid_cover:
 		for y in pl.H:
@@ -458,93 +543,123 @@ func _ungated_reach(pl, forbid_cover: bool) -> Dictionary:
 				if pl.lay.covered(x, y):
 					forbid[pl.idx(x, y)] = true
 	var starts := []
-	for c in route_cells:
+	for c in rcells:
 		if pl.inside(c.x, c.y):
 			starts.append(c)
-	return solve(Config.plain_of(["ix", "sable", "echo"], {}, false), {}, starts, {"persist_open": false,
+	return solve(Config.plain_of(["ix", "sable", "echo"], met, false), met, starts, {"persist_open": false,
 			"no_switches": true, "no_breakers": true, "no_crumble_drops": true, "no_crumble_through": true,
 			"fake_solid": true, "forbid": forbid})
 
 
-func check_hidden() -> void:
-	report["hidden"] = []
-	var pl = planner_for({})
-	var lay = pl.lay
-	if route_cells.is_empty():
-		_add(4, "hiddenness", "skip", "no required route found (check 1), hiddenness not evaluated")
-		executed += 1
-		return
+## The layouts check 1 found a route in, in order (BEFORE, AFTER).
+func _found_layouts() -> Array:
+	var out := []
+	for name in ["BEFORE", "AFTER"]:
+		if required.has(name):
+			out.append(name)
+	return out
+
+
+## Declared hiddenness per target (capsules default to covered).
+func _declared_hidden() -> Dictionary:
 	var declared := {}
 	for r in map.routes:
 		if r.ok:
 			declared[r.target] = r.hidden if r.hidden != "" else ("covered" if Glyphs.CAPSULE_HALF.has(r.target) else "")
-	var targets := []   # [name, [cells], mode]
-	for d in Glyphs.CAPSULE_HALF:
-		for c in lay.cells_of(d):
-			targets.append([d, [c], declared.get(d, "covered")])
-	for t in declared:
-		if not Glyphs.CAPSULE_HALF.has(t):
-			var cells := target_cells(t, lay)
-			if not cells.is_empty():
-				targets.append([t, cells, declared[t]])
-	for c in lay.cells_of("+"):
-		if not lay.defglyph.has(c):
-			_add(4, "hiddenness", "warn", "HP tank '+' at %s has no stable id and no @route (declare hidden=open or a route)" % cell_txt(c))
-	var view := _view_set(pl)
-	var route_view := {}   # cell -> a route stand cell that sees it
-	for t in targets:
-		var what: String = t[0]
-		var tcells: Array = t[1]
-		var c: Vector2i = tcells[0]
-		var mode: String = t[2]
-		if mode == "open" or mode == "":
-			report.hidden.append({"target": what, "cell": [c.x, c.y], "mode": mode, "status": "n/a"})
-			continue
-		var why := []
-		# Path part.
-		var res := _ungated_reach(pl, mode == "covered")
-		var tn: int = pl.node_touching(res, tcells)
-		if tn >= 0 or _touched_any(res, tcells):
-			var w := _witness_text(_steps_json(pl.first_route(res, tn))) if tn >= 0 else ""
-			why.append("plain movement reaches it from the required route without crossing %s%s" % ["cover or a gate" if mode == "covered" else "a gate", (" (path: %s)" % w) if w != "" else ""])
-		# The room: air around the target up to cover, fake walls and gates.
-		var room := _room(pl, c, true)
-		if mode == "covered":
-			var visible := []
-			for rc in room:
-				if not lay.covered(rc.x, rc.y) and view.has(rc):
-					visible.append(rc)
-			if not visible.is_empty():
-				var shown: Vector2i = c if visible.has(c) else visible[0]
-				if shown == c:
-					why.append("it is uncovered and in view of route cell %s" % cell_txt(_seer(c)))
-				else:
-					why.append("its room is uncovered and in view of the route (%s, seen from route cell %s)" % [cell_txt(shown), cell_txt(_seer(shown))])
-		else:
-			# Teased: the approach passage itself is covered (fake walls and crawl pipes at
-			# the room's edge).
-			var bare := []
-			for rc in room:
-				for d in [Vector2i.LEFT, Vector2i.RIGHT, Vector2i.UP, Vector2i.DOWN]:
-					var q: Vector2i = rc + d
-					if not pl.inside(q.x, q.y) or bare.has(q) or room.has(q):
-						continue
-					if (Glyphs.kind(lay.g(q.x, q.y)) == "fake" or _crawl_cell(pl, q)) and not lay.covered(q.x, q.y):
-						bare.append(q)
-			if not bare.is_empty():
-				why.append("its approach passage is not covered at %s" % _cells_text(bare, 4))
-		var ok := why.is_empty()
-		report.hidden.append({"target": what, "cell": [c.x, c.y], "mode": mode, "status": "pass" if ok else "fail", "why": why})
-		if ok:
-			_add(4, "hiddenness", "pass", "%s at %s is %s" % [what, cell_txt(c), mode])
-		else:
-			_add(4, "hiddenness", "fail", "%s at %s is not %s: %s" % [what, cell_txt(c), mode, "; ".join(why)])
+	return declared
+
+
+## BIBLE 4.4.4 on every layout check 1 found a route in: capsules are covered or teased
+## (open is for HP tanks only, declared explicitly); every capsule and id= tank has a route.
+func check_hidden() -> void:
+	report["hidden"] = []
+	var names := _found_layouts()
+	if names.is_empty():
+		_add(4, "hiddenness", "skip", "no required route found (check 1), hiddenness not evaluated")
+		executed += 1
+		return
+	var declared := _declared_hidden()
+	for lname in names:
+		var met: Dictionary = met_after() if lname == "AFTER" else {}
+		var pfx: String = (lname + ": ") if names.size() > 1 else ""
+		var pl = planner_for(met)
+		var lay = pl.lay
+		var rcells := _route_stand_cells(required[lname].route)
+		var targets := []   # [name, [cells], mode]
+		for d in Glyphs.CAPSULE_HALF:
+			for c in lay.cells_of(d):
+				targets.append([d, [c], declared.get(d, "covered")])
+		for t in declared:
+			if not Glyphs.CAPSULE_HALF.has(t):
+				var cells := target_cells(t, lay)
+				if not cells.is_empty():
+					targets.append([t, cells, declared[t]])
+		for c in lay.cells_of("+"):
+			if not lay.defglyph.has(c):
+				_add(4, "hiddenness", "warn", pfx + "HP tank '+' at %s has no stable id and no @route (declare hidden=open or a route)" % cell_txt(c))
+		var view := _view_set(pl, rcells)
+		for t in targets:
+			var what: String = t[0]
+			var tcells: Array = t[1]
+			var c: Vector2i = tcells[0]
+			var mode: String = t[2]
+			if mode == "open" and Glyphs.CAPSULE_HALF.has(what):
+				report.hidden.append({"layout": lname, "target": what, "cell": [c.x, c.y], "mode": mode, "status": "fail",
+						"why": ["hidden=open is for HP tanks only"]})
+				_add(4, "hiddenness", "fail", pfx + "capsule %s at %s is declared hidden=open: a capsule is covered or teased (BIBLE 4.4.4); only HP tanks may be open" % [what, cell_txt(c)])
+				continue
+			if mode == "open" or mode == "":
+				report.hidden.append({"layout": lname, "target": what, "cell": [c.x, c.y], "mode": mode, "status": "n/a"})
+				if mode == "open":
+					_add(4, "hiddenness", "pass", pfx + "%s at %s is declared open (an HP tank in sight, reached by skill)" % [what, cell_txt(c)])
+				continue
+			var why := []
+			# Path part.
+			var res := _ungated_reach(pl, met, rcells, mode == "covered")
+			var tn: int = pl.node_touching(res, tcells)
+			if tn >= 0 or _touched_any(res, tcells):
+				var w := _witness_text(_steps_json(pl.first_route(res, tn))) if tn >= 0 else ""
+				why.append("plain movement reaches it from the required route without crossing %s%s" % ["cover or a gate" if mode == "covered" else "a gate", (" (path: %s)" % w) if w != "" else ""])
+			# The room: air around the target through cover, up to solids, gates, cracks,
+			# crumble, fake walls and crawl cells (cover is no wall: a half-covered chamber
+			# shows its bare half).
+			var room := _room(pl, c, false)
+			if mode == "covered":
+				var visible := []
+				for rc in room:
+					if not lay.covered(rc.x, rc.y) and view.has(rc):
+						visible.append(rc)
+				if not visible.is_empty():
+					var shown: Vector2i = c if visible.has(c) else visible[0]
+					if shown == c:
+						why.append("it is uncovered and in view of route cell %s" % cell_txt(_seer(c, rcells)))
+					else:
+						why.append("its room is uncovered and in view of the route (%s, seen from route cell %s)" % [_cells_text(visible, 3), cell_txt(_seer(shown, rcells))])
+			else:
+				# Teased: the approach passage itself is covered (fake walls and crawl pipes at
+				# the room's edge).
+				var bare := []
+				for rc in room:
+					for d in [Vector2i.LEFT, Vector2i.RIGHT, Vector2i.UP, Vector2i.DOWN]:
+						var q: Vector2i = rc + d
+						if not pl.inside(q.x, q.y) or bare.has(q) or room.has(q):
+							continue
+						if (Glyphs.kind(lay.g(q.x, q.y)) == "fake" or _crawl_cell(pl, q)) and not lay.covered(q.x, q.y):
+							bare.append(q)
+				if not bare.is_empty():
+					why.append("its approach passage is not covered at %s" % _cells_text(bare, 4))
+			var ok := why.is_empty()
+			report.hidden.append({"layout": lname, "target": what, "cell": [c.x, c.y], "mode": mode, "status": "pass" if ok else "fail", "why": why})
+			if ok:
+				_add(4, "hiddenness", "pass", pfx + "%s at %s is %s" % [what, cell_txt(c), mode])
+			else:
+				_add(4, "hiddenness", "fail", pfx + "%s at %s is not %s: %s" % [what, cell_txt(c), mode, "; ".join(why)])
 	executed += 1
 
 
 ## A required-route stand cell whose view rect holds `c`.
-func _seer(c: Vector2i) -> Vector2i:
-	for s in route_cells:
+func _seer(c: Vector2i, rcells: Array) -> Vector2i:
+	for s in rcells:
 		if absi(s.x - c.x) <= VIEW_COLS and absi(s.y - c.y) <= VIEW_ROWS:
 			return s
 	return Vector2i(-1, -1)
@@ -561,9 +676,9 @@ func _crawl_cell(pl, n: Vector2i) -> bool:
 
 
 ## Cells inside the view rect of any required-route stand state.
-func _view_set(pl) -> Dictionary:
+func _view_set(pl, rcells: Array) -> Dictionary:
 	var out := {}
-	for s in route_cells:
+	for s in rcells:
 		for y in range(maxi(0, s.y - VIEW_ROWS), mini(pl.H, s.y + VIEW_ROWS + 1)):
 			for x in range(maxi(0, s.x - VIEW_COLS), mini(pl.W, s.x + VIEW_COLS + 1)):
 				out[Vector2i(x, y)] = true

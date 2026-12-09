@@ -6,7 +6,11 @@ extends SceneTree
 ## errors, free-slab reach, the section 3 glyphs, abilities that must stay optional (a
 ## lift caught or dived, a cracked pillar climbed before it breaks), the lip rule, the
 ## type H flight stub, a soft-lock whose only exit is a crack, a teased light-lie, crumble
-## timing, the replay harness on the real player.gd and the CLI's exit code. Every fixture
+## timing, updrafts that are never descended (a room above one, a goal below one), the
+## hiddenness rules (a half-covered room, an open capsule, a capsule without a route), an
+## exit crumble before the reward, the route lints on the route that keeps section 2's
+## limits, a road without a checkpoint, the replay harness on the real player.gd (and its
+## refusal to teleport down an updraft) and the CLI's exit code. Every fixture
 ## asserts the outcome of the checks it was built for; EXPECTED_CHECKS guards against a
 ## function that aborts silently (a script error would otherwise still print "0 failed").
 ## Run: godot --headless --fixed-fps 60 --path game -s res://tests/level_validator_test.gd
@@ -20,7 +24,7 @@ const Validator = preload("res://tools/validate_levels.gd")
 const InputSetup = preload("res://scripts/core/input_setup.gd")
 const Replay = preload("res://tools/levels/replay.gd")
 const DIR := "res://tests/level_fixtures/"
-const EXPECTED_CHECKS := 70
+const EXPECTED_CHECKS := 90
 
 var _pass := 0
 var _fail := 0
@@ -59,7 +63,13 @@ func _run_all() -> void:
 	test_dip_respawn()
 	test_exam_without_target()
 	test_arena_waiver()
+	test_lift_one_way()
+	test_hidden_rules()
+	test_exit_crumble()
+	test_route_lints()
+	test_report_text()
 	await test_replay()
+	await test_replay_no_teleport()
 	test_cli_exit_code()
 	test_run_all_executes_every_check()
 	_check(_pass + _fail == EXPECTED_CHECKS, "all %d checks ran (%d)" % [EXPECTED_CHECKS, _pass + _fail])
@@ -110,6 +120,12 @@ func test_metrics_file() -> void:
 	_check(not metrics.get("model_check", {}).is_empty() and ok, "the planner's gap model brackets every measured gap row (%d rows)" % metrics.get("model_check", {}).size())
 	var tab: Dictionary = phys.table("jump")
 	_check(absf(float(tab.max_apex) - float(metrics.measured.jump_full_px)) < 0.5, "physics.gd integrates the same jump apex (%.2f)" % tab.max_apex)
+	var wj: Dictionary = metrics.tables.water_jump_px
+	var lg: Dictionary = metrics.tables.lowg_jump_px
+	_check(absf(float(wj["1"]) - 79.1) < 1.0 and absf(float(wj["4"]) - 104.2) < 1.0 and absf(float(lg["4"]) - 95.9) < 1.0,
+			"zone jump tables are keyed by the real depth (water d1 %s, d4 %s; low gravity d4 %s; bible 79.1 / 104.2 / 95.9)" % [wj["1"], wj["4"], lg["4"]])
+	_check(int(metrics.limits.lift_fall_through_max_tiles) == 2 and bool(metrics.measured.brave_dive_descends_lift),
+			"measured: a falling body passes lift columns of up to %d tiles; Brave Dive reaches the floor under a 30-tile updraft (%s)" % [int(metrics.limits.lift_fall_through_max_tiles), str(metrics.measured.brave_dive_descends_lift)])
 
 
 func test_fixtures_are_not_stages() -> void:
@@ -324,8 +340,10 @@ func test_flight_stub() -> void:
 	var ck = _checks("flight_stub.txt")
 	ck.check_required()
 	ck.check_routes()
+	ck.check_hidden()
 	_check(_all(_results(ck, 2), "pass"), "flight_stub: BASIC_MIN + IX_BOOST flies into the updraft")
 	_check(_all(_results(ck, 3), "pass"), "flight_stub: nothing else reaches it (%s)" % _results(ck, 3).map(func(r): return r.msg.left(160)))
+	_check(_all(_results(ck, 4), "pass"), "flight_stub: the chimney room is teased (%s)" % _results(ck, 4).map(func(r): return r.msg.left(160)))
 
 
 ## Type A + T: the room may be seen (through panes); the fake wall into it is the gate and
@@ -385,6 +403,89 @@ func test_arena_waiver() -> void:
 			"final_eden_core: the cells under ARCA's ledges are waived to check 7 (%s)" % str(_statuses(walked)))
 
 
+## Updrafts are never descended (BIBLE 2): a room reached only up an updraft is a
+## soft-lock, a goal below one is out of BASIC_MIN reach, and the measured Brave Dive is
+## the way down for its key holder.
+func test_lift_one_way() -> void:
+	var trap = _checks("lift_trap.txt")
+	trap.check_required()
+	trap.check_softlock()
+	var room: bool = trap.report.softlock.any(func(e): return e.cells.has([14, 6]) or e.cells.has([25, 6]))
+	_check(_any(_results(trap, 5), "fail") and room, "lift_trap: the room above the updraft is a soft-lock (%s)" % str(trap.report.softlock.map(func(e): return e.cells.slice(0, 2))))
+	var down = _checks("lift_down.txt")
+	down.check_required()
+	_check(_any(_results(down, 1), "fail"), "lift_down: BASIC_MIN does not go down the updraft to the goal")
+	var goal: Array = down.target_cells("goal", down.planner_for({}).lay)
+	var brave: Dictionary = down.solve(Config.min_with(["IX_BRAVE"]), {}, [down.start], {"persist_open": false})
+	var route: Array = brave.planner.route(brave, brave.planner.node_touching(brave, goal)) if brave.planner.node_touching(brave, goal) >= 0 else []
+	_check(route.any(func(e): return e.kind == "dive"), "lift_down: BASIC_MIN + IX_BRAVE dives down the updraft (%s)" % str(route.filter(func(e): return e.kind != "walk").map(func(e): return e.kind)))
+
+
+## Check 4: cover is no wall of a capsule's room; a capsule is never hidden=open; check 2
+## names a capsule that has no @route.
+func test_hidden_rules() -> void:
+	var half = _checks("half_cover.txt")
+	half.check_required()
+	half.check_hidden()
+	_check(_results(half, 4).any(func(r): return r.status == "fail" and r.msg.contains("room is uncovered")), "half_cover: the bare half of the covered chamber fails (%s)" % _results(half, 4).map(func(r): return r.msg.left(140)))
+	var op = _checks("capsule_open.txt")
+	op.check_required()
+	op.check_hidden()
+	_check(_results(op, 4).any(func(r): return r.status == "fail" and r.msg.contains("hidden=open")), "capsule_open: a capsule declared hidden=open fails")
+	var nr = _checks("no_route.txt")
+	nr.check_required()
+	nr.check_routes()
+	_check(_results(nr, 2).any(func(r): return r.status == "fail" and r.msg.contains("has no @route")) and _any(_results(nr, 3), "skip"),
+			"no_route: check 2 fails the capsule without a @route, check 3 says it has nothing to test (%s)" % str(_statuses(_results(nr, 2))))
+
+
+## Check 8 (h): a crumble the key holder walks between a secret's entrance and its reward.
+func test_exit_crumble() -> void:
+	var bad = _checks("exit_crumble.txt")
+	bad.check_required()
+	bad.check_metrics()
+	_check(_any(_results(bad, 8, "exit crumbles"), "fail"), "exit_crumble: the crumble floor before the capsule fails (%s)" % _results(bad, 8, "exit crumbles").map(func(r): return r.msg.left(140)))
+	var ok = _checks("key_gate.txt")
+	ok.check_required()
+	ok.check_metrics()
+	_check(_all(_results(ok, 8, "exit crumbles"), "pass"), "key_gate: no exit crumble on the way to its capsule")
+
+
+## Checks 8-9 read the required route that keeps section 2's limits, the gap between each
+## rest and the nearest one ahead, and every road around a checkpoint.
+func test_route_lints() -> void:
+	var oj = _checks("optional_jump.txt")
+	oj.check_required()
+	oj.check_metrics()
+	var long_jump: bool = oj.required.BEFORE.route.any(func(e): return e.kind.begins_with("jump") and absi(e.to.x - e.from.x) >= 9)
+	_check(long_jump and _all(_results(oj, 8, "required gaps"), "pass"), "optional_jump: the shortest route dash-jumps the 8-wide pit, yet the gap rule passes (a route within the limits goes through it)")
+	var tr = _checks("two_roads.txt")
+	tr.check_required()
+	tr.check_rhythm()
+	_check(_any(_results(tr, 9, "every road"), "fail") and _all(_results(tr, 9, "checkpoint gaps"), "pass"), "two_roads: the upper road without a checkpoint fails (%s)" % _results(tr, 9, "every road").map(func(r): return r.msg.left(140)))
+	var tc = _checks("two_roads_cp.txt")
+	tc.check_required()
+	tc.check_rhythm()
+	_check(_all(_results(tc, 9, "every road"), "pass") and _all(_results(tc, 9, "checkpoint gaps"), "pass"), "two_roads_cp: each road with its own checkpoint passes (%s)" % _results(tc, 9, "checkpoint gaps").map(func(r): return r.msg.left(160)))
+	var hop := {"kind": "jump", "from": Vector2i(10, 10), "to": Vector2i(16, 10), "apex": 60, "node_kind": "stand"}
+	_check(Checks.step_box(hop).intersects(Checks.checkpoint_area(Vector2i(13, 10))) and not Checks.step_box(hop).intersects(Checks.checkpoint_area(Vector2i(13, 14))),
+			"a hop over a checkpoint's floor passes it (swept body box over its 16 x 40 area); one in a pit below does not")
+
+
+## Report text: a walking leak names its walk; lint cells use the one (x,y) format; the roof
+## strip says SKIP when the engine ceiling cannot be measured.
+func test_report_text() -> void:
+	var ck = Checks.new(LevelMap.load_file(DIR + "key_gate.txt"), metrics, phys, {})
+	var w: String = ck._witness_text([{"kind": "start", "to": Vector2i(3, 7)}, {"kind": "walk", "from": Vector2i(3, 7), "to": Vector2i(4, 7)},
+			{"kind": "walk", "from": Vector2i(4, 7), "to": Vector2i(9, 7)}])
+	_check(w == "walk (3,7)->(9,7)", "a walking witness reads %s" % w)
+	var m = LevelMap.load_file(DIR + "lint_bad.txt")
+	var msgs: Array = m.errors().map(func(e): return e.msg)
+	_check(msgs.any(func(t): return t.begins_with("(")) and not msgs.any(func(t): return t.contains("column")), "lint cells are written (x,y) (%s)" % str(msgs.slice(0, 2)))
+	ck.check_roof()
+	_check(_all(_results(ck, 0, "roof"), "skip"), "roof strip: SKIP without a scene tree to measure the engine ceiling")
+
+
 ## The replay harness drives the real player.gd: the planned key_gate route reaches the
 ## goal; a route with a step into thin air does not.
 func test_replay() -> void:
@@ -409,6 +510,25 @@ func test_replay() -> void:
 	_check(not r2.ok and r2.step == 1, "replay: a step to a cell in the air fails at that step (%s)" % str(r2.log))
 
 
+## The replay restarts a step only from where the body really was: a planned exit low in
+## an updraft (the body is caught near its top) fails instead of being teleported down.
+func test_replay_no_teleport() -> void:
+	var ck = _checks("lift_down.txt")
+	ck.check_required()
+	var st := Vector2i(14, 6)
+	var route := [{"kind": "start", "to": st, "node_kind": "stand", "mode": 0}]
+	for x in range(15, 20):
+		route.append({"kind": "walk", "from": Vector2i(x - 1, 6), "to": Vector2i(x, 6), "node_kind": "stand", "mode": 0})
+	route.append({"kind": "jump>lift", "from": Vector2i(19, 6), "to": Vector2i(21, 6), "node_kind": "lift", "mode": 0, "steps": 2})
+	route.append({"kind": "lift", "from": Vector2i(21, 16), "to": Vector2i(22, 16), "node_kind": "stand", "mode": 0, "steps": 1})
+	var rp = Replay.new()
+	rp.setup(self, DIR + "lift_down.txt", "fixture", {}, ["ix"], "neutral", Vector2(st.x * 16 + 8, (st.y + 1) * 16), ck.state_planner({}))
+	var r: Dictionary = await rp.run(route, ck.planner_for({}).marks.get("G", []))
+	rp.teardown()
+	await physics_frame
+	_check(not r.ok and r.step == 6 and str(r.log).contains("caught"), "replay: the old descend-the-updraft plan fails at its lift step (%s)" % str(r.log))
+
+
 ## The command line: exit 0 when every check passes, 1 on any failure.
 func test_cli_exit_code() -> void:
 	var exe := OS.get_executable_path()
@@ -427,4 +547,8 @@ func test_run_all_executes_every_check() -> void:
 	_check(ck.executed == Checks.CHECK_COUNT, "run_all executed %d of %d check functions" % [ck.executed, Checks.CHECK_COUNT])
 	var s: Dictionary = Validator.summarize(ck)
 	_check(s.pass > 0 and s.executed == Checks.CHECK_COUNT, "summary: %s" % str(s))
+	# Checks 8-11 read a fixed grid state, not what check 5's union adversary left behind
+	# (a broken crack kept standable would make a 2-row ceiling and a bogus crawl pipe).
+	_check(_all(_results(ck, 8, "walked spaces"), "pass") and _results(ck, 8, "crawl pipes").is_empty(),
+			"run_all: key_gate's 3-tall crack gate is no 2-row space after check 5 ran (%s)" % _results(ck, 8, "walked").map(func(r): return r.msg.left(120)))
 	_check(ck.report.has("required") and ck.report.has("routes") and ck.report.has("budget") and ck.report.has("rhythm"), "the JSON report has the 4.5 sections")

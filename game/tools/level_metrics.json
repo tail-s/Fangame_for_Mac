@@ -104,9 +104,19 @@
 		"fall_cap_air": 330.0,
 		"lift_top_px_above_run_held": 2.0,
 		"lift8_fall_stop_px_above_floor": 92.7,
-		"brave_dive_descends_lift": false,
+		"brave_dive_descends_lift": true,
 		"crumble_fall_s": 0.47,
-		"crumble_respawn_s": 4.02
+		"crumble_respawn_s": 4.02,
+		"lift_fall_through": {
+			"1": true,
+			"2": true,
+			"3": false,
+			"4": false,
+			"5": false
+		},
+		"brave_dive_from_feet_px": 177.6,
+		"brave_dive_steps_out": true,
+		"brave_dive_deepest_feet_px": 640.0
 	},
 	"abilities": {
 		"hover_s": {
@@ -180,30 +190,32 @@
 	},
 	"limits": {
 		"lip_max_passable_tiles": 4.0,
-		"lift_fall_through_max_tiles": 3.0,
+		"lift_fall_through_max_tiles": 2,
 		"min_allowance_px": 16.0
 	},
-	"measured_at": "2026-12-06T13:07:51",
+	"measured_at": "2026-12-09T14:30:52",
 	"tables": {
 		"water_jump_px": {
-			"1": 95.2,
-			"2": 104.2,
-			"3": 115.3,
-			"4": 122.9,
-			"6": 140.6,
-			"8": 158.5,
-			"10": 171.8,
-			"12": 171.8
+			"1": 79.1,
+			"2": 89.0,
+			"3": 95.2,
+			"4": 104.2,
+			"6": 122.9,
+			"8": 140.6,
+			"10": 158.5,
+			"12": 171.8,
+			"16": 171.8
 		},
 		"lowg_jump_px": {
-			"1": 85.5,
-			"2": 95.9,
-			"3": 108.9,
-			"4": 118.2,
-			"6": 140.6,
-			"8": 163.9,
-			"10": 186.3,
-			"12": 204.5
+			"1": 63.3,
+			"2": 74.6,
+			"3": 85.5,
+			"4": 95.9,
+			"6": 118.2,
+			"8": 140.6,
+			"10": 163.9,
+			"12": 186.3,
+			"16": 204.5
 		},
 		"gaps": {
 			"note": "widest run of floor spikes crossed (a '^' strip ON a flat floor, same-height lips; not the bible's pit-onto-slab gap); [holding jump, best release frame]",
@@ -288,7 +300,7 @@
 		"dive_rise_floor_px": 38.8,
 		"dive_rise_air_px": 2.5,
 		"crawler_jump_px": 46.1,
-		"crawler_water3_jump_px": 83.3
+		"crawler_water3_jump_px": 76.2
 	},
 	"shot_bands_measured": {
 		"brave": [
@@ -437,8 +449,12 @@
 		"SABLE dash jump + tag to Brave IX + air dash under a 3-tile ceiling: [5, 5] tiles (bible: about 7.6); the tag does not refill the air dash (player.gd air_dashes_left stays at SABLE's 0)",
 		"an armed tag strike under a 3-tile ceiling crosses [11, 12] tiles: a 10-tile band G holds only with no strike source within 12 tiles (bible rule kept)",
 		"ECHO dash jump + hover under a 3-tile ceiling: [13, 13] tiles (bible band 8-12)",
-		"Brave Dive does not descend a lift column (bible 4.3 IX_BRAVE assumes it does): BASIC_MIN uses the measurement, BASIC_MAX keeps the dive as an option next to the lift's catch",
-		"tables.gaps open_* are spike strips on a flat floor: walking [3,3], dash [9,9] tiles (bible section 2 says 4 and 10 for a pit onto a slab); the planner integrates its own pit arcs, these rows only bracket it",
+		"tables.gaps open_* are spike strips on a flat floor: walking [3, 3], dash [9, 9] tiles (bible section 2 says 4 and 10 for a pit onto a slab); the planner integrates its own pit arcs, these rows only bracket it",
 		"flush ceiling plug (B.7) with the head against it: Brave shot true, Defense shot true, Core Drill false"
-	]
+	],
+	"limits_source": {
+		"lip_max_passable_tiles": "bible section 2 value (abilities.md: 2/616 expert attempts pass a 4-tile lip, 0/616 a 5-tile one); not re-measured by this script",
+		"lift_fall_through_max_tiles": "measured (m_lift: tallest column a falling body lands under, from 5 and 18 rows up)",
+		"min_allowance_px": "BASIC_MIN model margin (edge-to-edge take-off slack), not a measurement"
+	}
 }
