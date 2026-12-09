@@ -1,0 +1,7 @@
+; validator fixture: authoring errors the lint must name.
+##########
+#........#
+#..Q.....#
+#.P....0G#
+#.......#
+##########  
