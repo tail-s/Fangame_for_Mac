@@ -80,6 +80,12 @@ const ENEMIES := {
 const SLEEP_ABOVE := 60
 ## Non-solid cells a beam stops at (their home cells).
 const BEAM_STOPS := ["x", "D", "d", "c", "m", "n"]
+## Non-solid cells the exterior flood does not pass (E2a): cracked walls, fake tiles,
+## gates and boss doors close a building; crumble, holograms and mover homes are not
+## air either. Each of them shows the sky only when it touches exterior air itself (a
+## crumble span in an outdoor slab, a cracked boulder in the open), so a room reached
+## only through one of them stays an interior.
+const FLOOD_STOPS := ["x", "f", "g", "D", "d", "c", "o", "O", "m", "n"]
 ## Kill-zone look per stage (E7: the stage's themed void).
 const VOIDS := {
 	"training": "shredder", "prism_gecko": "data", "gravity_albatross": "vacuum",
@@ -162,8 +168,16 @@ var _spans := {}
 var _gate_cells := {}
 ## group -> devices to stop when it fires (`cut=`).
 var _cut := {}
-## Per cell: 1 = exterior air (no back wall, E2a).
+## Per cell: 1 = exterior (no back wall, E2a).
 var _exterior := PackedByteArray()
+## Per cell, filled once by _build (E2): the back layer to draw, 0 none, 1 wall, 2
+## panel wall; and its edges, bits 0-3 a contact shadow on side up / right / down /
+## left (a solid there), bits 4-7 a cut edge (the backdrop shows there). The draw only
+## reads these, so a reload does no neighbour queries for the back layer.
+var _back_kind := PackedByteArray()
+var _back_edges := PackedByteArray()
+## Glyph code of every cell (_code_grid), for the back-layer draw.
+var _codes := PackedByteArray()
 ## Cover cell -> its Cover node.
 var _cover_of := {}
 ## The reveal asked for (Ranger armor worn); `reveal` is it while IX is active (F7).
@@ -360,6 +374,7 @@ func fire_group(group: String) -> void:
 	if open_groups.has(group):
 		return
 	_open_group(group, true)
+	_retrace_beams()
 	var g := Autoloads.node("Game")
 	if g != null and g.has_method("remember_group"):
 		g.remember_group(stage_id, group, persist_groups.has(group))
@@ -446,7 +461,8 @@ func drop_through(body: PhysicsBody2D, half_width := 6.0) -> bool:
 
 # --- secret cover (E3) --------------------------------------------------------------
 
-## A cover region faded: the tiles around it lose the joints they had with it.
+## A cover region faded: the tiles around it lose the joints they had with it. The back
+## layer does not change (its shading never counted the cover).
 func cover_faded(c) -> void:
 	var r: Rect2i = c.bounds.grow(1)
 	for ch in chunks:
@@ -463,8 +479,9 @@ func _cover_solid(x: int, y: int) -> bool:
 
 # --- back wall (E2) -----------------------------------------------------------------
 
-## Exterior air (sky behind it): 4-connected through air to row 0 within rows
-## 0..@sky_floor. A pane is exterior when one of its neighbours is.
+## Exterior (sky behind it): air 4-connected through air to row 0 within rows
+## 0..@sky_floor, and the FLOOD_STOPS cells and panes that touch such air. Panes pass
+## it on to the panes they touch, so a window of any thickness looks out whole.
 func is_exterior(x: int, y: int) -> bool:
 	if x < 0 or y < 0 or x >= width or y >= height or _exterior.is_empty():
 		return false
@@ -477,58 +494,172 @@ func back_glyph(x: int, y: int) -> String:
 	return line[x] if x >= 0 and x < line.length() else "."
 
 
-## True where the back layer draws a wall behind the cell.
+## True where the back layer draws a wall behind the cell: `;B|` ',' or ':' anywhere,
+## never under '_', else (automatic back wall on) any non-solid or pane cell that is
+## not exterior.
 func has_back_wall(x: int, y: int) -> bool:
-	if x < 0 or y < 0 or x >= width or y >= height:
+	if x < 0 or y < 0 or x >= width or y >= height or _back_kind.size() != width * height:
 		return false
-	var b := back_glyph(x, y)
-	if b == "_":
-		return false
-	if b == "," or b == ":":
-		return true
-	if not back_auto or (is_solid(x, y) and cell(x, y) != "W"):
-		return false
-	return not is_exterior(x, y)
+	return _back_kind[y * width + x] > 0
 
 
-## Air for the exterior flood: not solid, not a cracked wall, a fake tile, a gate or a
-## boss door (doors and gates close a building), and not under cover (a covered pocket
-## is inside the rock).
-func _flood_air(x: int, y: int) -> bool:
-	var c := cell(x, y)
-	return not is_solid(x, y) and not c in ["x", "f", "g", "D", "d"] and not cover_cells.has(Vector2i(x, y))
+## Glyph codes of every cell, row-major ('.' past a short row): byte reads for the
+## whole-map passes of the back layer.
+func _code_grid() -> PackedByteArray:
+	var out := PackedByteArray()
+	for y in height:
+		var buf := rows[y].to_ascii_buffer()
+		if buf.size() > width:
+			buf.resize(width)
+		while buf.size() < width:
+			buf.append(46)
+		out.append_array(buf)
+	return out
 
 
-func _compute_exterior() -> void:
+## 1 for every glyph code in `chars` (a 128-entry table).
+static func _code_table(chars: Array) -> PackedByteArray:
+	var t := PackedByteArray()
+	t.resize(128)
+	for ch in chars:
+		t[ch.unicode_at(0)] = 1
+	return t
+
+
+## is_solid() for every cell (switch gates are not).
+func _solid_grid(codes: PackedByteArray) -> PackedByteArray:
+	var solid := PackedByteArray()
+	solid.resize(codes.size())
+	var table := _code_table(SOLID_CHARS)
+	for i in codes.size():
+		solid[i] = table[codes[i] & 127]
+	for c: Vector2i in _gate_cells:
+		solid[c.y * width + c.x] = 0
+	return solid
+
+
+## E2a exterior flood (see is_exterior). Under cover is inside the rock: never exterior.
+func _compute_exterior(codes: PackedByteArray, solid: PackedByteArray) -> void:
 	_exterior = PackedByteArray()
 	if not back_auto or width == 0:
 		return
-	_exterior.resize(width * height)
+	var n := width * height
+	_exterior.resize(n)
+	var stops := _code_table(FLOOD_STOPS)
+	var open := PackedByteArray()
+	open.resize(n)
+	for i in n:
+		open[i] = 1 if solid[i] == 0 and stops[codes[i] & 127] == 0 else 0
+	var covered := PackedByteArray()
+	covered.resize(n)
+	for c: Vector2i in cover_cells:
+		if c.x >= 0 and c.x < width and c.y >= 0 and c.y < height:
+			open[c.y * width + c.x] = 0
+			covered[c.y * width + c.x] = 1
 	var last := mini(sky_floor, height - 1)
-	var todo: Array[Vector2i] = []
+	var todo := PackedInt32Array()
 	for x in width:
-		if _flood_air(x, 0):
+		if open[x] == 1:
 			_exterior[x] = 1
-			todo.append(Vector2i(x, 0))
+			todo.append(x)
 	while not todo.is_empty():
-		var c: Vector2i = todo.pop_back()
-		for d in [Vector2i.LEFT, Vector2i.RIGHT, Vector2i.UP, Vector2i.DOWN]:
-			var n: Vector2i = c + d
-			if n.x < 0 or n.x >= width or n.y < 0 or n.y > last:
-				continue
-			if _exterior[n.y * width + n.x] == 0 and _flood_air(n.x, n.y):
-				_exterior[n.y * width + n.x] = 1
-				todo.append(n)
-	# Panes take the side they look out to.
+		var i: int = todo[todo.size() - 1]
+		todo.remove_at(todo.size() - 1)
+		var x := i % width
+		var y := i / width
+		if x > 0 and _exterior[i - 1] == 0 and open[i - 1] == 1:
+			_exterior[i - 1] = 1
+			todo.append(i - 1)
+		if x < width - 1 and _exterior[i + 1] == 0 and open[i + 1] == 1:
+			_exterior[i + 1] = 1
+			todo.append(i + 1)
+		if y > 0 and _exterior[i - width] == 0 and open[i - width] == 1:
+			_exterior[i - width] = 1
+			todo.append(i - width)
+		if y < last and _exterior[i + width] == 0 and open[i + width] == 1:
+			_exterior[i + width] = 1
+			todo.append(i + width)
+	# Stops and panes touching exterior air show the sky in their own cell.
+	var air := _exterior.duplicate()
+	var pane := 87  # 'W'
+	var panes := PackedInt32Array()
+	for i in n:
+		var c := codes[i]
+		if (stops[c & 127] == 0 or solid[i] == 1) and c != pane or covered[i] == 1:
+			continue
+		var x := i % width
+		var y := i / width
+		if (x > 0 and air[i - 1] == 1) or (x < width - 1 and air[i + 1] == 1) \
+				or (y > 0 and air[i - width] == 1) or (y < height - 1 and air[i + width] == 1):
+			_exterior[i] = 1
+			if c == pane:
+				panes.append(i)
+	while not panes.is_empty():
+		var i: int = panes[panes.size() - 1]
+		panes.remove_at(panes.size() - 1)
+		var x := i % width
+		var y := i / width
+		for j in [i - 1 if x > 0 else -1, i + 1 if x < width - 1 else -1, i - width if y > 0 else -1,
+				i + width if y < last else -1]:
+			if j >= 0 and codes[j] == pane and _exterior[j] == 0:
+				_exterior[j] = 1
+				panes.append(j)
+
+
+## The back layer of every cell (`_back_kind`, `_back_edges`). Contact shadows come
+## from solids and fake tiles only, never from cover: the cover hides the back layer
+## while it stands, and the room behind it must look like any other room once it fades.
+func _compute_back(codes: PackedByteArray, solid: PackedByteArray) -> void:
+	var n := width * height
+	_back_kind = PackedByteArray()
+	_back_kind.resize(n)
+	_back_edges = PackedByteArray()
+	_back_edges.resize(n)
+	var pane := 87  # 'W'
+	if back_auto:
+		for i in n:
+			if (solid[i] == 0 or codes[i] == pane) and _exterior[i] == 0:
+				_back_kind[i] = 1
+	for y: int in back_lines:
+		if y < 0 or y >= height:
+			continue
+		var line: String = back_lines[y]
+		for x in mini(line.length(), width):
+			match line[x]:
+				"_":
+					_back_kind[y * width + x] = 0
+				",":
+					_back_kind[y * width + x] = 1
+				":":
+					_back_kind[y * width + x] = 2
+	var shade := solid.duplicate()
+	var fake := 102  # 'f'
+	for i in n:
+		if codes[i] == fake:
+			shade[i] = 1
 	for y in height:
 		for x in width:
-			if cell(x, y) == "W":
-				for d in [Vector2i.LEFT, Vector2i.RIGHT, Vector2i.UP, Vector2i.DOWN]:
-					var n: Vector2i = Vector2i(x, y) + d
-					if n.x >= 0 and n.x < width and n.y >= 0 and n.y < height and cell(n.x, n.y) != "W" \
-							and _exterior[n.y * width + n.x] == 1:
-						_exterior[y * width + x] = 1
-						break
+			var i := y * width + x
+			if _back_kind[i] == 0:
+				continue
+			var e := 0
+			if y == 0 or shade[i - width] == 1:
+				e |= 1
+			elif _back_kind[i - width] == 0:
+				e |= 16
+			if x == width - 1 or shade[i + 1] == 1:
+				e |= 2
+			elif _back_kind[i + 1] == 0:
+				e |= 32
+			if y == height - 1 or shade[i + width] == 1:
+				e |= 4
+			elif _back_kind[i + width] == 0:
+				e |= 64
+			if x == 0 or shade[i - 1] == 1:
+				e |= 8
+			elif _back_kind[i - 1] == 0:
+				e |= 128
+			_back_edges[i] = e
 
 
 # --- E4 mover rule (lint) -----------------------------------------------------------
@@ -583,8 +714,16 @@ func _build() -> void:
 				for y in range(r.position.y, r.end.y):
 					for x in range(r.position.x, r.end.x):
 						_gate_cells[Vector2i(x, y)] = _defs[g].params.get("group", "a")
-	_compute_exterior()
 	var back_layer := back_auto or not back_lines.is_empty() or _spans.has("*") or _spans.has("W")
+	_exterior = PackedByteArray()
+	_back_kind = PackedByteArray()
+	_back_edges = PackedByteArray()
+	_codes = PackedByteArray()
+	if back_layer and width > 0:
+		_codes = _code_grid()
+		var solid := _solid_grid(_codes)
+		_compute_exterior(_codes, solid)
+		_compute_back(_codes, solid)
 	for layer in ([1, 0] if back_layer else [0]):
 		for cy in range(0, height, CHUNK):
 			for cx in range(0, width, CHUNK):
@@ -713,7 +852,7 @@ func _build() -> void:
 					goal = Goal.new()
 					_place(goal, feet)
 				"+":
-					var id: String = params_at(x, y).get("id", "%s_hp_%d_%d" % [stage_id, x, y])
+					var id: String = MapFormat.tank_id(stage_id, params_at(x, y), x, y)
 					if not collected.has(id):
 						_add_pickup("hp", "", id, feet)
 				"K", "Y":
@@ -903,7 +1042,6 @@ func _add_pickup(kind: String, part: String, id: String, pos: Vector2) -> void:
 ## its index in row-major scan order x 1.1 s; format 2 maps never depend on that order.
 func _add_laser(x: int, y: int, c: String, index: int) -> void:
 	var p := params_at(x, y)
-	var d: Vector2i = DIRS.get(p.get("dir", ""), EMITTERS[c][0])
 	var laser := Laser.new()
 	laser.style = EMITTERS[c][1]
 	laser.emitter_rect = Rect2(x * TILE, y * TILE, TILE, TILE)
@@ -911,6 +1049,21 @@ func _add_laser(x: int, y: int, c: String, index: int) -> void:
 	laser.off_time = p.get("off", Laser.OFF_TIME)
 	laser.warn_time = p.get("warn", Laser.WARN_TIME)
 	laser.on_time = p.get("on", Laser.ON_TIME)
+	var t := _trace_beam(x, y, c)
+	laser.segments = t.segments
+	laser.open_end = t.open_end
+	add_child(laser)
+	lasers.append(laser)
+	_add_cut(p, laser)
+
+
+## The beam path of the emitter at (x, y): segments from mirror to mirror until a solid,
+## a beam stop, a closed gate, the map edge or `reach=` tiles.
+func _trace_beam(x: int, y: int, c: String) -> Dictionary:
+	var p := params_at(x, y)
+	var d: Vector2i = DIRS.get(p.get("dir", ""), EMITTERS[c][0])
+	var segments := []
+	var open_end := false
 	var reach: int = int(ceilf(p.get("reach", 400.0)))
 	var pos := Vector2i(x, y)
 	var start := _cell_center(pos) + Vector2(d) * (TILE / 2.0)
@@ -920,26 +1073,33 @@ func _add_laser(x: int, y: int, c: String, index: int) -> void:
 		pos += d
 		var cc := cell(pos.x, pos.y)
 		if pos.x < 0 or pos.x >= width or pos.y < 0 or pos.y >= height:
-			laser.segments.append([start, _cell_center(pos - d) + Vector2(d) * (TILE / 2.0)])
+			segments.append([start, _cell_center(pos - d) + Vector2(d) * (TILE / 2.0)])
 			break
 		if is_solid(pos.x, pos.y) or cc in BEAM_STOPS or (cc == "g" and not open_groups.has(_gate_cells.get(pos, ""))):
-			laser.segments.append([start, _cell_center(pos) - Vector2(d) * (TILE / 2.0)])
+			segments.append([start, _cell_center(pos) - Vector2(d) * (TILE / 2.0)])
 			break
 		if steps > reach:
 			# `reach=` tiles: a tell beam ends in open air.
-			laser.segments.append([start, _cell_center(pos) - Vector2(d) * (TILE / 2.0)])
-			laser.open_end = true
+			segments.append([start, _cell_center(pos) - Vector2(d) * (TILE / 2.0)])
+			open_end = true
 			break
 		if cc == "/" or cc == "\\":
-			laser.segments.append([start, _cell_center(pos)])
+			segments.append([start, _cell_center(pos)])
 			start = _cell_center(pos)
 			if cc == "/":
 				d = Vector2i(-d.y, -d.x)
 			else:
 				d = Vector2i(d.y, d.x)
-	add_child(laser)
-	lasers.append(laser)
-	_add_cut(p, laser)
+	return {"segments": segments, "open_end": open_end}
+
+
+## A group opened during play: beams that stopped on one of its gates go on through.
+func _retrace_beams() -> void:
+	for laser in lasers:
+		var at := Vector2i(laser.emitter_rect.position / TILE)
+		var t := _trace_beam(at.x, at.y, cell(at.x, at.y))
+		if t.segments != laser.segments:
+			laser.retrace(t.segments, t.open_end)
 
 
 func _add_cut(p: Dictionary, device: Node) -> void:
@@ -1475,8 +1635,9 @@ func _draw_mirror(pos: Vector2, slash: bool) -> void:
 			Rect2((0 if slash else 1) * TILE, 0, TILE, TILE))
 
 
-## Catwalk (E5): a steel deck across the top of the cell over a light truss, with a post
-## down to the ground or a wall bracket at an open end.
+## Catwalk (E5): a steel deck across the top of the cell over a light truss. At an end
+## against a wall a bracket holds it; at a free end a post runs down to the ground when
+## there is ground within POST_REACH cells, else the truss just ends in a short cap.
 func _draw_catwalk(x: int, y: int, pos: Vector2) -> void:
 	_ci.draw_rect(Rect2(pos, Vector2(TILE, 4)), STEEL[0])
 	_ci.draw_rect(Rect2(pos + Vector2(0, 0), Vector2(TILE, 1)), STEEL[4])
@@ -1498,8 +1659,32 @@ func _draw_catwalk(x: int, y: int, pos: Vector2) -> void:
 			_ci.draw_rect(Rect2(ex, pos.y, 2, 7), STEEL[1])
 			_ci.draw_rect(Rect2(ex, pos.y + 4, 2, 1), STEEL[3])
 		else:
-			_ci.draw_rect(Rect2(ex, pos.y + 3, 2, TILE - 3), STEEL[1])
-			_ci.draw_rect(Rect2(ex + (1.0 if side < 0 else 0.0), pos.y + 3, 1, TILE - 3), STEEL[2])
+			var ground := _post_ground(x, y)
+			var length := float(ground * TILE - 3) if ground > 0 else 6.0
+			_ci.draw_rect(Rect2(ex, pos.y + 3, 2, length), STEEL[1])
+			_ci.draw_rect(Rect2(ex + (1.0 if side < 0 else 0.0), pos.y + 3, 1, length), STEEL[2])
+			if ground > 0:
+				# Foot plate on the ground.
+				_ci.draw_rect(Rect2(ex - 1.0, pos.y + ground * TILE - 1.0, 4, 1), STEEL[3])
+
+
+## Cells a free catwalk post may reach down to the ground.
+const POST_REACH := 6
+## Cells a post may pass on its way down (anything else ends it in the air).
+const POST_THROUGH := [".", "z", "|", "~", "P", "C", "G", "w", "t", "y", "j", "+", "s"]
+
+
+## Rows from the catwalk at (x, y) down to the top of the ground under it (0: none
+## within POST_REACH, or something other than air in the way).
+func _post_ground(x: int, y: int) -> int:
+	for k in range(1, POST_REACH + 1):
+		if y + k >= height:
+			return 0
+		if is_solid(x, y + k):
+			return k
+		if not cell(x, y + k) in POST_THROUGH:
+			return 0
+	return 0
 
 
 ## Pane (E2): a solid drawn as glass, ice or a grille over its own cell's back layer
@@ -1560,56 +1745,113 @@ func draw_cover(ci: CanvasItem, cells: Dictionary) -> void:
 # --- back layer (E2) ------------------------------------------------------------------
 
 ## Draws the back layer of `r` onto `ci` (LevelChunk with `back` set): the automatic
-## back wall, `;B|` walls, windows and props, and the themed void of kill zones.
+## back wall, `;B|` walls, windows and props, and the themed void of kill zones. It
+## reads what _compute_back stored and draws in passes (every wall texture, then the
+## darkening as one rect per run, then edges and props), so a chunk is a few batches.
 func draw_back(ci: CanvasItem, r: Rect2i) -> void:
 	_ci = ci
+	if _codes.size() != width * height or width == 0:
+		return
+	var star := 42  # '*'
+	var walls := _back_kind.size() == width * height
+	if walls:
+		for y in range(r.position.y, r.end.y):
+			var row := y * width
+			for x in range(r.position.x, r.end.x):
+				if _back_kind[row + x] > 0 and _codes[row + x] != star:
+					var hsh := absi((x * 73856093) ^ (y * 19349663)) % 20
+					var v := 0 if hsh < 11 else (1 if hsh < 15 else (2 if hsh < 18 else 3))
+					_ci.draw_texture_rect_region(_tileset, Rect2(x * TILE, y * TILE, TILE, TILE),
+							Rect2(0, v * TILE, TILE, TILE))
+	if _spans.has("*"):
+		for y in range(r.position.y, r.end.y):
+			for x in range(r.position.x, r.end.x):
+				if _codes[y * width + x] == star:
+					_draw_void(x, y, Vector2(x * TILE, y * TILE))
+	if not walls:
+		return
+	# Darkened to a back wall (':' a lighter panel tone): one rect per run of a tone.
+	var tones := [Color(), Color(0.03, 0.04, 0.1, 0.72), Color(0.03, 0.04, 0.1, 0.6)]
 	for y in range(r.position.y, r.end.y):
-		for x in range(r.position.x, r.end.x):
-			var pos := Vector2(x * TILE, y * TILE)
-			if cell(x, y) == "*":
-				_draw_void(x, y, pos)
+		var row := y * width
+		var x := r.position.x
+		while x < r.end.x:
+			var k := _back_kind[row + x]
+			if k == 0 or _codes[row + x] == star:
+				x += 1
 				continue
-			var solid := is_solid(x, y) and cell(x, y) != "W"
-			if has_back_wall(x, y):
-				_draw_back_wall(x, y, pos, back_glyph(x, y) == ":")
-			if not solid:
-				var b := back_glyph(x, y)
-				if b in ["T", "L", "=", "!", "S"]:
-					_draw_prop(b, x, y, pos)
+			var x0 := x
+			while x < r.end.x and _back_kind[row + x] == k and _codes[row + x] != star:
+				x += 1
+			_ci.draw_rect(Rect2(x0 * TILE, y * TILE, (x - x0) * TILE, TILE), tones[k])
+	# Panel seams; contact shadows under the solids around a room (3 px), and the wall's
+	# cut edge where the backdrop shows (1 px).
+	var shadow := Color(0.0, 0.0, 0.04, 0.3)
+	var cut := Color(0.0, 0.0, 0.03, 0.85)
+	for y in range(r.position.y, r.end.y):
+		var row := y * width
+		for x in range(r.position.x, r.end.x):
+			var i := row + x
+			if _back_kind[i] == 0 or _codes[i] == star:
+				continue
+			var pos := Vector2(x * TILE, y * TILE)
+			if _back_kind[i] == 2:
+				_ci.draw_rect(Rect2(pos, Vector2(TILE, 1)), Color(0.0, 0.0, 0.05, 0.45))
+				_ci.draw_rect(Rect2(pos, Vector2(1, TILE)), Color(0.0, 0.0, 0.05, 0.45))
+				_ci.draw_rect(Rect2(pos + Vector2(1, 1), Vector2(TILE - 1, 1)), Color(1, 1, 1, 0.05))
+			var e := _back_edges[i]
+			if e == 0:
+				continue
+			for side in 4:
+				var thick := 0.0
+				var c := shadow
+				if e & (1 << side):
+					thick = 3.0
+				elif e & (16 << side):
+					thick = 1.0
+					c = cut
+				else:
+					continue
+				match side:
+					0:
+						_ci.draw_rect(Rect2(pos, Vector2(TILE, thick)), c)
+					1:
+						_ci.draw_rect(Rect2(pos + Vector2(TILE - thick, 0), Vector2(thick, TILE)), c)
+					2:
+						_ci.draw_rect(Rect2(pos + Vector2(0, TILE - thick), Vector2(TILE, thick)), c)
+					3:
+						_ci.draw_rect(Rect2(pos, Vector2(thick, TILE)), c)
+	for y in range(r.position.y, r.end.y):
+		if not back_lines.has(y):
+			continue
+		var line: String = back_lines[y]
+		for x in range(r.position.x, mini(r.end.x, line.length())):
+			var b := line[x]
+			if b == "_":
+				_draw_window_frame(x, y, Vector2(x * TILE, y * TILE))
+			elif b in ["T", "L", "=", "!", "S"] and _codes[y * width + x] != star \
+					and not (is_solid(x, y) and cell(x, y) != "W"):
+				_draw_prop(b, x, y, Vector2(x * TILE, y * TILE))
 
 
-## Back wall: a darkened plain cell of the stage atlas (':' a lighter panel tone with
-## seams), shaded toward the solids around it and rimmed where the sky shows.
-func _draw_back_wall(x: int, y: int, pos: Vector2, panel: bool) -> void:
-	var hsh := absi((x * 73856093) ^ (y * 19349663)) % 20
-	var v := 0 if hsh < 11 else (1 if hsh < 15 else (2 if hsh < 18 else 3))
-	var cell_rect := Rect2(pos, Vector2(TILE, TILE))
-	_ci.draw_texture_rect_region(_tileset, cell_rect, Rect2(0, v * TILE, TILE, TILE))
-	_ci.draw_rect(cell_rect, Color(0.03, 0.04, 0.1, 0.6 if panel else 0.72))
-	if panel:
-		_ci.draw_rect(Rect2(pos, Vector2(TILE, 1)), Color(0.0, 0.0, 0.05, 0.45))
-		_ci.draw_rect(Rect2(pos, Vector2(1, TILE)), Color(0.0, 0.0, 0.05, 0.45))
-		_ci.draw_rect(Rect2(pos + Vector2(1, 1), Vector2(TILE - 1, 1)), Color(1, 1, 1, 0.05))
-	for d in [Vector2i.UP, Vector2i.DOWN, Vector2i.LEFT, Vector2i.RIGHT]:
-		var nx: int = x + d.x
-		var ny: int = y + d.y
-		var edge := Rect2()
-		var thick := 3.0 if _looks_solid(nx, ny) else 1.0
-		match d:
-			Vector2i.UP:
-				edge = Rect2(pos, Vector2(TILE, thick))
-			Vector2i.DOWN:
-				edge = Rect2(pos + Vector2(0, TILE - thick), Vector2(TILE, thick))
-			Vector2i.LEFT:
-				edge = Rect2(pos, Vector2(thick, TILE))
-			Vector2i.RIGHT:
-				edge = Rect2(pos + Vector2(TILE - thick, 0), Vector2(thick, TILE))
-		if _looks_solid(nx, ny):
-			# Contact shadow under the solid around the room.
-			_ci.draw_rect(edge, Color(0.0, 0.0, 0.04, 0.3))
-		elif nx >= 0 and ny >= 0 and nx < width and ny < height and not has_back_wall(nx, ny):
-			# The wall's cut edge where the backdrop shows.
-			_ci.draw_rect(edge, Color(0.0, 0.0, 0.03, 0.85))
+## `;B|` window '_' (E2b): a steel frame where it meets back wall (lintel, jambs and a
+## deeper sill with a lit top), its inner edge lit.
+func _draw_window_frame(x: int, y: int, pos: Vector2) -> void:
+	# side: [neighbour, frame rect, lit inner edge, its colour]
+	var sides := [
+		[Vector2i.UP, Rect2(0, 0, TILE, 2), Rect2(0, 1, TILE, 1), STEEL[2]],
+		[Vector2i.RIGHT, Rect2(TILE - 2, 0, 2, TILE), Rect2(TILE - 2, 0, 1, TILE), STEEL[2]],
+		[Vector2i.DOWN, Rect2(0, TILE - 3, TILE, 3), Rect2(0, TILE - 3, TILE, 1), STEEL[3]],
+		[Vector2i.LEFT, Rect2(0, 0, 2, TILE), Rect2(1, 0, 1, TILE), STEEL[2]],
+	]
+	for s in sides:
+		var d: Vector2i = s[0]
+		if back_glyph(x + d.x, y + d.y) == "_" or not has_back_wall(x + d.x, y + d.y):
+			continue
+		var frame: Rect2 = s[1]
+		var lit: Rect2 = s[2]
+		_ci.draw_rect(Rect2(pos + frame.position, frame.size), STEEL[1])
+		_ci.draw_rect(Rect2(pos + lit.position, lit.size), s[3])
 
 
 ## Kill zone (E7): the stage's themed void, solid dark with its pattern and a hot edge

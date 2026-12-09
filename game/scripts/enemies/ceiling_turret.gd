@@ -32,11 +32,14 @@ func _physics_process(delta: float) -> void:
 	var to: Vector2 = p.global_position + Vector2(0, -13) - muzzle
 	if to.length() > sight:
 		return
-	var want := to.normalized()
-	want.y = maxf(want.y, -0.2)  # cannot aim far above the horizon
-	aim = aim.slerp(want.normalized(), 0.12)
+	# Angles in the lower half-plane only (0 right .. PI left, through straight down),
+	# eased linearly, so the barrel never swings up through the ceiling side. A target
+	# above the horizon is not fired at (it would mean shooting up through catwalks).
+	var want := clampf(atan2(maxf(to.y, 0.0), to.x), 0.0, PI)
+	var now := clampf(atan2(maxf(aim.y, 0.0), aim.x), 0.0, PI)
+	aim = Vector2.from_angle(lerpf(now, want, 0.12))
 	cooldown -= delta
-	if cooldown <= 0.0:
+	if cooldown <= 0.0 and to.y >= -4.0:
 		cooldown = fire_interval
 		var shot := EnemyShot.new()
 		shot.velocity = aim * shot_speed

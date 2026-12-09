@@ -6,7 +6,7 @@ extends RefCounted
 ##
 ## Format 1 is every map written before the redesign: it keeps today's behaviour (scan
 ## order laser phases, the walkable strip above row 0, no automatic back wall) and its
-## problems are only warnings. `; @format 2` opts a map into the strict rules: problems
+## problems are only warnings, except redesign syntax in it (_lint_legacy). `; @format 2` opts a map into the strict rules: problems
 ## are errors, the roof is sealed flush with row 0, device phases are explicit and the
 ## back wall is drawn by default.
 
@@ -47,6 +47,14 @@ const ENUM_KEYS := {
 const GROUP_KEYS := ["group", "cut"]
 ## Devices that run on a clock: a format 2 map gives each of them a phase.
 const CLOCKED := ["m", "n", ">", "<", "v", "u", "o", "O", "e"]
+## Main-grid glyphs added by the redesign (E2, E5-E8): no format 1 map uses them.
+const NEW_GLYPHS := "-A[]*sryj=W"
+## Glyphs attached to a solid on one side (E7 spikes, E8 ceiling turret) and the
+## side their support is on.
+const ATTACHED := {"^": Vector2i.DOWN, "A": Vector2i.UP, "[": Vector2i.LEFT, "]": Vector2i.RIGHT,
+		"r": Vector2i.UP}
+const SIDE_NAMES := {Vector2i.DOWN: "below", Vector2i.UP: "above", Vector2i.LEFT: "on its left",
+		Vector2i.RIGHT: "on its right"}
 ## Default `@sky_floor`: exterior (sky) cells only in rows 0..27 (E2).
 const SKY_FLOOR := 27
 ## What a mover's sweep and its rider's space must not touch (E4 mover rule), besides
@@ -181,6 +189,30 @@ static func parse(text: String, condition := Callable()) -> Dictionary:
 					_add(problems, strict, "%s line under map row %d: unknown glyph '%s' at column %d" % [tag, r,
 							ov[x].c_escape(), x])
 					break
+	return out
+
+
+## Save id of the HP tank at (x, y) (F5): `id=` of its `@def`, else keyed by its tile.
+static func tank_id(stage: String, params: Dictionary, x: int, y: int) -> String:
+	return params.get("id", "%s_hp_%d_%d" % [stage, x, y])
+
+
+## What the save needs to know of a stage file (F5, game.gd): {"id": stage id,
+## "format": 1 or 2, "tanks": {tank id: true}} with every HP tank either layout of its
+## `@alt` lines places (every requirement unmet, every one met).
+static func tank_info(text: String) -> Dictionary:
+	var out := {"id": "", "format": 1, "tanks": {}}
+	for met in [false, true]:
+		var parsed := parse(text, func(_req: String) -> bool: return met)
+		out.id = parsed.meta.get("id", "")
+		out.format = parsed.format
+		for y in parsed.rows.size():
+			var row: String = parsed.rows[y]
+			for x in row.length():
+				if row[x] == "+":
+					var g: String = parsed.src[y][x]
+					var params: Dictionary = parsed.defs[g].params if parsed.defs.has(g) else {}
+					out.tanks[tank_id(out.id, params, x, y)] = true
 	return out
 
 
@@ -320,6 +352,9 @@ static func lint_level(level, problems: Array) -> void:
 	var strict: bool = level.format >= 2
 	if strict:
 		_lint_phases(level, problems)
+	else:
+		_lint_legacy(level, problems)
+	_lint_attached(level, problems, strict)
 	_lint_movers(level, problems, strict)
 	_lint_groups(level, problems, strict)
 	var sky: int = level.sky_floor
@@ -345,7 +380,55 @@ static func lint_level(level, problems: Array) -> void:
 		_add(problems, false, "'j' hopper (E10) is not built yet: it spawns a walker")
 
 
-## Format 2: every clocked device carries an explicit phase (E4).
+## A format 1 map that uses redesign syntax is a new map that forgot `; @format 2`
+## (format 1 would quietly keep the roof strip, scan-order phases and warnings-only
+## lint): an error even though format 1 problems are otherwise warnings.
+static func _lint_legacy(level, problems: Array) -> void:
+	var used := []
+	if not level.meta.get("defs", []).is_empty():
+		used.append("@def")
+	if not level.cover_cells.is_empty():
+		used.append(";F|")
+	if not level.back_lines.is_empty():
+		used.append(";B|")
+	for ch in NEW_GLYPHS:
+		if level.has_glyph(ch):
+			used.append("'%s'" % ch)
+	if not used.is_empty():
+		problems.append({"error": true, "text": "a format 1 map uses redesign syntax (%s): start it with '; @format 2'"
+				% ", ".join(used)})
+
+
+## E7 / E8: spikes and ceiling turrets sit against the solid they are attached to
+## ('^' floor below, 'A' ceiling above, '[' wall on the left, ']' on the right, 'r'
+## ceiling above). A swapped '[' / ']' would put the lethal strip on the open side.
+## Off the map counts as solid (E1).
+static func _lint_attached(level, problems: Array, strict: bool) -> void:
+	var seen := {}
+	var order := []
+	for y in level.height:
+		for x in level.width:
+			var c: String = level.cell(x, y)
+			if not ATTACHED.has(c):
+				continue
+			var n: Vector2i = Vector2i(x, y) + ATTACHED[c]
+			var off: bool = n.x < 0 or n.y < 0 or n.x >= level.width or n.y >= level.height
+			if off or level.is_solid(n.x, n.y):
+				continue
+			if seen.has(c):
+				seen[c].count += 1
+			else:
+				seen[c] = {"at": Vector2i(x, y), "count": 1}
+				order.append(c)
+	for c in order:
+		var s: Dictionary = seen[c]
+		var more: String = "" if s.count == 1 else " (%d cells)" % s.count
+		_add(problems, strict, "'%s' at (%d,%d) has no solid %s to hang on%s" % [c, s.at.x, s.at.y,
+				SIDE_NAMES[ATTACHED[c]], more])
+
+
+## Format 2: every clocked device carries an explicit phase (E4): a plain glyph cannot,
+## so each emitter, mover, hologram and electric floor of a format 2 map is a `@def`.
 static func _lint_phases(level, problems: Array) -> void:
 	var missing := {}
 	var order := []
@@ -358,7 +441,7 @@ static func _lint_phases(level, problems: Array) -> void:
 				missing[key] = Vector2i(x, y)
 				order.append(key)
 	for key in order:
-		_add(problems, false, "'%s' at (%d,%d) has no explicit phase (E4: @def ... phase=)" % [key,
+		_add(problems, true, "'%s' at (%d,%d) has no explicit phase (E4: give it a @def ... phase=)" % [key,
 				missing[key].x, missing[key].y])
 
 

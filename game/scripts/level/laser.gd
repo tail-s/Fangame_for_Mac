@@ -49,6 +49,11 @@ func _ready() -> void:
 	_area.collision_layer = Layers.HAZARD
 	_area.collision_mask = 0
 	_area.monitorable = false
+	_add_shapes()
+	add_child(_area)
+
+
+func _add_shapes() -> void:
 	for seg in segments:
 		var a: Vector2 = seg[0]
 		var b: Vector2 = seg[1]
@@ -58,7 +63,21 @@ func _ready() -> void:
 		cs.shape = shape
 		cs.position = (a + b) / 2.0
 		_area.add_child(cs)
-	add_child(_area)
+
+
+## A new beam path (level.gd: a switch gate on the old one opened). The zone is taken
+## out of the space and put back with the new shapes on the next physics frame (when
+## the beam is on), so a player standing in the new stretch is hit (as F2).
+func retrace(new_segments: Array, new_open_end: bool) -> void:
+	segments = new_segments
+	open_end = new_open_end
+	if _area != null:
+		_area.monitorable = false
+		for cs in _area.get_children():
+			_area.remove_child(cs)
+			cs.free()
+		_add_shapes()
+	queue_redraw()
 
 
 func is_on() -> bool:

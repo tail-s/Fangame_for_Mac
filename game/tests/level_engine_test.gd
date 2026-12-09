@@ -21,7 +21,7 @@ const Flyer = preload("res://scripts/enemies/flyer.gd")
 const CeilingTurret = preload("res://scripts/enemies/ceiling_turret.gd")
 const InputSetup = preload("res://scripts/core/input_setup.gd")
 
-const EXPECTED_CHECKS := 63
+const EXPECTED_CHECKS := 75
 const T := 16.0
 
 var _pass := 0
@@ -39,6 +39,7 @@ func _initialize() -> void:
 
 func _run_all() -> void:
 	test_lint()
+	test_lint_on_built_maps()
 	test_free_glyphs_and_legacy_maps()
 	await test_sealed_roof()
 	test_def_parameters()
@@ -51,15 +52,18 @@ func _run_all() -> void:
 	await test_one_way()
 	await test_switch_body_only()
 	await test_switch_memory()
+	await test_beam_through_opened_gate()
 	await test_cover()
 	test_back_wall()
+	test_back_wall_rooms()
 	test_back_overlay()
 	await test_flyer_and_ceiling_turret()
+	await test_ceiling_turret_above()
 	await test_enemy_sleep()
 	await test_f2_switch_on()
 	await test_f3_breaker()
 	await test_f4_crush_sight()
-	test_f5_migration()
+	test_f5_save_follows_maps()
 	await test_f7_reveal_and_hover()
 	await test_f8_coyote_dash()
 	_check(_pass + _fail == EXPECTED_CHECKS, "all %d checks ran (%d)" % [EXPECTED_CHECKS, _pass + _fail])
@@ -119,6 +123,44 @@ func test_lint() -> void:
 	var legacy := MapFormat.parse(text.replace("; @format 2\n", ""))
 	_check(legacy.problems.size() == parsed.problems.size() and legacy.problems.all(func(p): return not p.error),
 			"E1 lint: an old map gets the same %d problems as warnings, never errors" % legacy.problems.size())
+
+
+const ATTACH_BAD := """; @format 2
+#######
+#.....#
+#.A.[.#
+#.r...#
+#..]..#
+#######
+"""
+
+
+## lint_level: attachment of spikes and ceiling turrets (E7 / E8), explicit phases in
+## format 2 (E4), redesign syntax in a map that forgot `; @format 2`.
+func test_lint_on_built_maps() -> void:
+	var bad = _level(ATTACH_BAD)
+	var errors: Array = bad.lint().filter(func(p): return p.error).map(func(p): return p.text)
+	var want := ["'A' at (2,2) has no solid above", "'[' at (4,2) has no solid on its left",
+			"'r' at (2,3) has no solid above", "']' at (3,4) has no solid on its right"]
+	var missing: Array = want.filter(func(w): return errors.filter(func(e): return e.contains(w)).is_empty())
+	var good = _level(SPIKE_MAP)
+	var clean: Array = good.lint().filter(func(p): return p.text.contains("to hang on"))
+	_check(missing.is_empty() and clean.is_empty(),
+			"E7/E8 lint: a floating 'A', a swapped '[' / ']' and a floating 'r' are errors (missing %s)" % str(missing))
+	bad.free()
+	good.free()
+	var plain = _level("; @format 2\n.....\n>....\n#####\n")
+	var phased = _level("; @format 2\n; @def L > phase=0\n.....\nL....\n#####\n")
+	var phase_err: Array = plain.lint().filter(func(p): return p.error and p.text.contains("has no explicit phase"))
+	_check(not phase_err.is_empty() and phased.lint().filter(func(p): return p.text.contains("phase")).is_empty(),
+			"E4 lint: a plain emitter in a format 2 map is an error (every clocked device is a @def with phase=)")
+	plain.free()
+	phased.free()
+	var forgot = _level("#......#\n#..--..#\n########\n")
+	var legacy: Array = forgot.lint().filter(func(p): return p.error and p.text.contains("start it with '; @format 2'"))
+	_check(forgot.format == 1 and not legacy.is_empty(),
+			"E1 lint: a map that uses redesign syntax without '; @format 2' fails the lint")
+	forgot.free()
 
 
 func test_free_glyphs_and_legacy_maps() -> void:
@@ -430,6 +472,8 @@ const CATWALK := """; @format 2
 
 func test_one_way() -> void:
 	var lv = _level(CATWALK)
+	_check(lv._post_ground(4, 4) == 3 and lv._post_ground(4, 1) == 0,
+			"E5 art: a free catwalk end's post reaches the ground 3 rows down (none where a catwalk is in the way)")
 	var p = await _put(lv, 5, 1)
 	await _frames(40)
 	_check(p.is_on_floor() and absf(p.position.y - 4 * T) < 0.5, "E5: a falling player lands on the catwalk (y %.1f)" % p.position.y)
@@ -494,12 +538,19 @@ const SWITCH_MAP := """; @id e6
 func test_switch_body_only() -> void:
 	game.clear_checkpoint()
 	var lv = _level(SWITCH_MAP, "e6")
+	# A level 1 shot (14 x 8) across the switch cell, clear of the floor; it must reach
+	# past the switch for the check to mean anything.
 	var shot := PlayerShot.new()
-	shot.setup(2, 1)
-	shot.position = Vector2(3 * T, 3.5 * T)
+	shot.setup(1, 1)
+	shot.position = Vector2(3 * T, 3 * T + 6.0)
 	lv.add_child(shot)
-	await _frames(25)
-	_check(lv.open_groups.is_empty(), "E6: a shot through the switch fires nothing")
+	var far := 0.0
+	for i in 25:
+		await physics_frame
+		if is_instance_valid(shot):
+			far = maxf(far, shot.position.x)
+	_check(far > 7 * T and lv.open_groups.is_empty(),
+			"E6: a shot through the switch fires nothing (it flew on to x %.0f)" % far)
 	var p = await _put(lv, 3, 3)
 	p.setup_party(["sable"], 16)
 	p.facing = 1
@@ -578,6 +629,40 @@ func test_switch_memory() -> void:
 	g2.free()
 
 
+const GATE_BEAM := """; @id e6l
+; @format 2
+; @def J s group=b
+; @def Q g group=b
+; @def L > phase=0 off=0.2 warn=0.1 on=5
+############
+#....Q.....#
+L....Q.....#
+#.J..Q.....#
+############
+"""
+
+
+## E6 with beams: a beam that stopped on a gate goes on through it once the gate opens
+## during play, and hits a player standing still in the new stretch.
+func test_beam_through_opened_gate() -> void:
+	game.clear_checkpoint()
+	var lv = _level(GATE_BEAM, "e6l")
+	var laser = lv.lasers[0]
+	var end_before: float = laser.segments[-1][1].x
+	var p = await _put(lv, 8, 3)
+	var hp0: int = p.hp
+	await _frames(40)
+	var safe: bool = p.hp == hp0 and laser.is_on()
+	lv.fire_group("b")
+	var end_after: float = laser.segments[-1][1].x
+	await _frames(20)
+	_check(end_before == 5 * T and end_after == 11 * T and safe and p.hp < hp0,
+			"E6: an opened gate lets its beam through (end x %.0f -> %.0f) and it hits a player standing there (hp %d -> %d)"
+			% [end_before, end_after, hp0, p.hp])
+	await _drop(lv)
+	game.clear_checkpoint()
+
+
 # --- E3 ------------------------------------------------------------------------------
 
 const COVER_MAP := """; @format 2
@@ -596,6 +681,12 @@ func test_cover() -> void:
 	var c = lv.covers[0] if lv.covers.size() == 1 else null
 	_check(c != null and c.cells.size() == 6 and c.z_index > 0 and lv._looks_solid(10, 3) and not lv.is_solid(10, 3),
 			"E3: one cover region of 6 cells, drawn above the player, solid-looking, no collision")
+	# The back wall under the cover is shaded as if there were no cover: no contact
+	# shadows between covered cells (no tile grid once it fades), the wall's own shadow
+	# at the room's edge.
+	_check(lv.has_back_wall(9, 2) and lv._back_edges[2 * lv.width + 9] == 0 and lv._back_edges[2 * lv.width + 10] == 2,
+			"E3 + E2: covered cells get no contact shadows from the cover (edges %d, %d)"
+			% [lv._back_edges[2 * lv.width + 9], lv._back_edges[2 * lv.width + 10]])
 	lv.set_reveal(true)
 	_check(c.reveal, "E3: Ranger's reveal outlines the cover")
 	lv.set_reveal(false)
@@ -665,6 +756,50 @@ func test_back_wall() -> void:
 	opted.queue_free()
 
 
+const ROOFS := """; @format 2
+; @def Q g group=b
+; @def J s group=b
+; @def H o phase=0
+; @def M m amp=0 phase=0
+.....................
+.#cc#.#HH#.#MM#.#QQ#.
+.#..#.#..#.#..#.#..#.
+.####.####.####.####.
+..........J..........
+##c######............
+#.......#............
+#########............
+"""
+const THICK_PANE := """; @format 2
+.......
+.#####.
+.WW..#.
+.WW..#.
+.#####.
+"""
+
+
+## E2a: the exterior flood passes only air. A room roofed with crumble, holograms, a
+## mover's home or a switch gate stays an interior (back wall); those cells show the
+## sky only when they touch open air themselves. A thick pane looks out whole.
+func test_back_wall_rooms() -> void:
+	var lv = _level(ROOFS)
+	var rooms := [Vector2i(2, 2), Vector2i(7, 2), Vector2i(12, 2), Vector2i(17, 2), Vector2i(3, 6)]
+	var inside: Array = rooms.filter(func(c): return lv.has_back_wall(c.x, c.y) and not lv.is_exterior(c.x, c.y))
+	_check(inside.size() == rooms.size(),
+			"E2a: rooms under crumble, holograms, a mover home or a gate keep their back wall (%d of %d)"
+			% [inside.size(), rooms.size()])
+	_check(lv.is_exterior(2, 1) and not lv.has_back_wall(2, 1) and lv.is_exterior(7, 1) and lv.is_exterior(17, 1)
+			and lv.is_exterior(2, 5) and not lv.has_back_wall(2, 5) and lv.is_exterior(5, 4),
+			"E2a: crumble, holograms and gates touching open air show the sky in their own cell")
+	lv.queue_free()
+	var pane = _level(THICK_PANE)
+	_check(pane.is_exterior(1, 2) and pane.is_exterior(2, 3) and not pane.has_back_wall(2, 2)
+			and pane.has_back_wall(3, 2) and not pane.is_exterior(4, 3),
+			"E2a: a 2-thick pane looks out in both columns; the room behind it is inside")
+	pane.queue_free()
+
+
 func test_back_overlay() -> void:
 	var lv = _level(BACK_MAP)
 	_check(lv.back_glyph(2, 1) == "," and lv.is_exterior(2, 1) and lv.has_back_wall(2, 1),
@@ -722,6 +857,42 @@ func test_flyer_and_ceiling_turret() -> void:
 	var covered = _level(ENEMY_MAP.replace("#..##.y....#\n", "#..##.y....#\n;F|.........%\n"))
 	_check(_first_actor(covered, Flyer).span.y == 9 * T - 7.0, "E8 flyer: its patrol stops at secret cover")
 	await _drop(covered)
+
+
+const TURRET_BELOW := """; @format 2
+#########
+#.......#
+#..###..#
+#...r...#
+#.......#
+#########
+"""
+
+
+## E8: the ceiling turret aims only into the lower half-plane: a player standing on
+## the slab it hangs from (above it) is never shot at, and the barrel stays level.
+func test_ceiling_turret_above() -> void:
+	var lv = _level(TURRET_BELOW)
+	var p = await _put(lv, 4, 1)
+	p.god_mode = true
+	var tur = _first_actor(lv, CeilingTurret)
+	var up := 0
+	var shots := 0
+	var lowest := 1.0
+	for i in 180:
+		await physics_frame
+		lowest = minf(lowest, tur.aim.y)
+		for s in get_nodes_in_group("enemy_shot"):
+			shots += 1
+			if s.velocity.y < 0.0:
+				up += 1
+	_check(up == 0 and shots == 0 and lowest >= 0.0,
+			"E8 ceiling turret: holds fire at a player above it, aim never above level (%d shot-frames, aim y %.2f)"
+			% [shots, lowest])
+	p.position = Vector2(5 * T + 8.0, 5 * T)
+	await _frames(150)
+	_check(tur.aim.y > 0.2, "E8 ceiling turret: turns down toward a player below (aim %s)" % str(tur.aim))
+	await _drop(lv)
 
 
 func test_enemy_sleep() -> void:
@@ -824,38 +995,93 @@ func test_f4_crush_sight() -> void:
 
 # --- F5 ------------------------------------------------------------------------------
 
-func test_f5_migration() -> void:
+const FUTURE_PRISM := """; @id prism_gecko
+; @format 2
+; @def H + id=prism_gecko_vault
+; @def L + id=prism_gecko_lab
+#H.L#
+#####
+"""
+const FUTURE_TRAINING := """; @id training
+#...#
+#####
+"""
+
+
+## F5: the save follows the maps on every load, whatever its version. While a stage's
+## map is unchanged nothing of it changes; once its map gives stable tank ids, its old
+## tile-keyed ids and older best times go, the HP bonus is recounted, and a second load
+## changes nothing.
+func test_f5_save_follows_maps() -> void:
 	var GameScript = load("res://scripts/autoload/game.gd")
 	var path := "user://level_engine_test_migrate.json"
-	var f := FileAccess.open(path, FileAccess.WRITE)
-	f.store_string(JSON.stringify({"version": 1, "unlocked": ["brave_1", "ranger_2"], "cleared": ["training"],
-			"collected": ["prism_gecko_hp_130_16", "terra_pangolin_hp_91_9"], "hp_bonus": 4,
-			"records": {"training": {"best": 61.5, "nodmg": true}}, "party": ["ix", "echo"]}))
-	f = null
+	# A version 1 save as the old code wrote it: two tanks today's maps still place,
+	# one stale tile id (no tank there), and a bonus that does not match.
+	_write_json(path, {"version": 1, "unlocked": ["brave_1", "ranger_2"], "cleared": ["training"],
+			"collected": ["prism_gecko_hp_130_16", "terra_pangolin_hp_91_9", "prism_gecko_hp_3_3"], "hp_bonus": 8,
+			"records": {"training": {"best": 61.5, "nodmg": true}}, "party": ["ix", "echo"]})
 	var g = GameScript.new()
 	g.save_path = path
 	g.new_game()
 	var ok: bool = g.load_game()
-	_check(ok and g.data.collected.is_empty() and g.data.hp_bonus == 0 and g.max_hp() == 16 and g.data.records.is_empty()
-			and g.data.shortcuts.is_empty() and g.is_unlocked("brave_1") and g.is_cleared("training")
-			and g.party() == ["ix", "echo"],
-			"F5: a version 1 save drops tile-keyed tanks, recounts the HP bonus, resets best times, keeps the rest")
+	_check(ok and g.data.collected == ["prism_gecko_hp_130_16", "terra_pangolin_hp_91_9"] and g.data.hp_bonus == 4
+			and g.max_hp() == 20 and g.record("training").get("best") == 61.5 and g.data.shortcuts.is_empty()
+			and g.is_unlocked("brave_1") and g.is_cleared("training") and g.party() == ["ix", "echo"],
+			"F5: a version 1 save keeps the tanks today's maps place and its best times, drops a stale tile id, recounts the bonus (%s, %d)"
+			% [str(g.data.collected), g.data.hp_bonus])
 	var written = JSON.parse_string(FileAccess.get_file_as_string(path))
 	_check(typeof(written) == TYPE_DICTIONARY and int(written.get("version", 0)) == 2 and written.has("shortcuts"),
-			"F5: the migrated save is written back as version 2")
+			"F5: the save is written back as version 2")
 	g.free()
-	f = FileAccess.open(path, FileAccess.WRITE)
-	f.store_string(JSON.stringify({"version": 2, "collected": ["training_wall", "prism_gecko_vault"], "hp_bonus": 4,
-			"records": {"training": {"best": 50.0, "nodmg": false}}, "shortcuts": {"prism_gecko": ["b", 3]}}))
-	f = null
+	# The maps change: prism_gecko becomes a format 2 map with stable tank ids, training
+	# stays format 1 (terra_pangolin has no map in this set: kept as it is).
+	var dir := "user://le_future_maps"
+	DirAccess.make_dir_recursive_absolute(dir)
+	_write_text(dir.path_join("prism_gecko.txt"), FUTURE_PRISM)
+	_write_text(dir.path_join("training.txt"), FUTURE_TRAINING)
+	# A save written between the two releases: version 2, today's tile ids, and the
+	# new stable tank already taken once.
+	_write_json(path, {"version": 2, "collected": ["prism_gecko_hp_130_16", "terra_pangolin_hp_91_9", "prism_gecko_vault"],
+			"hp_bonus": 6, "records": {"prism_gecko": {"best": 80.0, "nodmg": false}, "training": {"best": 50.0, "nodmg": false}},
+			"shortcuts": {"prism_gecko": ["b", 3]}})
 	var g2 = GameScript.new()
 	g2.save_path = path
+	g2.maps_dir = dir
 	g2.new_game()
-	_check(g2.load_game() and g2.data.collected.size() == 2 and g2.max_hp() == 20 and g2.record("training").best == 50.0
+	ok = g2.load_game()
+	_check(ok and g2.data.collected == ["terra_pangolin_hp_91_9", "prism_gecko_vault"] and g2.max_hp() == 20
+			and g2.record("prism_gecko").is_empty() and g2.record("training").get("best") == 50.0
 			and g2.shortcut_groups("prism_gecko") == ["b"],
-			"F5: a version 2 save keeps its stable tank ids, records and (valid) shortcuts")
+			"F5: once a map has stable ids, its old tile ids and older best time go, the rest stays (%s, max hp %d)"
+			% [str(g2.data.collected), g2.max_hp()])
+	g2.collect("prism_gecko_lab")
+	g2.add_hp_bonus(GameScript.TANK_HP)
+	g2.record_clear("prism_gecko", 95.0, true)
+	g2.save_game()
+	var g3 = GameScript.new()
+	g3.save_path = path
+	g3.maps_dir = dir
+	g3.new_game()
+	ok = g3.load_game()
+	_check(ok and g3.data.collected == g2.data.collected and g3.max_hp() == 22 and g3.record("prism_gecko").get("best") == 95.0
+			and g3.record("prism_gecko").get("map") == 2,
+			"F5: the next load changes nothing (new tank and best time on the new map kept, max hp %d)" % g3.max_hp())
 	g2.free()
+	g3.free()
+	for f in ["prism_gecko.txt", "training.txt"]:
+		DirAccess.remove_absolute(ProjectSettings.globalize_path(dir.path_join(f)))
+	DirAccess.remove_absolute(ProjectSettings.globalize_path(dir))
 	DirAccess.remove_absolute(ProjectSettings.globalize_path(path))
+
+
+func _write_json(path: String, value) -> void:
+	_write_text(path, JSON.stringify(value))
+
+
+func _write_text(path: String, text: String) -> void:
+	var f := FileAccess.open(path, FileAccess.WRITE)
+	f.store_string(text)
+	f.close()
 
 
 # --- F7 / F8 ---------------------------------------------------------------------------
