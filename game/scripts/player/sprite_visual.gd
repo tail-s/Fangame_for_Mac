@@ -41,7 +41,8 @@ extends Node2D
 ##   on the wall; otherwise the body does what it is doing and the arm follows the
 ##   blade); the blade angle eases through anticipation, strike and follow-through
 ##   (_swing_angle_at); the crouch slash turns the sword arm round flat along the floor
-##   (a horizontal sweep seen from the side, _sweep_angle_at) with its trail. After a
+##   (a horizontal sweep seen from the side, _sweep_angle_at) in front of the body, its
+##   trail skimming on along the floor as far as the cut reaches. After a
 ##   slash, from one chained combo cut into the next and out of a shooting stance, the
 ##   body recovers: every joint eases from where it was drawn into the pose that follows,
 ##   parts staying on their parents, and the feet step there one after the other, lifted
@@ -56,6 +57,7 @@ extends Node2D
 
 const ART := "res://art/characters/"
 const SpriteFx = preload("res://scripts/fx/sprite_fx.gd")
+const SaberAttack = preload("res://scripts/player/saber_attack.gd")
 const ArmorFx = preload("res://scripts/fx/armor_fx.gd")
 const Afterimage = preload("res://scripts/fx/afterimage.gd")
 const Autoloads = preload("res://scripts/core/autoloads.gd")
@@ -146,25 +148,36 @@ const HEAD_RAISED_MAX := 1.6
 ## ECHO aiming straight up: the far hand braces the raised arm from the front, this far
 ## up the upper arm (0 shoulder .. 1 elbow) and this far out from it (units).
 const BRACE_UP := [0.85, 1.6]
+## ECHO aiming diagonally down (between LEVEL_AIM and BRACE_DOWN_MAX, rad): the far hand
+## braces the near forearm from above, this far along it (0 elbow .. 1 under the pistol's
+## grip) and this far out from its line (units).
+const BRACE_DOWN := [0.8, 1.6]
+const BRACE_DOWN_MAX := 1.2
 ## The far hand slides along the weapon from its grip when a stance or a kick puts the
 ## grip out of reach (_far_target()): out towards the muzzle at most this far (units).
 const GRIP_SLIDE := 3.5
-## A hold's far elbow bends down from the weapon (IX's buster brace: down and this much
-## back, rad, so it starts tucked behind the hand under the far shoulder) and keeps that
-## side until the hold ends: the stance ends, or the aim turns more than FAR_REAIM (rad).
-const FAR_BEND_BACK := 0.785
-const FAR_REAIM := 0.3
-const FAR_FOLD := 1.8
 ## ECHO's far arm holds its own pistol out (and fires every other shot) while the aim
-## is within this of level; otherwise its hand grips under the near pistol.
+## is within this of level; otherwise its hand grips under the near pistol. Its barrel
+## ends FAR_LEAD (units) past the near pistol's along the aim, where its shots leave
+## (echo_attack.gd SPAWN_SLACK).
 const LEVEL_AIM := 0.2
-## Crouch slash, the blade swept round flat along the floor: the sweep is a horizontal
-## turn seen from the side, from behind (SWEEP_FROM) round the front to straight ahead;
-## the side nearer the viewer dips SWEEP_DEPTH of the reach on screen. The sweep's
-## plane is tilted SWEEP_TILT forward-down, so the blade ends low along the floor ahead.
-const SWEEP_FROM := 0.82 * PI
+const FAR_LEAD := 1.0
+## Crouch slash, the blade swept round flat along the floor: a horizontal turn seen from
+## the side (0 = straight ahead), the side nearer the viewer dipping SWEEP_DEPTH of the
+## reach on screen, the plane tilted SWEEP_TILT forward-down so the blade ends low along
+## the floor ahead. The wind-up turns the blade from drawn back behind the body
+## (SWEEP_BACK) round to beside it (SWEEP_FROM, its tip in front of the body) by the time
+## the hitbox goes live (SWEEP_LIVE of the swing, saber_attack.gd); the strike sweeps it
+## round the front to straight ahead by SWEEP_DONE, inside the hit window. Its trail
+## stays in front of the body and its leading edge skims on along the floor (from
+## SKIM[0] to SKIM[1] of the swing) to the hitbox's front edge.
+const SWEEP_BACK := 0.62 * PI
+const SWEEP_FROM := 0.45 * PI
+const SWEEP_LIVE := 0.2
+const SWEEP_DONE := 0.55
 const SWEEP_DEPTH := 0.24
 const SWEEP_TILT := 0.3
+const SKIM := [0.3, 0.5]
 ## Dash slash: the sword arm drawn back, then thrust out (units along the blade).
 const THRUST_BACK := -2.5
 const THRUST_OUT := 2.5
@@ -334,16 +347,11 @@ var _arm_fore := -1
 var _raised := false
 var _raise_shift := Vector2.ZERO
 var _raise_turn := 0.0
-## Where the far hand holds on this frame (world units; INF: ECHO's own far pistol out)
-## and how far it slid from the grip to stay in reach (_far_target()); the stretch of
-## the weapon it held (1 ahead of / -1 behind the point nearest the far shoulder, 0: no
-## hold yet) and the side its elbow bent to (_far_ik(); 0: none yet), kept from frame to
-## frame while it holds on.
+## Where the far hand holds on this frame (world units; INF: ECHO's own far pistol out),
+## how far it slid to stay in reach and the side its elbow bends to (_far_target()).
 var _far_grip := Vector2(INF, INF)
 var _far_slide := 0.0
-var _far_stretch := 0
-var _far_side := 0
-var _far_aim := INF
+var _far_bend := 1.0
 ## Stance frame -> the frame it is built on, per character (pistol_tip()).
 static var _base_frames := {}
 ## Set from outside: "warp_in" when a stage starts, "victory" on mission complete.
@@ -1073,10 +1081,6 @@ func _apply_rig(is_mini: bool, armed: bool) -> void:
 	if far:
 		for fp in _far_parts:
 			far_index[fp[0]] = true
-	else:
-		# The far arm let go: its next hold starts afresh.
-		_far_stretch = 0
-		_far_side = 0
 	for i in _parts.size():
 		var s := _parts[i]
 		s.visible = not is_mini and (armed or _weapon_only[i] == 0) and not (armed and _arm_hide[i] == 1)
@@ -1275,7 +1279,7 @@ func _place_xf(i: int, xf: Transform2D) -> void:
 
 ## The far arm while shooting: ECHO aiming level holds its own pistol out along the aim
 ## (and kicks when it fires); otherwise the far hand holds on by two-bone IK (_far_target)
-## and the elbow bends under the arm. `along`: how far the weapon arm is drawn out along
+## with the elbow on one side for good. `along`: how far the weapon arm is drawn out along
 ## itself (the kick pulls it back), so the hand stays on the weapon as it kicks.
 func _pose_far_arm(body: Transform2D, near_sh: Vector2, near_ang: float, kick: float, along: float) -> void:
 	var fa: Dictionary = _cur.far_arm
@@ -1286,23 +1290,15 @@ func _pose_far_arm(body: Transform2D, near_sh: Vector2, near_ang: float, kick: f
 	var hand: Vector2
 	if fa.has("tip") and absf(_arm_angle) < LEVEL_AIM:
 		var far_kick := kick if _kick_hand == 1 else 0.0
-		var a: float = _arm_angle + _far_tilt(_cur, frame, _arm_angle) + body.get_rotation() \
-				- float(KICK[_kick_level][3]) * far_kick
-		var back: float = float(KICK[_kick_level][4]) * far_kick
+		var held := _far_pistol(_cur, frame, _arm_angle)
+		var a: float = _arm_angle + float(held[0]) + body.get_rotation() - float(KICK[_kick_level][3]) * far_kick
+		var back: float = float(held[1]) + float(KICK[_kick_level][4]) * far_kick
 		elbow = fsh + Vector2.RIGHT.rotated(a + float(fa.get("drop", 0.45))) * upper - Vector2.RIGHT.rotated(a) * back
 		hand = elbow + Vector2.RIGHT.rotated(a) * fore
 		_far_grip = Vector2(INF, INF)
-		_far_stretch = 0
-		_far_side = 0
 	else:
-		if absf(_arm_angle - _far_aim) > FAR_REAIM:
-			# A new aim (ECHO): a new hold.
-			_far_stretch = 0
-			_far_side = 0
-		_far_aim = _arm_angle
 		_far_grip = _far_target(fsh, near_sh, near_ang, along, upper, fore)
-		var bend := Vector2.DOWN if _raised else Vector2.DOWN.rotated(near_ang + (FAR_BEND_BACK if _arm_name == "buster" else 0.0))
-		var ik := _far_ik(fsh, _far_grip, upper, fore, bend)
+		var ik := two_bone(fsh, _far_grip, upper, fore, _far_bend)
 		elbow = ik[0]
 		hand = ik[1]
 	for fp in _far_parts:
@@ -1312,40 +1308,27 @@ func _pose_far_arm(body: Transform2D, near_sh: Vector2, near_ang: float, kick: f
 		_place_part(fp[0], at * _texels, (to - at).angle() - float(fp[2]), 1.0, false)
 
 
-## The far arm's two-bone IK onto `target`: [elbow, hand]. `bend` picks the elbow's side
-## of the shoulder-hand line on the first frame of a hold; the hold keeps it (_far_side),
-## so the elbow never flips over while the hand passes under or round the shoulder (a
-## kick), it swings round with the hand.
-func _far_ik(fsh: Vector2, target: Vector2, a: float, b: float, bend: Vector2) -> Array:
-	var to := target - fsh
-	var dist := clampf(to.length(), absf(a - b) + 0.01, a + b - 0.01)
-	var dir := to.normalized() if to.length() > 0.001 else Vector2.DOWN
-	var at := acos(clampf((a * a + dist * dist - b * b) / (2.0 * a * dist), -1.0, 1.0))
-	var e_pos := fsh + dir.rotated(at) * a
-	var e_neg := fsh + dir.rotated(-at) * a
-	if _far_side == 0:
-		_far_side = 1 if (e_pos - e_neg).dot(bend) >= 0.0 else -1
-	return [e_pos if _far_side > 0 else e_neg, fsh + dir * dist]
-
-
 ## Where the far hand holds on (world units, facing right), for a far arm from `fsh`
-## with bones `upper` and `fore`: the weapon's grip (rig far_arm.grip, turned and drawn
-## out with the weapon arm), slid along the weapon when the stance or a kick puts it out
-## of reach: too far, or too close for the arm to fold. The holds in reach lie on up to
-## two stretches of the weapon, ahead of and behind the point nearest the far shoulder;
-## the hand stays on the stretch it held last frame (_far_stretch; a new hold takes the
-## grip's own, or the one ahead), at the point of it nearest the grip, so it never jumps
-## from one to the other partway through a kick. It slides out towards the muzzle at most
-## GRIP_SLIDE, back as far as the near shoulder. ECHO's raised arm is braced from the
-## front near the elbow (BRACE_UP), lower down the upper arm when that is out of reach.
-## _far_slide: how far it slid.
+## with bones `upper` and `fore`; sets _far_bend, the side its elbow bends to (two_bone()),
+## one per kind of hold so it never flips over. The weapon's grip (rig far_arm.grip, turned
+## and drawn out with the weapon arm), slid along the weapon (_far_slide_to()) when the
+## stance or a kick puts it out of reach: too far, or too near the far shoulder (a kick
+## swings IX's buster up through it). The hand keeps to the side of the shoulder the grip
+## is on at rest and slides smoothly out along the weapon (at most GRIP_SLIDE towards the
+## muzzle, back as far as the near shoulder), the elbow under or behind it. ECHO's raised
+## arm is braced from the front near the elbow (BRACE_UP), lower down the upper arm when
+## that is out of reach, the elbow dropping under the forearm; aiming diagonally down the
+## far hand braces the near forearm from above near the wrist (BRACE_DOWN, nearer the
+## elbow when out of reach), its elbow out in front. _far_slide: how far it slid (units
+## along the weapon, or the brace's share of its arm).
 func _far_target(fsh: Vector2, near_sh: Vector2, near_ang: float, along: float, upper: float, fore: float) -> Vector2:
 	var fa: Dictionary = _cur.far_arm
 	var lim := (upper + fore) * 0.97
-	var near := maxf(absf(upper - fore) + 0.1, FAR_FOLD)
 	_far_slide = 0.0
+	_far_bend = 1.0
 	if _raised:
-		_far_stretch = 0
+		# Up by the raised arm: the elbow drops under the forearm.
+		_far_bend = -1.0
 		var e: Vector2 = _arm_parts_offset(_arm_fore) + _raise_shift + Vector2(along, 0.0)
 		var el := near_sh + e.rotated(near_ang)
 		var out := (el - near_sh).orthogonal().normalized()
@@ -1358,55 +1341,77 @@ func _far_target(fsh: Vector2, near_sh: Vector2, near_ang: float, along: float, 
 			brace = near_sh.lerp(el, at) + out * float(BRACE_UP[1])
 		_far_slide = float(BRACE_UP[0]) - at
 		return brace
-	# Along the weapon: from the shoulder to its muzzle (Ranger's rifle hangs low).
+	if _arm_name == "pistol" and _arm_angle > LEVEL_AIM and _arm_angle < BRACE_DOWN_MAX:
+		# Down below the far shoulder: the elbow out in front.
+		_far_bend = -1.0
+		var e: Vector2 = _arm_parts_offset(_arm_fore) + Vector2(along, 0.0)
+		var el := near_sh + e.rotated(near_ang)
+		var wr := near_sh + (Vector2(float(fa.grip[0]), e.y) + Vector2(along, 0.0)).rotated(near_ang)
+		var out := (wr - el).orthogonal().normalized()
+		if out.dot(fsh - el) < 0.0:
+			out = -out
+		var at := float(BRACE_DOWN[0])
+		var brace := el.lerp(wr, at) + out * float(BRACE_DOWN[1])
+		while brace.distance_to(fsh) > lim and at > 0.0:
+			at = maxf(at - 0.05, 0.0)
+			brace = el.lerp(wr, at) + out * float(BRACE_DOWN[1])
+		_far_slide = float(BRACE_DOWN[0]) - at
+		return brace
+	# Along the weapon: from the shoulder to its muzzle (Ranger's rifle hangs low). How
+	# near the shoulder it holds and on which stretch come from the stance at rest (no
+	# kick, no tremor): the same all through a kick.
+	var grip0 := _anchor(_cur.shoulder) + (Vector2(fa.grip[0], fa.grip[1]) + Vector2(_reach, 0.0)).rotated(_arm_angle)
+	var rest := _far_rest(grip0 - _anchor(_cur.far_shoulder), _tip_at.normalized().rotated(_arm_angle), upper, fore)
 	var dir := _tip_at.normalized().rotated(near_ang)
 	var grip: Vector2 = near_sh + (Vector2(fa.grip[0], fa.grip[1]) + Vector2(along, 0.0)).rotated(near_ang)
 	var back := maxf(GRIP_SLIDE, Vector2(fa.grip[0], fa.grip[1]).length() - 1.0)
-	var s := _far_slide_to(grip - fsh, dir, near, lim, -back, GRIP_SLIDE)
+	var s := _far_slide_to(grip - fsh, dir, rest[0], lim, -back, GRIP_SLIDE, rest[1])
 	_far_slide = absf(s)
 	return grip + dir * s
 
 
-## The far hand's slide `s` along the weapon (units, + towards the muzzle, within
-## [lo, hi]) for a grip at `g` from the far shoulder, the weapon along `dir`: holds in
-## reach are those `near`..`lim` from the shoulder, |u| = |g.dir + s| in [r_in, r_out]
-## (u: along the weapon from the point nearest the shoulder), two stretches when the
-## weapon passes closer than `near`. Keeps the stretch held last frame (_far_stretch:
-## the side of that point), else the grip's own, else the one ahead; within it the hold
-## nearest the grip. None in reach: as near to reach as the hand gets.
-func _far_slide_to(g: Vector2, dir: Vector2, near: float, lim: float, lo: float, hi: float) -> float:
+## How far along the weapon from its point nearest the far shoulder (u) a far hand holds
+## at least, for a weapon passing `h` from the shoulder: `near` (the tightest fold) when
+## it passes under the shoulder, less as it passes further off, none from 1.41 `near`
+## off. Never inside `near` of the shoulder (u^2 + h^2 >= near^2), and smooth in h: a
+## line passing nearly tangent to the `near` circle would swing its crossing point along
+## the weapon fast; this eases the hand along instead.
+static func _far_clear(h: float, near: float) -> float:
+	return maxf(near - h * h / (2.0 * near), 0.0)
+
+
+## A far hand's hold on the weapon at rest (no kick), for a grip at `g` from the far
+## shoulder, the weapon along `dir`, the arm's bones `upper` and `fore`: [how near the
+## shoulder it may hold (`near` of _far_clear()), its stretch (1: ahead of the weapon's
+## point nearest the shoulder, -1: behind it)]. As near as the grip is at rest, so the
+## hand is on the grip at rest, but never so near that the elbow comes out past the hand
+## (a longer upper arm folded tighter than where the forearm stands square to the
+## shoulder-hand line puts the elbow ahead of the hand) unless the stance itself holds
+## that near, and never nearer than the arm folds. The stretch is the grip's own, the
+## one ahead where the arm cannot fold that tight.
+static func _far_rest(g: Vector2, dir: Vector2, upper: float, fore: float) -> Array:
+	var p := g.dot(dir)
+	var h := sqrt(maxf(g.length_squared() - p * p, 0.0))
+	var square := sqrt(maxf(upper * upper - fore * fore, 0.0))
+	# The `near` at which _far_clear() asks just this grip.
+	var at_grip := (absf(p) + sqrt(p * p + 2.0 * h * h)) * 0.5
+	var near := maxf(absf(upper - fore) + 0.1, minf(square, at_grip))
+	return [near, -1 if p < 0.0 and -p >= _far_clear(h, near) else 1]
+
+
+## The far hand's slide along the weapon (units from the grip, + towards the muzzle,
+## within [lo, hi]) for a grip at `g` from the far shoulder, the weapon along `dir`, on
+## stretch `side` (_far_rest()). Along the weapon from its point nearest the shoulder
+## (u), the hand holds at the grip (u = g.dir), but at least _far_clear() out on its
+## stretch and within `lim` of the shoulder. Continuous in the grip's place: through a
+## kick the hold slides smoothly and never jumps across the shoulder.
+static func _far_slide_to(g: Vector2, dir: Vector2, near: float, lim: float, lo: float, hi: float, side: int) -> float:
 	var p := g.dot(dir)
 	var h2 := maxf(g.length_squared() - p * p, 0.0)
-	var s := clampf(-p, lo, hi)
-	if h2 <= lim * lim:
-		var r_out := sqrt(lim * lim - h2)
-		var r_in := sqrt(maxf(near * near - h2, 0.0))
-		# The stretches as [first, last] slides: ahead of the nearest point, behind it.
-		var spans := {1: [r_in - p, r_out - p], -1: [-r_out - p, -r_in - p]}
-		var side := _far_stretch
-		if side == 0:
-			side = -1 if p < 0.0 and absf(p) >= r_in else 1
-		var found := false
-		for sd in [side, -side]:
-			var a: float = maxf(float(spans[sd][0]), lo)
-			var b: float = minf(float(spans[sd][1]), hi)
-			if a <= b:
-				s = clampf(0.0, a, b)
-				found = true
-				break
-		if not found:
-			# Out of reach both ways within the limits: the end that comes nearest.
-			var short := INF
-			for end in [hi, lo]:
-				var d := (g + dir * float(end)).length()
-				var miss := maxf(d - lim, near - d)
-				if miss < short - 0.001:
-					short = miss
-					s = end
-	var u := p + s
-	if absf(u) > 0.01:
-		_far_stretch = 1 if u > 0.0 else -1
-	return s
+	var u_in := _far_clear(sqrt(h2), near)
+	var u_out := maxf(sqrt(maxf(lim * lim - h2, 0.0)), u_in)
+	var u := clampf(p, u_in, u_out) if side > 0 else clampf(p, -u_out, -u_in)
+	return clampf(u - p, lo, hi)
 
 
 ## A weapon arm part's offset from the shoulder at aim 0 (world units).
@@ -1462,29 +1467,37 @@ static func base_frame(id: String, f: int) -> int:
 	return int(_base_frames[id].get(f, f))
 
 
-## ECHO's far pistol held out: how much its arm turns off the aim so its barrel end
-## sits on the near pistol's shot line (the far shoulder is lower or higher than the
-## near one; the pistols differ in reach, not in height), at most 0.35 rad.
-static func _far_tilt(r: Dictionary, f: int, aim: float) -> float:
+## ECHO's far pistol held out along the aim on frame `f` of rig entry `r`: [how much its
+## arm turns off the aim so its barrel's line meets the near pistol's shot line where the
+## straight arm's barrel would end (the far shoulder is lower or higher than the near
+## one), at most 0.35 rad; how far the forearm and pistol are drawn back along that line
+## (the elbow bent, behind the body) so the barrel ends FAR_LEAD past the near pistol's
+## along the aim: there its shots leave (echo_attack.gd muzzle() keeps them within
+## SPAWN_SLACK of the near pistol's), the flash on its muzzle. In the turned stance the
+## far shoulder stands well ahead of the near one: held straight, the far barrel reached
+## some 7 units past the near one, ahead of its shots].
+static func _far_pistol(r: Dictionary, f: int, aim: float) -> Array:
 	var fa: Dictionary = r.far_arm
 	var ft := Vector2(fa.tip[0], fa.tip[1])
 	var near_tip := Vector2(r.shoulder[f][0], r.shoulder[f][1]) + Vector2(r.arm.tip[0], r.arm.tip[1]).rotated(aim)
 	var fsh := Vector2(r.far_shoulder[f][0], r.far_shoulder[f][1])
 	var h := -(fsh - near_tip).dot(Vector2.DOWN.rotated(aim))
-	return clampf(asin(clampf(h / ft.length(), -1.0, 1.0)) - ft.angle(), -0.35, 0.35)
+	var tilt := clampf(asin(clampf(h / ft.length(), -1.0, 1.0)) - ft.angle(), -0.35, 0.35)
+	var ahead := (fsh + ft.rotated(aim + tilt) - near_tip).dot(Vector2.RIGHT.rotated(aim))
+	return [tilt, maxf(ahead - FAR_LEAD, 0.0) / cos(tilt)]
 
 
 ## Two-bone IK: [elbow, hand] for a limb from `root` reaching for `target` with bones
-## `a` and `b`; the elbow bends towards `bend`. An unreachable target is reached for.
-static func two_bone(root: Vector2, target: Vector2, a: float, b: float, bend: Vector2) -> Array:
+## `a` and `b`, the elbow on side `side` of the root-hand line (+1: clockwise of it on
+## screen, facing right: under a hand held out ahead, behind one held below; -1 the other
+## way). An unreachable target is reached for. A side kept for good never flips the
+## elbow over: it swings round with the hand, continuously.
+static func two_bone(root: Vector2, target: Vector2, a: float, b: float, side := 1.0) -> Array:
 	var to := target - root
 	var dist := clampf(to.length(), absf(a - b) + 0.01, a + b - 0.01)
 	var dir := to.normalized() if to.length() > 0.001 else Vector2.DOWN
 	var at := acos(clampf((a * a + dist * dist - b * b) / (2.0 * a * dist), -1.0, 1.0))
-	var e1 := root + dir.rotated(at) * a
-	var e2 := root + dir.rotated(-at) * a
-	var elbow := e1 if (e1 - root).dot(bend) >= (e2 - root).dot(bend) else e2
-	return [elbow, root + dir * dist]
+	return [root + dir.rotated(at * signf(side)) * a, root + dir * dist]
 
 
 ## A point `r` out along the sword arm swept flat to `phi` (as _sweep_xf, unclamped).
@@ -1661,10 +1674,15 @@ static func swing_ease(k: float) -> float:
 	return 1.0
 
 
-## Crouch slash: the sweep angle at progress k, from behind (SWEEP_FROM, drawn back a
-## little further first) round the front to straight ahead.
+## Crouch slash: the sweep angle at progress k: wound up from behind the body
+## (SWEEP_BACK) to beside it (SWEEP_FROM) by SWEEP_LIVE, gathering speed, then struck
+## round the front to straight ahead by SWEEP_DONE, settling.
 static func _sweep_angle_at(k: float) -> float:
-	return lerpf(SWEEP_FROM, 0.0, swing_ease(k))
+	if k < SWEEP_LIVE:
+		var w := k / SWEEP_LIVE
+		return lerpf(SWEEP_BACK, SWEEP_FROM, w * w)
+	var u := clampf((k - SWEEP_LIVE) / (SWEEP_DONE - SWEEP_LIVE), 0.0, 1.0)
+	return SWEEP_FROM * (1.0 - u) * (1.0 - u)
 
 
 ## Dash slash: how far the sword arm is drawn back / thrust out along the blade.
@@ -1916,8 +1934,8 @@ func muzzle_right() -> Vector2:
 
 ## ECHO's pistol barrel end for an aim (facing-right space), local to the player: the
 ## near shoulder plus the pistol arm's tip turned to the aim's angle. `far`: the far
-## pistol's barrel end, held out level from the far shoulder (rig far_arm.tip; the
-## near one where the rig has none).
+## pistol's barrel end, held out level from the far shoulder (rig far_arm.tip, drawn
+## back to just past the near one, _far_pistol(); the near one where the rig has none).
 func pistol_tip(aim_right: Vector2, far := false) -> Vector2:
 	if not _rigdata.is_empty():
 		var r := _anchor_rig()
@@ -1928,7 +1946,9 @@ func pistol_tip(aim_right: Vector2, far := false) -> Vector2:
 		if far and fa != null and fa.has("tip") and r.has("far_shoulder"):
 			var fs: Array = r.far_shoulder[frame]
 			var a := aim_right.angle()
-			return Vector2(fs[0], fs[1]) + Vector2(fa.tip[0], fa.tip[1]).rotated(a + _far_tilt(r, frame, a))
+			var held := _far_pistol(r, frame, a)
+			var t: float = a + float(held[0])
+			return Vector2(fs[0], fs[1]) + Vector2(fa.tip[0], fa.tip[1]).rotated(t) - Vector2.RIGHT.rotated(t) * float(held[1])
 		var aim_a := aim_right.angle()
 		var tip := Vector2(arm.tip[0], arm.tip[1])
 		if aim_a < ARM_RAISED and not _elbow_of(r).is_zero_approx():
@@ -2300,17 +2320,19 @@ func _draw_nova_core(t: float) -> void:
 
 ## SABLE's slash: a crescent in the sword style's colours swept behind the blade
 ## (dark wide band, mid band, bright rim, white leading edge along the blade).
-## The leading edge follows the blade, which turns continuously.
+## The leading edge follows the blade, which turns continuously: the crescent is centred
+## on the blade's own line (it runs off the arm's line by the fist's offset; Brave IX's
+## beam by two units), so the leading edge lies on the blade as drawn.
 func _saber_trail(atk) -> void:
-	var c := _shoulder()
 	var style := clampi(int(atk.style), 0, 2)
 	var ramp: Array = ArmorFx.saber(style)
 	var swing := int(atk.swing)
 	var k: float = clampf(atk.swing_t / maxf(atk.swing_len, 0.001), 0.0, 1.0)
 	var fade := 1.0 - smoothstep(0.7, 1.0, k)
 	if swing == SW_DASH:
-		_dash_thrust(c, ramp, k, fade)
+		_dash_thrust(_shoulder(), ramp, k, fade)
 		return
+	var c := _mirror(trail_centre())
 	var arc := slash_arc(swing, style, _arm_angle)
 	if arc.is_empty():
 		return
@@ -2352,6 +2374,13 @@ func _saber_trail(atk) -> void:
 		_front.draw_line(g0 - Vector2(0, 2), g0 + Vector2(0, 2), ramp[3], 1.0)
 
 
+## The centre of a slash crescent (facing right, local): the frame's shoulder moved
+## across to the blade's line, so a leading edge drawn out from it at the blade's angle
+## runs along the blade (SABLE's saber, Brave IX's beam) as drawn.
+func trail_centre() -> Vector2:
+	return shoulder_right() + Vector2(0.0, _fist_at.y).rotated(_arm_angle)
+
+
 ## [a0, a1, radius, width] of a slash crescent for the current blade angle, or []
 ## while the sweep is still too short (under 0.75 rad). a1 is the blade's own angle.
 static func slash_arc(swing: int, style: int, blade_angle: float) -> Array:
@@ -2389,15 +2418,14 @@ func _crescent(c: Vector2, a0: float, a1: float, r: float, w: float, col: Color)
 	_front.draw_colored_polygon(crescent_points(c, a0, a1, r, w, _f), col)
 
 
-## Dash slash: a lunging thrust of light along the blade as drawn (from the fist past
-## the point, growing as the arm drives forward), with speed streaks behind.
+## Dash slash: a lunging thrust of light along the blade as drawn (thrust_wedge()),
+## with speed streaks behind.
 func _dash_thrust(c: Vector2, ramp: Array, k: float, fade: float) -> void:
-	var fist := _mirror(_drawn.fist)
-	var point := _mirror(_drawn.tip)
-	var dir := (point - fist).normalized() if point.distance_to(fist) > 0.5 else Vector2(_f, 0)
+	var wedge := thrust_wedge(k)
+	var base := _mirror(wedge[0])
+	var tip := _mirror(wedge[1])
+	var dir := (tip - base).normalized()
 	var nrm := Vector2(-dir.y, dir.x)
-	var base := fist + dir * 3.0
-	var tip := point + dir * (4.0 + 16.0 * minf(k * 3.0, 1.0))
 	_front.draw_colored_polygon(PackedVector2Array([base + nrm * 6.0, tip + dir * 4.0, base - nrm * 6.0]),
 			Color(ramp[1], 0.2 * fade))
 	_front.draw_colored_polygon(PackedVector2Array([base + nrm * 3.5, tip, base - nrm * 3.5]),
@@ -2411,52 +2439,103 @@ func _dash_thrust(c: Vector2, ramp: Array, k: float, fade: float) -> void:
 		_front.draw_line(c + _v(-4.0 - i * 3.0, y), c + _v(-22.0 - i * 5.0, y), Color(ramp[1], 0.5 * fade), 1.0)
 
 
+## The dash slash's thrust wedge at swing progress `k` as drawn this frame, facing right
+## (local): [base, tip], both on the blade's line as drawn, from just past the fist out
+## beyond the point, running further out as the arm drives forward.
+func thrust_wedge(k: float) -> Array:
+	var fist: Vector2 = _drawn.fist
+	var point: Vector2 = _drawn.tip
+	var dir := (point - fist).normalized() if point.distance_to(fist) > 0.5 else Vector2.RIGHT
+	return [fist + dir * 3.0, point + dir * (4.0 + 16.0 * minf(k * 3.0, 1.0))]
+
+
 ## A facing-right local point (the arm anchors in _drawn) with the facing applied.
 func _mirror(v: Vector2) -> Vector2:
 	return Vector2(v.x * _f, v.y)
 
 
-## Crouch slash trail: the band the blade sweeps flat round the floor, from behind the
-## body round the near side to straight ahead (the lower half of a flattened ring at
-## the blade's height, _sweep_xf), in the style's colours, bright at the blade.
+## Crouch slash trail, drawn from sweep_trail_shapes() in the style's colours.
 func _sweep_trail(atk) -> void:
-	var style := clampi(int(atk.style), 0, 2)
-	var ramp: Array = ArmorFx.saber(style)
-	var k := _swing_k(atk)
+	var ramp: Array = ArmorFx.saber(clampi(int(atk.style), 0, 2))
+	for sh in sweep_trail_shapes(_swing_k(atk)):
+		var col := Color(ramp[sh[2]], sh[3])
+		var pts := PackedVector2Array()
+		for q in sh[1]:
+			pts.append(_mirror(q))
+		match int(sh[0]):
+			0:
+				_front.draw_colored_polygon(pts, col)
+			1:
+				_front.draw_polyline(pts, col, 1.0)
+			2:
+				_glint(_front, pts[0], 2.5, col)
+
+
+## The crouch slash's trail at swing progress `k` as drawn this frame, facing right
+## (local): [[kind (0 band, 1 line, 2 glint), points, ramp index, alpha], ...]. The band
+## the blade sweeps flat round the floor (the lower half of a flattened ring at the
+## blade's height, _sweep_xf) from its tail to the blade, bright at the blade, its
+## leading edge on the blade as drawn (the ring is centred on the blade's line, which runs
+## off the arm's by the fist's offset), its tail no further round than beside the body
+## (SWEEP_FROM), so the band stays in front of it where the hitbox is. As the blade comes
+## round ahead (SKIM) the leading edge carries on along the floor, a skim of light running
+## out to the hitbox's front edge (saber_attack.gd LOW_BOX), so what is drawn is what
+## hits. Nothing while the blade winds up.
+func sweep_trail_shapes(k: float) -> Array:
+	var out := []
+	if _sweep < 0.0:
+		return out
 	var fade := 1.0 - smoothstep(0.7, 1.0, k)
-	var sh: Vector2 = _drawn.shoulder
-	# Out to the saber's point, or the end of Brave IX's beam.
-	var reach_at := _fist_at + Vector2(BEAM_LEN, 0.0) if character == "ix" else _tip_at
-	var r_out := reach_at.length() + 3.0
-	var r_in := _fist_at.length() + 2.0
+	var c: Vector2 = _drawn.shoulder + Vector2(0.0, _fist_at.y).rotated(SWEEP_TILT)
+	# Out to the saber's point, or the end of Brave IX's beam, along the blade's line.
+	var r_out := (_fist_at.x + BEAM_LEN if character == "ix" else _tip_at.x) + 3.0
+	var r_in := _fist_at.x + 2.0
+	var bands := [[r_out + 3.0, r_in - 2.0, 1, 0.16], [r_out, r_in, 0, 0.6],
+			[r_out - 1.0, lerpf(r_in, r_out, 0.4), 1, 0.85], [r_out - 1.0, lerpf(r_out, r_in, 0.25), 2, 0.9]]
+	# From beside the body (its tail never further round than where the strike starts)
+	# to the blade.
 	var a1 := _sweep
 	var a0 := minf(SWEEP_FROM, a1 + 2.6)
-	if a0 - a1 < 0.35:
-		return
-	var bands := [[r_out + 3.0, r_in - 2.0, Color(ramp[1], 0.16 * fade)], [r_out, r_in, Color(ramp[0], 0.6 * fade)],
-			[r_out - 1.0, lerpf(r_in, r_out, 0.4), Color(ramp[1], 0.85 * fade)],
-			[r_out - 1.0, lerpf(r_in, r_out, 0.75), Color(ramp[2], 0.9 * fade)]]
-	for b in bands:
-		_front.draw_colored_polygon(_sweep_band(sh, a0, a1, b[0], b[1]), b[2])
-	var rim := PackedVector2Array()
-	for i in 13:
-		var a := lerpf(a0 + (a1 - a0) * 0.2, a1, i / 12.0)
-		rim.append(_mirror(_sweep_point(sh, a, r_out)))
-	_front.draw_polyline(rim, Color(ramp[3], 0.95 * fade), 1.0)
-	_glint(_front, _mirror(_drawn.tip), 2.5, Color(ramp[3], fade))
+	if a0 - a1 >= 0.35:
+		for b in bands:
+			out.append([0, _sweep_band(c, a0, a1, b[0], b[1]), b[2], b[3] * fade])
+		var rim := PackedVector2Array()
+		for i in 13:
+			rim.append(_sweep_point(c, lerpf(a0 + (a1 - a0) * 0.2, a1, i / 12.0), r_out))
+		out.append([1, rim, 3, 0.95 * fade])
+	var run := smoothstep(float(SKIM[0]), float(SKIM[1]), k)
+	if run > 0.0:
+		# The skim: a wedge of light lying on the floor (in the hitbox's height), thick at
+		# the leading edge's end, its white rim running on along the floor from the band's
+		# out to the hitbox's front edge.
+		var lead := _sweep_point(c, a1, r_out)
+		var front: float = SaberAttack.LOW_BOX[1].x + SaberAttack.LOW_BOX[0].x * 0.5
+		var y := -0.6
+		var bx := maxf(lead.x - 8.0, 0.0)
+		var ex := maxf(lerpf(lead.x, front - 3.0, run), bx + 1.0)
+		out.append([0, PackedVector2Array([Vector2(bx, y - 6.0), Vector2(ex + 3.0, y), Vector2(bx, y + 0.6)]), 1, 0.22 * fade])
+		out.append([0, PackedVector2Array([Vector2(bx, y - 4.2), Vector2(ex, y), Vector2(bx, y)]), 0, 0.6 * fade])
+		out.append([0, PackedVector2Array([Vector2(bx, y - 3.0), Vector2(ex - 2.0, y), Vector2(bx, y)]), 1, 0.85 * fade])
+		out.append([0, PackedVector2Array([Vector2(bx, y - 1.6), Vector2(ex - 5.0, y), Vector2(bx, y)]), 2, 0.9 * fade])
+		out.append([1, PackedVector2Array([Vector2(bx, y), Vector2(ex, y)]), 3, 0.95 * fade])
+		if run < 1.0:
+			out.append([2, PackedVector2Array([Vector2(ex, y - 1.0)]), 3, fade])
+	# A glint on the blade's point (the end of Brave IX's beam).
+	out.append([2, PackedVector2Array([_drawn.beam if character == "ix" else _drawn.tip]), 3, fade])
+	return out
 
 
 ## Polygon of the swept band between radii r_in and r_out from sweep angle a0 to a1,
-## tapering to the tail like the crescents (facing applied).
-func _sweep_band(sh: Vector2, a0: float, a1: float, r_out: float, r_in: float) -> PackedVector2Array:
+## tapering to the tail like the crescents (facing right).
+static func _sweep_band(sh: Vector2, a0: float, a1: float, r_out: float, r_in: float) -> PackedVector2Array:
 	var outer := PackedVector2Array()
 	var inner := PackedVector2Array()
 	var n := 16
 	for i in n + 1:
 		var t := float(i) / n
 		var a := lerpf(a0, a1, t)
-		outer.append(_mirror(_sweep_point(sh, a, r_out)))
-		inner.append(_mirror(_sweep_point(sh, a, lerpf(r_out - 1.0, r_in, 0.2 + 0.8 * t))))
+		outer.append(_sweep_point(sh, a, r_out))
+		inner.append(_sweep_point(sh, a, lerpf(r_out - 1.0, r_in, 0.2 + 0.8 * t)))
 	inner.reverse()
 	outer.append_array(inner)
 	return outer

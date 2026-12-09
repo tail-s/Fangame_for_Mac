@@ -19,8 +19,9 @@ const MAX_SHOTS := 6
 ## near one); aiming up or diagonally both hands hold the near pistol.
 const ALT_RESET := 0.35
 ## A far-pistol shot leaves along its own barrel's line, but at most this far (units)
-## from where the near pistol's shot would leave: the far barrel reaches past the near
-## one, and a shot must still hit what stands right in front.
+## from where the near pistol's shot would leave: a shot must still hit what stands right
+## in front. The far pistol is drawn with its muzzle just there (sprite_visual.gd
+## FAR_LEAD), so its shots and flash leave the barrel they are seen to.
 const SPAWN_SLACK := 1.0
 
 var p
@@ -112,7 +113,7 @@ func aim() -> Vector2:
 ## Barrel end of the pistol arm (local to the player) for an aim: the pistol arm's
 ## tip (rig.json, sprite_visual.gd pistol_tip()) turned to the aim from the near
 ## shoulder of the frame on screen, so shots leave the drawn barrel. `far`: a shot of
-## the far pistol, on its barrel's line within SPAWN_SLACK of the near one's start.
+## the far pistol, from its drawn muzzle, kept within SPAWN_SLACK of the near one's.
 func muzzle(dir: Vector2, far := false) -> Vector2:
 	var f: int = p.visual_facing()
 	var d := Vector2(dir.x * f, dir.y)

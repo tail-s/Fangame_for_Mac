@@ -18,6 +18,7 @@ const SpriteVisual = preload("res://scripts/player/sprite_visual.gd")
 const Explosion = preload("res://scripts/fx/explosion.gd")
 const ArmorData = preload("res://scripts/armor/armor_data.gd")
 const PreviewPuppet = preload("res://scripts/player/preview_puppet.gd")
+const SaberAttack = preload("res://scripts/player/saber_attack.gd")
 
 const FLOOR := Rect2(-400, 100, 1200, 32)
 const N := "neutral"
@@ -1740,8 +1741,8 @@ func test_shoot_stances() -> void:
 	var aims := [Vector2(1, 0), Vector2(1, -1).normalized(), Vector2(0, -1), Vector2(1, 1).normalized(), Vector2(0, 1)]
 	var worst_near := 0.0
 	var worst_far := 0.0
-	var far_ahead := INF
-	var far_line := 0.0
+	var far_ahead := [INF, -INF]
+	var far_spawn := 0.0
 	for b in bases:
 		if not rig.anims.has(b + SpriteVisual.SHOOT):
 			continue
@@ -1759,10 +1760,11 @@ func test_shoot_stances() -> void:
 					var spawn: Vector2 = atk.muzzle(aim, true)
 					var barrel: Vector2 = vis.pistol_tip(aim, true)
 					worst_far = maxf(worst_far, spawn.distance_to(old))
-					far_ahead = minf(far_ahead, barrel.x - vis.pistol_tip(aim).x)
-					far_line = maxf(far_line, absf(spawn.y - barrel.y))
+					var ahead: float = barrel.x - vis.pistol_tip(aim).x
+					far_ahead = [minf(far_ahead[0], ahead), maxf(far_ahead[1], ahead)]
+					far_spawn = maxf(far_spawn, spawn.distance_to(barrel))
 	vis.queue_free()
-	# The far pistol as drawn ends where its shots are placed from (pistol_tip far).
+	# The far pistol as drawn ends where pistol_tip(far) puts its barrel end (its flash).
 	var pup := Puppet.new()
 	pup.attack = Guns.new()
 	pup.shoot_pose_timer = 0.3
@@ -1779,12 +1781,15 @@ func test_shoot_stances() -> void:
 			drawn = s.position / shooter._texels + Vector2.RIGHT.rotated(s.rotation + float(fp[2])) * reach
 	var far_drawn_off: float = drawn.distance_to(shooter.pistol_tip(Vector2(1, 0), true))
 	shooter.queue_free()
-	_check(far_drawn_off < 0.05, "ECHO's far pistol is drawn where its shots leave (%.3f)" % far_drawn_off)
+	_check(far_drawn_off < 0.05, "ECHO's far pistol is drawn with its barrel ending at pistol_tip(far), where its flash goes (%.3f)" % far_drawn_off)
 	_check(worst_near < 2.0 and worst_far < 2.0,
 			"ECHO's shots leave within 2 units of the old line, near pistol (%.2f) and far pistol (%.2f)" % [worst_near, worst_far])
-	_check(far_ahead > 3.0 and far_line < 0.1,
-			"the far pistol is held out past the near one (>= %.1f units) and its shots leave on its barrel's line (%.2f)"
-			% [far_ahead, far_line])
+	# Its shots leave the far pistol's muzzle (they used to leave some 5 units behind it:
+	# the barrel reached far past the near one, the shots may not), which ends just past
+	# the near pistol's.
+	_check(far_spawn < 0.3 and far_ahead[0] >= 0.5 and far_ahead[1] <= 2.0,
+			"ECHO's far-pistol shots leave its drawn muzzle (within %.2f), which ends %.1f..%.1f units past the near pistol's"
+			% [far_spawn, far_ahead[0], far_ahead[1]])
 	# In the game: IX shooting swaps the stance in on the base's step and back out.
 	var w := _world([FLOOR])
 	var p = await _grounded(w)
@@ -1881,14 +1886,15 @@ func test_slash_motions() -> void:
 				break
 			if shown.is_empty() or shown[-1] != v.frame:
 				shown.append(v.frame)
-			# The trail's centre is the frame's shoulder and its leading edge the blade.
+			# The blade turns about the frame's shoulder (the trail's centre is that shoulder
+			# moved onto the blade's line, its leading edge the blade).
 			var tip: Vector2 = v.shoulder_right() + v._tip_at.rotated(v._arm_angle) + Vector2(v._reach, 0).rotated(v._arm_angle)
 			off_blade = maxf(off_blade, v._drawn.tip.distance_to(tip))
 		if shown.map(func(f) -> int: return int(f)) != frames.map(func(f) -> int: return int(f)):
 			bad.append([swing, "frames", shown])
 		v.queue_free()
 	_check(bad.is_empty(), "every swing plays its own slash, frame by frame with the swing's progress (%s)" % str(bad.slice(0, 2)))
-	_check(off_blade < 0.01, "the drawn blade turns about the slash frame's shoulder, where the trail is centred (%.3f)" % off_blade)
+	_check(off_blade < 0.01, "the drawn blade turns about the slash frame's shoulder, the trail's centre on its line (%.3f)" % off_blade)
 	# Anticipation, then the strike under way and trailing as the hitbox goes live
 	# (saber_attack.gd 0.2..0.75), most of the arc swept inside the hit window. Counted
 	# from where the blade is when hits begin (not from behind its start).
@@ -1929,8 +1935,8 @@ func test_slash_motions() -> void:
 		sweeps.append(v._sweep)
 	var tip_y: float = v._drawn.tip.y
 	v.queue_free()
-	_check(lows.keys() == ["crouch_slash"] and sweeps[0] > PI * 0.75 and sweeps[-1] < 0.05 and tip_y > -6.0,
-			"the crouch slash sweeps round flat from behind (%.2f) to ahead (%.2f), ending along the floor (tip %.1f)"
+	_check(lows.keys() == ["crouch_slash"] and sweeps[0] > PI * 0.55 and sweeps[-1] < 0.05 and tip_y > -6.0,
+			"the crouch slash sweeps round flat from wound up behind (%.2f) to ahead (%.2f), ending along the floor (tip %.1f)"
 			% [sweeps[0], sweeps[-1], tip_y])
 	# Brave IX: the arm follows the blade's swing (it used to stay level).
 	pup = Puppet.new()
@@ -1945,7 +1951,90 @@ func test_slash_motions() -> void:
 	_vstep(v)
 	_check(v.anim == "slash1" and v._armed and is_equal_approx(v._arm_angle, SpriteVisual._swing_angle_at(1, brave.swing_t / brave.swing_len))
 			and absf(v._arm_angle) > 0.3, "Brave IX's sword arm follows its swing (%s, %.2f rad)" % [v.anim, v._arm_angle])
+	# ...and the slash trail's leading edge runs along the beam as drawn (the beam leaves
+	# the fist, two units off the arm's line; the trail was drawn out from the shoulder
+	# along the arm's angle, beside the beam).
+	var edge_off := INF
+	if v.has_method("trail_centre"):
+		edge_off = 0.0
+		for i in 12:
+			brave.swing_t = (0.25 + i * 0.05) * brave.swing_len
+			_vstep(v)
+			var arc: Array = SpriteVisual.slash_arc(1, 2, v._arm_angle)
+			if arc.is_empty():
+				continue
+			var c: Vector2 = v.trail_centre()
+			var d1 := Vector2.RIGHT.rotated(float(arc[1]))
+			for r in [float(arc[2]) - float(arc[3]), float(arc[2])]:
+				edge_off = maxf(edge_off, _line_dist(c + d1 * r, v._drawn.fist, v._drawn.beam))
 	v.queue_free()
+	_check(edge_off < 0.1, "Brave IX's slash trail runs its leading edge along the beam as drawn (%.2f off)" % edge_off)
+	# Dash slash: the thrust wedge lies on the blade as drawn, its base and tip on the line
+	# from the drawn fist to the drawn point (SABLE's saber, Brave IX's beam).
+	var wedge_off := 0.0
+	var wedges := 0
+	var dash_anims := {}
+	for id in ["sable", "ix"]:
+		pup = Puppet.new()
+		var dash := Blade.new()
+		dash.swing = 5
+		dash.ix_mode = id == "ix"
+		dash.style = 3 if id == "ix" else 0
+		pup.attack = dash
+		pup.dashing = true
+		pup.shoot_pose_timer = 0.3 if id == "ix" else 0.0
+		v = _puppet_visual(id, pup, "brave" if id == "ix" else "neutral")
+		if v.has_method("thrust_wedge"):
+			wedges += 1
+			for i in 20:
+				dash.swing_t = (i + 0.5) / 20.0 * dash.swing_len
+				_vstep(v)
+				dash_anims[v.anim] = true
+				for q in v.thrust_wedge(dash.swing_t / dash.swing_len):
+					wedge_off = maxf(wedge_off, _line_dist(q, v._drawn.fist, v._drawn.tip))
+		v.queue_free()
+	_check(wedges == 2 and dash_anims.keys() == ["slash_dash"] and wedge_off < 0.5,
+			"the dash slash's thrust wedge lies on the blade as drawn (base and tip %.2f off its line)" % wedge_off)
+	# The crouch slash draws what it hits (saber_attack.gd LOW_BOX, live from 0.2 to 0.75
+	# of the swing): wound up by the time it goes live, its blade (Brave IX's beam) and its
+	# trail in front of the body all through the hit window, never back past the box's
+	# near end (they swept the floor behind the body), and its leading edge carried along
+	# the floor out to the box's front edge (it stopped some 20 units short).
+	var box_l: float = SaberAttack.LOW_BOX[1].x - SaberAttack.LOW_BOX[0].x * 0.5
+	var box_r: float = SaberAttack.LOW_BOX[1].x + SaberAttack.LOW_BOX[0].x * 0.5
+	var low_ok := true
+	var low_seen := []
+	for id in ["sable", "ix"]:
+		pup = Puppet.new()
+		var cut := Blade.new()
+		cut.swing = 5
+		cut.low = true
+		cut.ix_mode = id == "ix"
+		cut.style = 3 if id == "ix" else 0
+		pup.attack = cut
+		pup.crouching = true
+		pup.shoot_pose_timer = 0.3 if id == "ix" else 0.0
+		v = _puppet_visual(id, pup, "brave" if id == "ix" else "neutral")
+		var wound := INF
+		var blade_x := INF
+		var xs := [INF, -INF]
+		for i in 56:
+			var k := 0.2 + i * 0.01
+			cut.swing_t = k * cut.swing_len
+			_vstep(v)
+			if i == 0:
+				wound = v._sweep
+			blade_x = minf(blade_x, v._drawn.beam.x if id == "ix" else v._drawn.tip.x)
+			if v.has_method("sweep_trail_shapes"):
+				for shape in v.sweep_trail_shapes(k):
+					for q in shape[1]:
+						xs = [minf(xs[0], q.x), maxf(xs[1], q.x)]
+		low_ok = low_ok and v.anim == "crouch_slash" and wound <= PI * 0.5 and blade_x >= box_l - 3.0 \
+				and xs[0] >= box_l - 3.0 and xs[1] <= box_r + 3.0 and xs[1] >= box_r - 3.0
+		low_seen.append("%s: swept to %.2f rad, blade from x %.1f, drawn x %.1f..%.1f" % [id, wound, blade_x, xs[0], xs[1]])
+		v.queue_free()
+	_check(low_ok, "the crouch slash is wound up as it goes live, its blade and trail drawn over the low box (x %.0f..%.0f) all through the hit window (%s)"
+			% [box_l, box_r, "; ".join(low_seen)])
 	await process_frame
 
 
@@ -2353,6 +2442,71 @@ func test_attack_motion_fixes() -> void:
 	_check(worst < 0.35 and slid[0] <= 1.0 and slid[1] <= SpriteVisual.GRIP_SLIDE,
 			"braced hands stay on the weapon in every stance frame and through the biggest kick (%.2f off%s; slid along it at most %.2f, %.2f kicked)"
 			% [worst, "" if at == "" else " at " + at, slid[0], slid[1]])
+	# ECHO aiming diagonally down (in the air): the far hand braces the near forearm from
+	# above and gets there in every stance frame, kicked or not (reaching for the pistol's
+	# grip instead, it stopped 0.64 short).
+	pup = Puppet.new()
+	pup.attack = Guns.new()
+	pup.attack.dir = Vector2(1, 1).normalized()
+	pup.shoot_pose_timer = 99.0
+	v = _puppet_visual("echo", pup)
+	_vstep(v)
+	var down_off := 0.0
+	var off_fore := 0.0
+	var echo_anims: Dictionary = SpriteVisual.rig("echo").anims
+	for name in echo_anims:
+		if not String(name).ends_with(SpriteVisual.SHOOT):
+			continue
+		for f in echo_anims[name].frames:
+			for kicked in [false, true]:
+				v._kick_level = 0
+				v._kick_t = SpriteVisual.KICK_RISE if kicked else 99.0
+				v.pose_frame(int(f), true, v._arm_angle)
+				down_off = maxf(down_off, _far_hand(v).distance_to(v._far_grip))
+				off_fore = maxf(off_fore, _seg_dist(v._far_grip, v._parts[v._arm_fore].position / v._texels, v._drawn.tip))
+	v.queue_free()
+	_check(down_off < 0.1 and off_fore < 2.0,
+			"ECHO aiming diagonally down: the far hand gets to its brace on the near forearm in every stance frame (%.2f short, %.2f off the forearm)"
+			% [down_off, off_fore])
+	# All the way through every kick (plain, mid and full charge; kick amounts 1 down to 0
+	# by 0.05) from every IX stance frame: the far hand's hold slides along the buster
+	# smoothly (it jumped about 3.5 units partway through a charged kick) and the far
+	# elbow stays on its side of the shoulder-hand line (it flipped out in front of the
+	# buster, then snapped back under the wrist).
+	var hold_jump := 0.0
+	var flips := 0
+	var hold_at := ""
+	var ix_rig: Dictionary = SpriteVisual.rig("ix")
+	for variant in ix_rig.variants:
+		if ix_rig.rigs[variant].get("far_arm") == null:
+			continue
+		pup = Puppet.new()
+		pup.shoot_pose_timer = 99.0
+		v = _puppet_visual("ix", pup, variant)
+		_vstep(v)
+		for name in ix_rig.anims:
+			if not String(name).ends_with(SpriteVisual.SHOOT):
+				continue
+			for f in ix_rig.anims[name].frames:
+				for level in SpriteVisual.KICK.size():
+					v._kick_level = level
+					var prev := []
+					for i in 21:
+						v._kick_t = _kick_time(level, 1.0 - i * 0.05)
+						v.pose_frame(int(f), true, 0.0)
+						var now := _far_hold(v)
+						if not prev.is_empty():
+							var d: float = absf(float(now[0]) - float(prev[0]))
+							if d > hold_jump:
+								hold_jump = d
+								hold_at = "%s %s %d level %d kick %.2f" % [variant, name, f, level, v._kick_amount()]
+							if now[1] != prev[1]:
+								flips += 1
+						prev = now
+		v.queue_free()
+	_check(hold_jump < 0.6 and flips == 0,
+			"through every kick the far hand slides along the buster smoothly (at most %.2f per 0.05 of kick%s) and its elbow never flips over (%d flips)"
+			% [hold_jump, "" if hold_at == "" else ", " + hold_at, flips])
 	# The kick is on the shot's own frame, full the frame after.
 	pup = Puppet.new()
 	pup.attack = Guns.new()
@@ -2493,6 +2647,41 @@ func _far_hand(v) -> Vector2:
 			var s: Sprite2D = v._parts[fp[0]]
 			return s.position / v._texels + Vector2.RIGHT.rotated(s.rotation + float(fp[2])) * float(fa.fore)
 	return Vector2(INF, INF)
+
+
+## The far hand's hold as posed: [where along the weapon (units from the drawn fist
+## towards its tip), the elbow's side of the shoulder-hand line (1 / -1)].
+func _far_hold(v) -> Array:
+	var fist: Vector2 = v._drawn.fist
+	var along: float = (v._far_grip - fist).dot((v._drawn.tip - fist).normalized())
+	var sh := Vector2.ZERO
+	var elbow := Vector2.ZERO
+	for fp in v._far_parts:
+		if fp[1] == "shoulder":
+			sh = v._parts[fp[0]].position / v._texels
+		else:
+			elbow = v._parts[fp[0]].position / v._texels
+	return [along, 1 if (_far_hand(v) - sh).cross(elbow - sh) >= 0.0 else -1]
+
+
+## The time into a kick of `level` at which it has eased back to amount `k` (0..1).
+static func _kick_time(level: int, k: float) -> float:
+	var length: float = SpriteVisual.KICK[level][0]
+	var lo := 0.0
+	var hi := 1.0
+	for i in 30:
+		var u := (lo + hi) * 0.5
+		if 1.0 - u * u * (3.0 - 2.0 * u) > k:
+			lo = u
+		else:
+			hi = u
+	return SpriteVisual.KICK_RISE + (lo + hi) * 0.5 * (length - SpriteVisual.KICK_RISE)
+
+
+## Distance from `p` to the line through a and b.
+static func _line_dist(p: Vector2, a: Vector2, b: Vector2) -> float:
+	var ab := (b - a).normalized()
+	return absf((p - a).cross(ab))
 
 
 ## Distance from `p` to the segment a-b.
