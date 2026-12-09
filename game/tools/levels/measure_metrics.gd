@@ -327,7 +327,7 @@ func _cross(p, kind: String, release: int, land_x: float) -> bool:
 
 func m_gaps() -> void:
 	var tab := {}
-	tab["note"] = "widest spike-floor gap in tiles, same-height lips; [holding jump, best release frame]"
+	tab["note"] = "widest run of floor spikes crossed (a '^' strip ON a flat floor, same-height lips; not the bible's pit-onto-slab gap); [holding jump, best release frame]"
 	tab["open_ix_walk"] = await gap_under(0, ["ix"], "neutral", "walk")
 	tab["open_ix_dash"] = await gap_under(0, ["ix"], "neutral", "dash")
 	tab["open_sable_dash"] = await gap_under(0, ["sable"], "neutral", "dash")
@@ -811,7 +811,9 @@ func _findings() -> void:
 	if g.has("ceil3_echo_dash_hover"):
 		f.append("ECHO dash jump + hover under a 3-tile ceiling: %s tiles (bible band 8-12)" % str(g.ceil3_echo_dash_hover))
 	if not m.get("brave_dive_descends_lift", true):
-		f.append("Brave Dive does not descend a lift column (bible 4.3 IX_BRAVE assumes it does): BASIC_MIN uses the measurement, BASIC_MAX keeps the bible's assumption")
+		f.append("Brave Dive does not descend a lift column (bible 4.3 IX_BRAVE assumes it does): BASIC_MIN uses the measurement, BASIC_MAX keeps the dive as an option next to the lift's catch")
+	if g.has("open_ix_walk") and g.has("open_ix_dash"):
+		f.append("tables.gaps open_* are spike strips on a flat floor: walking %s, dash %s tiles (bible section 2 says 4 and 10 for a pit onto a slab); the planner integrates its own pit arcs, these rows only bracket it" % [str(g.open_ix_walk), str(g.open_ix_dash)])
 	var plug: Dictionary = out.get("ceiling_plug_measured", {})
 	if not plug.is_empty():
 		f.append("flush ceiling plug (B.7) with the head against it: Brave shot %s, Defense shot %s, Core Drill %s" % [plug.get("brave"), plug.get("defense"), plug.get("drill")])

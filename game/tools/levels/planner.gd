@@ -13,7 +13,24 @@ extends RefCounted
 ## where A is the highest point of the path (bounded by the cells, so ceilings count),
 ## apex_t / fall_t come from physics.gd, v is the air speed (dash momentum), `hold` is
 ## hover / flight time and `bonus` is altitude-holding travel (air dash, Drive, Nova,
-## tag strike). Landings, wall contacts and lifts reached become new launches.
+## tag strike). On the way UP only D <= v * apex_t[A] holds: hover, air dash and the
+## specials stop the rise (player.gd sets velocity.y = 0), so they belong to the fall.
+## A body pressed under a ceiling for more than `lip_max` columns has bonked and falls
+## from A (the measured lip rule: lips of 1-4 tiles passable by experts, 5+ never).
+## Landings, wall contacts and lifts reached become new launches.
+##
+## Fixpoint state (cracks broken, switch groups opened, respawn-0 crumbles dropped):
+## BASIC_MAX keeps every opened body as a "ghost" (passable AND still standable and
+## kickable: the player chooses when to break or touch), so reach only grows with
+## abilities (check 3 runs the maximal configurations only). BASIC_MIN opens bodies for
+## real and keeps the union of the reach of every iteration (nothing reached before a
+## break is lost).
+##
+## BASIC_MIN timing devices: a crumble run is left within `crumble_reach` cells of the end
+## stepped on (it falls 0.47 s after the first touch, measured) and never landed on again
+## from itself; every lift column ends a BASIC_MIN arc, and a falling body is caught only
+## if the updraft stops it before its centre leaves the column (or on the column's floor)
+## and nothing lethal lies in that sink.
 ## BASIC_MAX uses the generous side of every approximation (the adversary of checks 3,
 ## 5, 13); BASIC_MIN the conservative side plus margins (required routes, check 1-2),
 ## and the replay harness confirms its routes on the real player.gd.
@@ -51,6 +68,8 @@ var lift_runs: Array = []   # [{x, top, bottom}]
 var lift_of := PackedInt32Array()
 var walkers: Array = []
 var enemy_cells: Array = []
+## Patrol cell -> the walker spawn that patrols it (messages name the spawn).
+var patrol_of := {}
 var hazard_cells: Array = []
 var marks := {}   # glyph -> [Vector2i]
 
@@ -61,6 +80,15 @@ var open_crumbles := {}
 var forbid := {}       # cell index -> true (body may not enter: @shortcut skip rects)
 var removed := {}      # cell index -> true (forced air: @exam via surfaces)
 var x_always_solid := false
+## Ghosts (BASIC_MAX fixpoint): opened but still solid-or-air. Keys as broken /
+## open_groups / open_crumbles.
+var ghost_x := {}
+var ghost_groups := {}
+var ghost_crumbles := {}
+## Knowledge entrances closed (hiddenness check 4): fake 'f' cells are solid and no
+## crumble is dropped through.
+var fake_solid := false
+var crumble_through := true
 
 # --- grid flags ------------------------------------------------------------------------------
 var blk := PackedByteArray()
@@ -71,6 +99,10 @@ var leth := PackedByteArray()
 var zone := PackedByteArray()      # 0 none, 1 water, 2 lowg, 3 lift
 var owf := PackedByteArray()
 var crum := PackedInt32Array()     # crumble run id + 1 while solid
+var gho := PackedInt32Array()      # ghost id + 1 (drop-through sets)
+var ghost_keys: Array = []         # ghost id -> stable key ("x12", "ga", "c3")
+var ghost_cells: Array = []        # ghost id -> [cell idx]
+var _ghost_ids := {}
 var ftop := [PackedInt32Array(), PackedInt32Array()]   # per body mode: feet top px, -1 invalid
 var strike := PackedByteArray()
 var grid_version := 0
@@ -83,6 +115,8 @@ var _cstamp := PackedInt32Array()
 var _bestEh := PackedInt32Array()
 var _src := PackedInt32Array()
 var _par := PackedInt32Array()
+var _chf := PackedInt32Array()    # best contact feet bound evaluated per cell and flood
+var _chs := PackedInt32Array()
 var _flood_id := 0
 
 
@@ -158,7 +192,7 @@ func _analyse() -> void:
 					x += 1
 				var pr: Dictionary = lay.p(x0, y)
 				var run := {"rect": Rect2i(x0, y, x - x0, 1), "respawn": float(pr.get("respawn", "4.0")),
-						"delay": float(pr.get("delay", "0.52"))}
+						"delay": float(pr.get("delay", str(metrics.get("measured", {}).get("crumble_fall_s", 0.52))))}
 				for xx in range(x0, x):
 					crumble_of[idx(xx, y)] = crumbles.size()
 				crumbles.append(run)
@@ -244,6 +278,7 @@ func _analyse() -> void:
 			while inside(xx + dir, r) and not _solidish(xx + dir, r) and _solidish(xx + dir, r + 1):
 				xx += dir
 				enemy_cells.append(Vector2i(xx, r))
+				patrol_of[Vector2i(xx, r)] = wc
 
 
 func _solidish(x: int, y: int) -> bool:
@@ -263,6 +298,11 @@ func build_grid() -> void:
 		arr.fill(0)
 	crum.resize(n)
 	crum.fill(0)
+	gho.resize(n)
+	gho.fill(0)
+	ghost_keys = []
+	ghost_cells = []
+	_ghost_ids = {}
 	for y in H:
 		for x in W:
 			var i := idx(x, y)
@@ -273,13 +313,22 @@ func build_grid() -> void:
 				"solid":
 					blk[i] = 1; std[i] = 1; kick[i] = 1
 				"cracked":
-					if x_always_solid or not broken.has(x_rect_of[i]):
-						blk[i] = 1; std[i] = 1; kick[i] = 1
+					var ri := x_rect_of[i]
+					if x_always_solid or not broken.has(ri):
+						if not x_always_solid and ghost_x.has(ri):
+							std[i] = 1; kick[i] = 1
+							_ghost(i, "x%d" % ri)
+						else:
+							blk[i] = 1; std[i] = 1; kick[i] = 1
 				"gate":
 					var pr: Dictionary = lay.p(x, y)
 					var grp: String = pr.get("group", "")
 					if grp == "" or not open_groups.has(grp):
-						blk[i] = 1; std[i] = 1; kick[i] = 1
+						if grp != "" and ghost_groups.has(grp):
+							std[i] = 1; kick[i] = 1
+							_ghost(i, "g" + grp)
+						else:
+							blk[i] = 1; std[i] = 1; kick[i] = 1
 				"lethal":
 					leth[i] = 1
 				"oneway":
@@ -287,12 +336,19 @@ func build_grid() -> void:
 				"crumble":
 					var cid := crumble_of[i]
 					if not open_crumbles.has(cid):
-						blk[i] = 1; std[i] = 1; kick[i] = 1
-						crum[i] = cid + 1
+						if ghost_crumbles.has(cid):
+							std[i] = 1; kick[i] = 1
+							_ghost(i, "c%d" % cid)
+						else:
+							blk[i] = 1; std[i] = 1; kick[i] = 1
+							crum[i] = cid + 1
 				"holo":
 					std[i] = 1; kickd[i] = 1
 				"zone":
 					zone[i] = {"~": 1, "z": 2, "|": 3}[gg]
+				"air":
+					if fake_solid and Glyphs.kind(gg) == "fake":
+						blk[i] = 1; std[i] = 1; kick[i] = 1
 	for mv in movers:
 		for c in mv.sweep:
 			if inside(c.x, c.y) and blk[idx(c.x, c.y)] == 0:
@@ -345,6 +401,9 @@ func build_grid() -> void:
 	if _cstamp.size() != n:
 		_cstamp.resize(n)
 		_cstamp.fill(0)
+		_chf.resize(n)
+		_chs.resize(n)
+		_chs.fill(0)
 	var states := n * 2 * DUCKS * 2
 	if _stamp.size() != states:
 		_stamp.resize(states)
@@ -357,6 +416,16 @@ func build_grid() -> void:
 
 
 var ctop := [PackedInt32Array(), PackedInt32Array(), PackedInt32Array(), PackedInt32Array()]
+
+
+func _ghost(i: int, key: String) -> void:
+	if not _ghost_ids.has(key):
+		_ghost_ids[key] = ghost_keys.size()
+		ghost_keys.append(key)
+		ghost_cells.append([])
+	var gid: int = _ghost_ids[key]
+	gho[i] = gid + 1
+	ghost_cells[gid].append(i)
 
 
 ## The body in slot (x, y) touches a kickable face on side `sd`.
@@ -457,6 +526,12 @@ func flood(l: Dictionary, pr: Dictionary, trace := false) -> Dictionary:
 				break
 	var jmax := apex_t.size() - 1
 	var maxk: bool = pr.base == "max"
+	var lift_g := float(metrics.constants.gravity)
+	var lift_cap := float(metrics.constants.max_fall)
+	var lift_acc := float(metrics.constants.lift.accel)
+	# On the way up only the rise time counts (hover, air dash and specials end a rise);
+	# BASIC_MAX keeps a 4 px slack there.
+	var rise_slack := 4.0 if maxk else 0.0
 	# BASIC_MIN in water / low gravity: a cell whose body centre is outside the launch's
 	# zone is timed with the normal-gravity tables (falling there is faster, so that bound
 	# is the conservative one), and its height capped by the normal jump.
@@ -558,15 +633,33 @@ func flood(l: Dictionary, pr: Dictionary, trace := false) -> Dictionary:
 				touch_list.append(ci)
 				if mode == NORMAL and y >= 1:
 					touch_list.append(ci - W)
-			# Lift: the updraft takes over (unless it is our own, or short and falling).
+			# Lift: the updraft takes over (unless it is our own). BASIC_MAX: a falling body
+			# may also pass a short column, or a Brave Dive cut through any column (both are
+			# options, never forced). BASIC_MIN: every column ends the arc; a falling body is
+			# caught only if the updraft stops it before its centre leaves the column.
 			if zone[ci] == 3 or (mode == NORMAL and y >= 1 and zone[ci - W] == 3):
-				var lid := lift_of[ci] if zone[ci] == 3 else lift_of[ci - W]
+				var lrow := y if zone[ci] == 3 else y - 1
+				var lid := lift_of[idx(x, lrow)]
 				if lid != own_lift:
 					var run: Dictionary = lift_runs[lid]
+					var caught := true
+					if not maxk and phase == FALL:
+						var fallen := float(maxi(0, A - (feet0 - (T * y + T))))
+						var vy := minf(sqrt(2.0 * lift_g * fallen), lift_cap)
+						var sink := vy * vy / (2.0 * maxf(1.0, lift_acc - lift_g))
+						var low_feet: float = float(T * y + T) + sink + float(pr.h_margin)
+						# Caught if the centre stays in the column, or the column stands on a floor
+						# (the body sinks onto it and the updraft lifts it again: measured on the
+						# gravity lift field, every armor), and nothing lethal is in the way.
+						var floored: bool = run.bottom + 1 < H and std[idx(x, run.bottom + 1)] == 1
+						caught = floored or low_feet - 13.0 < float(T * (run.bottom + 1))
+						for yy in range(y, mini(H, int(floor((low_feet - 1.0) / T)) + 1)):
+							if inside(x, yy) and leth[idx(x, yy)] == 1:
+								caught = false
+					if caught and (not out_lift.has(lid) or out_lift[lid][0].y < y):
+						out_lift[lid] = [Vector2i(x, y), srcid]
 					var short: bool = run.bottom - run.top + 1 <= fall_through
-					if not (phase == FALL and (short or pr.dive)):
-						if not out_lift.has(lid) or out_lift[lid][0].y < y:
-							out_lift[lid] = [Vector2i(x, y), srcid]
+					if not (maxk and phase == FALL and (short or pr.dive)):
 						continue
 			var is_stand := y + 1 < H and std[ci + W] == 1 and not (has_thru and thru.has(ci + W))
 			# A launch's own cells (steps 0, no rise yet) can still be walked off.
@@ -579,11 +672,18 @@ func flood(l: Dictionary, pr: Dictionary, trace := false) -> Dictionary:
 						trace_par[ci] = key
 				if phase == FALL:
 					continue
-			# Wall contacts (the kick height depends on the cell, not on how it was reached:
-			# once per cell and flood).
+			# Wall contacts. The highest feet of the body in this cell: the cell top while the
+			# body can still rise (bounded by the launch's apex), else the path's own apex A
+			# (a falling or bonked body never gets above the height it already had).
 			var ftop_px: int = ft[ci] if ft[ci] >= 0 else T * y
-			var hi_feet := maxi(ftop_px, feet0 - acap)
-			for sd in ([-1, 1] if first_visit else []):
+			var can_rise: bool = phase == RISE and duck <= lip_max
+			var hi_feet := maxi(ftop_px, feet0 - (acap if can_rise else A))
+			var eval_contacts := false
+			if _chs[ci] != fid or hi_feet < _chf[ci]:
+				_chs[ci] = fid
+				_chf[ci] = hi_feet
+				eval_contacts = true
+			for sd in ([-1, 1] if eval_contacts else []):
 				var fx: int = x + sd
 				if fx < 0 or fx >= W:
 					continue
@@ -673,25 +773,37 @@ func flood(l: Dictionary, pr: Dictionary, trace := false) -> Dictionary:
 					if kind == "kick" and Eh == 0 and dxs == kside:
 						pace += kick_back_f
 					E2 = maxi(E, Eh + pace)
+				var ph := phase
+				var d2 := duck
 				if phase == RISE:
 					if hlow > ac:
 						continue
 					if vert and duck > lip_max:
 						continue
-					var htop := feet0 - (ft[ni] if ft[ni] >= 0 else T * ny)
-					var A2 := maxi(A, mini(htop, at))
-					var d2 := duck
 					if horiz:
 						var headblk := (y < 2 or not _free(x, y - 2)) if mode == NORMAL else (y < 1 or not _free(x, y - 1))
 						d2 = mini(duck + (1 if headblk else 0), DUCKS - 1)
+					if d2 > lip_max:
+						# Pressed under a ceiling longer than a lip pass: the jump has bonked.
+						# A sideways step is now part of the fall from A; no more rising.
+						if vert:
+							continue
+						ph = FALL
+				if ph == RISE:
+					var htop := feet0 - (ft[ni] if ft[ni] >= 0 else T * ny)
+					var A2 := maxi(A, mini(htop, at))
+					# A lip pass (BASIC_MAX, lip_max columns pressed under an overhang) is the
+					# measured expert sequence (kick lower, rise under the lip, touch its tip):
+					# its first lip_max + 1 columns are not timed here.
+					var lip_pass: bool = d2 > 0 and steps + (1 if horiz else 0) <= lip_max + 1
 					if timed:
 						if vert:
-							E2 = maxi(E2, int(ceil(u_t[clampi(hlow, 0, u_t.size() - 1)] * fps - 0.001)))
-						if E2 > int(floor((_tup(a_t, mini(htop, at), jm, flight) + hold_eff) * fps + 0.001)):
+							E2 = maxi(E2, int(ceil(_up(u_t, a_t, hlow, jm, flight) * fps - 0.001)))
+						if E2 > int(floor(_tup(a_t, mini(htop, at), jm, flight) * fps + 0.001)):
 							continue
 						if horiz:
 							Eh2 = E2
-					elif tr > v * maxf(0.0, _tup(a_t, mini(htop, ac), jm, flight) + hold) + bonus:
+					elif not lip_pass and tr > v * maxf(0.0, _tup(a_t, mini(htop, ac), jm, flight)) + rise_slack:
 						continue
 					_push(buckets, steps + (1 if horiz else 0), ((ni * 2 + RISE) * DUCKS + d2) * 2 + mode, A2, E2, Eh2, fid, srcid, key, trace, timed)
 				else:
@@ -700,7 +812,7 @@ func flood(l: Dictionary, pr: Dictionary, trace := false) -> Dictionary:
 						if vert:
 							var htop2 := feet0 - (ft[ni] if ft[ni] >= 0 else T * ny)
 							var dd := clampi(A - htop2, 0, f_t.size() - 1)
-							E2 = maxi(E2, int(ceil((u_t[clampi(A, 0, u_t.size() - 1)] + f_t[dd]) * fps - 0.001)))
+							E2 = maxi(E2, int(ceil((_up(u_t, a_t, A, jm, flight) + f_t[dd]) * fps - 0.001)))
 						if E2 > int(floor((_tup(a_t, A, jm, flight) + hold_eff + f_t[d]) * fps + 0.001)):
 							continue
 						if horiz:
@@ -719,6 +831,17 @@ func flood(l: Dictionary, pr: Dictionary, trace := false) -> Dictionary:
 		res["par"] = trace_par
 		res["fid"] = fid
 	return res
+
+
+## Earliest time the feet reach height h on the way up (BASIC_MIN clock): the full-hold
+## jump table, above its apex Boost flight from the apex (the conservative order).
+func _up(up_t: PackedFloat32Array, apex_t: PackedFloat32Array, h: int, jmax: int, flight: float) -> float:
+	var hh := maxi(h, 0)
+	if hh < up_t.size() and up_t[hh] < 900.0:
+		return up_t[hh]
+	if flight > 0.0:
+		return _tup(apex_t, hh, jmax, flight)
+	return 999.0
 
 
 func _tup(apex_t: PackedFloat32Array, A: int, jmax: int, flight: float) -> float:
@@ -821,8 +944,10 @@ func build_segments() -> void:
 			var x := 0
 			while x < W:
 				if stand(mode, x, y):
+					# A crumble run under the feet is its own segment (BASIC_MIN times it).
+					var fc := _floor_crum(x, y)
 					var run := []
-					while x < W and stand(mode, x, y):
+					while x < W and stand(mode, x, y) and _floor_crum(x, y) == fc:
 						so[idx(x, y)] = cells.size()
 						run.append(Vector2i(x, y))
 						x += 1
@@ -831,6 +956,36 @@ func build_segments() -> void:
 					x += 1
 		seg_of[mode] = so
 		seg_cells[mode] = cells
+
+
+func _floor_crum(x: int, y: int) -> int:
+	return crum[idx(x, y + 1)] if y + 1 < H else 0
+
+
+## BASIC_MIN on a crumble run (it falls `delay` s after it is stood on): the number of
+## cells a body that steps on at one end can still take off from (dash from the run's
+## edge, 2 frames of margin; the body's centre starts about 14 px before the first cell's
+## centre).
+func crumble_reach(cid: int, pr: Dictionary) -> int:
+	var delay := float(crumbles[cid].delay)
+	var v: float = pr.v_air * pr.v_scale
+	var px := (delay - float(pr.t_margin)) * v - 14.0
+	return maxi(1, int(floor(px / T)) + 1)
+
+
+## BASIC_MIN walk edge (x, y) -> (x + dx, y) over crumble: only the first `crumble_reach`
+## cells from the end it entered by, and off the far end only if the whole run fits.
+func _crumble_walk_ok(x: int, y: int, dx: int, pr: Dictionary) -> bool:
+	var fc := _floor_crum(x, y)
+	if fc == 0:
+		return true
+	var r: Rect2i = crumbles[fc - 1].rect
+	var kc := crumble_reach(fc - 1, pr)
+	var tc := _floor_crum(x + dx, y)
+	var walked := (x + dx - r.position.x) if dx > 0 else (r.end.x - 1 - (x + dx))
+	if tc == fc:
+		return walked < kc
+	return walked <= kc
 
 
 # --- global search -------------------------------------------------------------------------------
@@ -936,7 +1091,7 @@ static func sig_of(pr: Dictionary) -> String:
 ## Reachability of one profile from `starts` (stand cells, NORMAL body) on the current
 ## grid. Returns {dist: {nid: cost}, par: {nid: [prev nid, edge info]}, kick: {contact nid:
 ## feet px}, lift_entry: {lift run: lowest entry row}}.
-func reach(pr: Dictionary, starts: Array, crawl := false, adj = null, stop := {}) -> Dictionary:
+func reach(pr: Dictionary, starts: Array, crawl := false, adj = null, stop := {}, stop_all := {}, ban := {}) -> Dictionary:
 	var sig := sig_of(pr)
 	var n := W * H
 	var dist := {}
@@ -944,6 +1099,7 @@ func reach(pr: Dictionary, starts: Array, crawl := false, adj = null, stop := {}
 	var kickf := {}
 	var lift_entry := {}
 	var done := {}
+	var got_all := {}
 	var buckets := [[]]
 	for s in starts:
 		if stand(NORMAL, s.x, s.y):
@@ -963,6 +1119,10 @@ func reach(pr: Dictionary, starts: Array, crawl := false, adj = null, stop := {}
 				continue
 			if stop.has(nid):
 				return {"dist": dist, "par": par, "kick": kickf, "lift_entry": lift_entry, "stopped": nid}
+			if stop_all.has(nid) and not got_all.has(nid):
+				got_all[nid] = true
+				if got_all.size() == stop_all.size():
+					return {"dist": dist, "par": par, "kick": kickf, "lift_entry": lift_entry, "stopped": nid}
 			if done.has(nid):
 				if kind == "contact" and kickf[nid] < done[nid] - 1:
 					pass
@@ -977,8 +1137,9 @@ func reach(pr: Dictionary, starts: Array, crawl := false, adj = null, stop := {}
 				var ci := nid % n
 				var x := ci % W
 				var y := ci / W
+				var min_crum: bool = pr.base == "min"
 				for dx in [-1, 1]:
-					if stand(mode, x + dx, y):
+					if stand(mode, x + dx, y) and (not min_crum or _crumble_walk_ok(x, y, dx, pr)):
 						edges.append([nid_stand(mode, ci + dx), 1, {"kind": "walk", "from": Vector2i(x, y), "to": Vector2i(x + dx, y)}])
 				if crawl:
 					var other := 1 - mode
@@ -986,6 +1147,9 @@ func reach(pr: Dictionary, starts: Array, crawl := false, adj = null, stop := {}
 						edges.append([nid_stand(other, ci), 2, {"kind": "morph", "from": Vector2i(x, y), "to": Vector2i(x, y)}])
 				var sid: int = seg_of[mode][ci]
 				var cells: Array = seg_cells[mode][sid]
+				if min_crum and _floor_crum(x, y) > 0:
+					# BASIC_MIN takes off from a crumble cell only where it stands.
+					cells = [Vector2i(x, y)]
 				var segkey := "%d/%d/%d/%d|%s" % [mode, cells[0].x, y, cells.size(), sig]
 				var fl := _cached_flood("seg" + segkey, {"sources": cells, "feet0": T * y + T, "kind": "jump",
 						"mode": mode, "phase": RISE}, pr)
@@ -996,6 +1160,11 @@ func reach(pr: Dictionary, starts: Array, crawl := false, adj = null, stop := {}
 					var fd := _cached_flood("drop%s/%s" % [dk, segkey], {"sources": dl.sources, "feet0": T * y + T,
 							"kind": "drop", "mode": mode, "phase": FALL, "pass": dl.pass}, pr)
 					_edges_from(fd, dl.sources, ci, mode, edges, "drop")
+				var fc := _floor_crum(x, y)
+				if min_crum and fc > 0:
+					# The run falls while the body is in the air: no landing back on it.
+					edges = edges.filter(func(e): return e[2].kind == "walk" or e[2].kind == "morph" \
+							or node_kind(e[0]) != "stand" or _floor_crum((e[0] % n) % W, (e[0] % n) / W) != fc)
 			elif kind == "contact":
 				var kf: int = kickf[nid]
 				done[nid] = kf
@@ -1012,9 +1181,17 @@ func reach(pr: Dictionary, starts: Array, crawl := false, adj = null, stop := {}
 				done[nid] = entry
 				for q in range(run.top, entry + 1):
 					var c := Vector2i(run.x, q)
+					# Held jump rides the feet to 2 px above the column's top (measured); BASIC_MIN
+					# keeps a few px of margin.
+					var f0: int = T * q + 13
+					if q == run.top:
+						# Riding with jump held, the feet reach the column's top edge (measured).
+						f0 = T * q + (4 if pr.base == "min" else 0) - int(metrics.measured.get("lift_top_px_above_run_held", 2.0))
 					var fl := _cached_flood("lift%d/%d/%d|%s" % [lid, q, info.mode, sig], {"sources": [c],
-							"feet0": T * q + 13, "kind": "lift", "mode": info.mode, "phase": RISE, "own_lift": lid}, pr)
+							"feet0": f0, "kind": "lift", "mode": info.mode, "phase": RISE, "own_lift": lid}, pr)
 					_edges_from(fl, [c], idx(c.x, c.y), info.mode, edges, "lift")
+			if not ban.is_empty():
+				edges = edges.filter(func(e): return not ban.has("%d>%d" % [nid, e[0]]))
 			if adj != null:
 				var lst: Array = adj.get(nid, [])
 				for e in edges:
@@ -1138,6 +1315,8 @@ func _drop_sets(cells: Array) -> Dictionary:
 			continue
 		var fi := idx(c.x, c.y + 1)
 		if crum[fi] > 0:
+			if not crumble_through:
+				continue
 			var cid := crum[fi] - 1
 			var k := "c%d" % cid
 			if not out.has(k):
@@ -1145,6 +1324,16 @@ func _drop_sets(cells: Array) -> Dictionary:
 				var r: Rect2i = crumbles[cid].rect
 				for xx in range(r.position.x, r.end.x):
 					ps[idx(xx, r.position.y)] = true
+				out[k] = {"sources": [], "pass": ps}
+			out[k].sources.append(c)
+		elif gho[fi] > 0:
+			# A ghost floor (opened this life, BASIC_MAX) can be dropped through.
+			var gid := gho[fi] - 1
+			var k := "h" + str(ghost_keys[gid])
+			if not out.has(k):
+				var ps := {}
+				for gi in ghost_cells[gid]:
+					ps[gi] = true
 				out[k] = {"sources": [], "pass": ps}
 			out[k].sources.append(c)
 		elif owf[fi] == 1:
@@ -1157,36 +1346,80 @@ func _drop_sets(cells: Array) -> Dictionary:
 
 ## Reachability with the fixpoint over switches, breakers, the crawler and respawn-0
 ## crumbles. opts: persist_open, open_groups (Array), forbid / removed ({idx: true}),
-## x_solid, no_breakers, no_switches. Returns the last reach() plus touch / log / state.
+## x_solid, no_breakers, no_switches, no_crumble_drops, no_crumble_through, broken ({rect:
+## true}, open for good), state ({x: {rect}, g: {group}, c: {crumble}}: opened earlier in
+## this life; ghosts for BASIC_MAX, open for BASIC_MIN), fake_solid, all_starts, adj, stop
+## (any node), stop_all (every node), ban ({"from>to": true} edges skipped), max_iter.
+## Returns the reach (BASIC_MAX: the last iteration, a superset of the earlier ones;
+## BASIC_MIN: the union of every iteration, first path wins) plus touch, log, broken /
+## open_groups (everything opened), crawl, first_iter {nid: iteration that first reached
+## it} and iter_state [{x, g, c}] (what was open when each iteration started).
 func solve(pr: Dictionary, starts: Array, opts := {}) -> Dictionary:
+	var maxk: bool = pr.base == "max"
 	broken = opts.get("broken", {}).duplicate()
 	open_groups = {}
 	open_crumbles = {}
+	ghost_x = {}
+	ghost_groups = {}
+	ghost_crumbles = {}
 	forbid = opts.get("forbid", {})
 	removed = opts.get("removed", {})
 	x_always_solid = opts.get("x_solid", false)
+	fake_solid = opts.get("fake_solid", false)
 	if opts.get("persist_open", false):
 		for grp in persist_groups:
 			open_groups[grp] = true
 	for grp in opts.get("open_groups", []):
 		open_groups[grp] = true
+	# What this life has opened: BASIC_MAX keeps it standable too (ghost).
+	var ox: Dictionary = ghost_x if maxk else broken
+	var og: Dictionary = ghost_groups if maxk else open_groups
+	var oc: Dictionary = ghost_crumbles if maxk else open_crumbles
+	var st: Dictionary = opts.get("state", {})
+	for k in st.get("x", {}):
+		ox[k] = st.x[k]
+	for k in st.get("g", {}):
+		og[k] = true
+	for k in st.get("c", {}):
+		oc[k] = true
 	var crawl := false
 	var res := {}
+	var total := {"dist": {}, "par": {}, "kick": {}, "lift_entry": {}, "touch": {}}
+	var first_iter := {}
+	var first_par := {}
+	var first_kick := {}
+	var iter_state := []
 	var log := []
+	var want_adj: bool = opts.get("adj", false)
+	if want_adj:
+		total["adj"] = {}
+	crumble_through = not opts.get("no_crumble_through", false)
 	_flood_cache.clear()
 	var snap := {}
 	for it in int(opts.get("max_iter", 12)):
+		iter_state.append({"x": ox.duplicate(), "g": og.duplicate(), "c": oc.duplicate()})
 		build_grid()
 		if not snap.is_empty():
 			_invalidate(snap)
 		snap = _snapshot()
 		build_segments()
+		if opts.get("all_starts", false):
+			starts = []
+			for yy in H:
+				for xx in W:
+					if stand(NORMAL, xx, yy):
+						starts.append(Vector2i(xx, yy))
 		_touch_acc = {}
 		_merged = {}
-		var adj = null
-		if opts.get("adj", false):
-			adj = {}
-		res = reach(pr, starts, crawl, adj, opts.get("stop", {}))
+		var adj = {} if want_adj else null
+		# stop_all: stop once every listed node has been reached (in any iteration).
+		var rest := {}
+		for nid in opts.get("stop_all", {}):
+			if not first_iter.has(nid):
+				rest[nid] = true
+		if it > 0 and opts.has("stop_all") and rest.is_empty():
+			break
+		res = reach(pr, starts, crawl, adj, opts.get("stop", {}), rest, opts.get("ban", {}))
 		if adj != null:
 			res["adj"] = adj
 		var touch := _touch_acc
@@ -1196,48 +1429,111 @@ func solve(pr: Dictionary, starts: Array, opts := {}) -> Dictionary:
 			touch[idx(c.x, c.y)] = true
 			if info.mode == NORMAL and c.y >= 1:
 				touch[idx(c.x, c.y - 1)] = true
+			if not first_iter.has(nid):
+				first_iter[nid] = it
 		res["touch"] = touch
+		if not maxk:
+			_merge_reach(total, res)
+		else:
+			# Witnesses show the first path that reached a node (often before any break).
+			for nid in res.dist:
+				if not first_par.has(nid):
+					first_par[nid] = res.par[nid]
+					if res.kick.has(nid):
+						first_kick[nid] = res.kick[nid]
+		var cur: Dictionary = res if maxk else total
+		if res.has("stopped"):
+			total["stopped"] = res.stopped
+			break
 		var changed := false
-		if pr.crawl and not crawl and _copy_walker_reached(res):
+		if pr.crawl and not crawl and _copy_walker_reached(cur):
 			crawl = true
 			changed = true
 			log.append("crawler: a walker can be copied")
 		if not opts.get("no_switches", false):
 			for grp in switches:
-				if open_groups.has(grp):
+				if open_groups.has(grp) or og.has(grp):
 					continue
 				for c in switches[grp]:
-					if touch.has(idx(c.x, c.y)):
-						open_groups[grp] = true
+					if cur.touch.has(idx(c.x, c.y)):
+						og[grp] = true
 						changed = true
-						log.append("switch group %s fired at %s" % [grp, c])
+						log.append("switch group %s fired at %s" % [grp, cell_text(c)])
 						break
 		if not opts.get("no_breakers", false) and not x_always_solid:
 			for ri in x_rects.size():
-				if broken.has(ri):
+				if broken.has(ri) or ox.has(ri):
 					continue
-				var how := can_break(ri, res, pr)
+				var how := can_break(ri, cur, pr)
 				if how != "":
-					broken[ri] = how
+					ox[ri] = how
 					changed = true
 					log.append("cracked wall %s broken: %s" % [_rect_text(x_rects[ri]), how])
-		for cid in crumbles.size():
-			if open_crumbles.has(cid) or float(crumbles[cid].respawn) > 0.0:
-				continue
-			var r: Rect2i = crumbles[cid].rect
-			for xx in range(r.position.x, r.end.x):
-				if res.dist.has(nid_stand(NORMAL, idx(xx, r.position.y - 1))):
-					open_crumbles[cid] = true
-					changed = true
-					log.append("respawn-0 crumble %s dropped" % _rect_text(r))
-					break
+		if not opts.get("no_crumble_drops", false):
+			for cid in crumbles.size():
+				if open_crumbles.has(cid) or oc.has(cid) or float(crumbles[cid].respawn) > 0.0:
+					continue
+				var r: Rect2i = crumbles[cid].rect
+				for xx in range(r.position.x, r.end.x):
+					if cur.dist.has(nid_stand(NORMAL, idx(xx, r.position.y - 1))):
+						oc[cid] = true
+						changed = true
+						log.append("respawn-0 crumble %s dropped" % _rect_text(r))
+						break
 		if not changed:
 			break
+	if not maxk:
+		res = total
 	res["log"] = log
-	res["broken"] = broken.duplicate()
-	res["open_groups"] = open_groups.duplicate()
+	var all_x := broken.duplicate()
+	for k in ghost_x:
+		all_x[k] = ghost_x[k]
+	res["broken"] = all_x
+	var all_g := open_groups.duplicate()
+	for k in ghost_groups:
+		all_g[k] = true
+	res["open_groups"] = all_g
 	res["crawl"] = crawl
+	res["first_iter"] = first_iter
+	res["iter_state"] = iter_state
+	res["final_state"] = {"x": ox.duplicate(), "g": og.duplicate(), "c": oc.duplicate()}
+	if maxk:
+		res["first_par"] = first_par
+		res["first_kick"] = first_kick
 	return res
+
+
+## The first path that reached `target` (BASIC_MAX: earliest fixpoint iteration).
+func first_route(res: Dictionary, target: int) -> Array:
+	if not res.has("first_par"):
+		return route(res, target)
+	return route({"par": res.first_par, "kick": res.first_kick}, target)
+
+
+## BASIC_MIN union of iterations: nodes keep the first path that reached them.
+func _merge_reach(total: Dictionary, res: Dictionary) -> void:
+	for nid in res.dist:
+		if not total.dist.has(nid):
+			total.dist[nid] = res.dist[nid]
+			total.par[nid] = res.par[nid]
+			if res.kick.has(nid):
+				total.kick[nid] = res.kick[nid]
+	for lid in res.lift_entry:
+		if not total.lift_entry.has(lid) or total.lift_entry[lid] < res.lift_entry[lid]:
+			total.lift_entry[lid] = res.lift_entry[lid]
+	for t in res.touch:
+		total.touch[t] = true
+	if res.has("adj") and total.has("adj"):
+		for a in res.adj:
+			var lst: Array = total.adj.get(a, [])
+			for b in res.adj[a]:
+				if not lst.has(b):
+					lst.append(b)
+			total.adj[a] = lst
+
+
+static func cell_text(c: Vector2i) -> String:
+	return "(%d,%d)" % [c.x, c.y]
 
 
 static func _rect_text(r: Rect2i) -> String:
@@ -1297,19 +1593,20 @@ func can_break(ri: int, res: Dictionary, pr: Dictionary) -> String:
 				if f < 0:
 					box.position.x = cx - ahead
 				if box.intersects(px) and (not pr.crush_los or _los(c, r)):
-					return "SABLE crush from %s" % c
-	var bands := []   # [name, lo px above feet, hi px above feet, range px]
+					return "SABLE crush from %s" % cell_text(c)
+	var bands := []   # [name, lo px above feet, hi px above feet, range px, jump extension px]
+	var jump_ext: float = pr.jump_shot_rows * T if maxmode else 0.0
 	for sname in pr.shots:
 		var sh: Dictionary = br.shot[sname]
-		bands.append([sname, float(sh.band[0]), float(sh.band[1]), float(sh.range_px)])
-		bands.append([sname + " crouched", float(sh.crouch_band[0]), float(sh.crouch_band[1]), float(sh.range_px)])
+		bands.append([sname, float(sh.band[0]), float(sh.band[1]), float(sh.range_px), 0.0])
+		bands.append([sname + " crouched", float(sh.crouch_band[0]), float(sh.crouch_band[1]), float(sh.range_px), 0.0])
 		if maxmode:
-			bands.append([sname + " from a jump", float(sh.band[0]), float(sh.band[1]) + pr.jump_shot_rows * T, float(sh.range_px)])
+			bands.append([sname + " from a jump", float(sh.band[0]), float(sh.band[1]), float(sh.range_px), jump_ext])
 	if pr.drill:
 		var dr: Dictionary = br.drill
-		bands.append(["drill", float(dr.band[0]), float(dr.band[1]), float(dr.reach_px)])
+		bands.append(["drill", float(dr.band[0]), float(dr.band[1]), float(dr.reach_px), 0.0])
 		if maxmode:
-			bands.append(["drill from a jump", float(dr.band[0]), float(dr.band[1]) + pr.jump_shot_rows * T, float(dr.reach_px)])
+			bands.append(["drill from a jump", float(dr.band[0]), float(dr.band[1]), float(dr.reach_px), jump_ext])
 	if bands.is_empty():
 		return ""
 	var feet_list := []   # [cell, feet px]
@@ -1340,12 +1637,16 @@ func can_break(ri: int, res: Dictionary, pr: Dictionary) -> String:
 		for fl in feet_list:
 			var c: Vector2i = fl[0]
 			var F: float = fl[1]
-			var q0 := maxi(int(floor((F - b[2]) / T)), r.position.y)
+			var hi: float = b[2]
+			if b[4] > 0.0:
+				# From a jump: only as high as the shooter can rise through free cells.
+				hi += minf(b[4], _headroom(c.x, F))
+			var q0 := maxi(int(floor((F - hi) / T)), r.position.y)
 			var q1 := mini(int(floor((F - b[1] - 0.01) / T)), r.end.y - 1)
 			for q in range(q0, q1 + 1):
 				for ln in lanes[q]:
 					if c.x >= ln[0] and c.x <= ln[1] and absf((ln[2] - c.x) * T) <= b[3] + 8.0:
-						return "%s at %s" % [b[0], c]
+						return "%s at %s" % [b[0], cell_text(c)]
 		# Flush ceiling plug (type J): the shot box reaches above a head pressed to it.
 		var bkey: String = b[0].split(" ")[0]
 		if pr.plug.get(bkey, false):
@@ -1364,8 +1665,20 @@ func can_break(ri: int, res: Dictionary, pr: Dictionary) -> String:
 					continue
 				for dx in [-1, 0, 1]:
 					if inside(c.x + dx, q) and x_rect_of[idx(c.x + dx, q)] == ri and Fp - b[2] < float(q * T + T):
-						return "%s into the ceiling plug at %s" % [b[0], c]
+						return "%s into the ceiling plug at %s" % [b[0], cell_text(c)]
 	return ""
+
+
+## Free px above the head of a body in column x with its feet at F (up to 8 rows).
+func _headroom(x: int, F: float) -> float:
+	var head := F - 26.0
+	var q := int(floor((head - 0.5) / T))
+	var stop_q := q - 8
+	while q >= 0 and q > stop_q and _free(x, q):
+		q -= 1
+	if q <= stop_q:
+		return 999.0
+	return maxf(0.0, head - float(q * T + T))
 
 
 ## A straight row or column of non-solid cells between the body (cell c) and rect r.

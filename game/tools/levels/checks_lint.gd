@@ -40,62 +40,82 @@ func _clearance(pl, c: Vector2i) -> int:
 	return n
 
 
-## Groups cells into "(x0-x1, r)" runs for short messages.
+## Groups cells into "(x0-x1,y)" runs for short messages (the report's one format).
 static func _runs_text(cells: Array, limit := 8) -> String:
-	var by_row := {}
-	for c in cells:
-		if not by_row.has(c.y):
-			by_row[c.y] = []
-		by_row[c.y].append(c.x)
+	return _cells_text(cells, limit)
+
+
+## The layouts check 1 found a route in: [[name, info, prefix]] ("" prefix with one).
+func _route_layouts() -> Array:
 	var out := []
-	var rows := by_row.keys()
-	rows.sort()
-	for y in rows:
-		var xs: Array = by_row[y]
-		xs.sort()
-		var a: int = xs[0]
-		var b: int = xs[0]
-		for i in range(1, xs.size() + 1):
-			if i < xs.size() and xs[i] == b + 1:
-				b = xs[i]
-				continue
-			out.append("c%d-%d r%d" % [a, b, y] if a != b else "c%d r%d" % [a, y])
-			if i < xs.size():
-				a = xs[i]
-				b = xs[i]
-	if out.size() > limit:
-		return ", ".join(out.slice(0, limit)) + " and %d more" % (out.size() - limit)
-	return ", ".join(out)
+	for name in ["BEFORE", "AFTER"]:
+		if required.has(name):
+			out.append([name, required[name], ""])
+	if out.size() > 1:
+		for o in out:
+			o[2] = o[0] + ": "
+	return out
+
+
+## Arena interiors (check 7 keeps them as the contract says; ARCA's ledges and the
+## Narwhal band stay tile for tile, BIBLE B.9 / 7.8): left out of the space rules.
+func _arena_cells(lay) -> Dictionary:
+	var out := {}
+	for kind in ["main", "hidden"]:
+		var ar := arena_rect(lay, kind)
+		if ar.is_empty():
+			continue
+		var r: Rect2i = ar.rect
+		for y in range(r.position.y, r.end.y):
+			for x in range(r.position.x, r.end.x):
+				out[Vector2i(x, y)] = kind
+	return out
 
 
 # --- check 8: metrics lint ---------------------------------------------------------------------
 
 func check_metrics() -> void:
-	var lim := _limits()
-	var pl = planner_for({})
-	var lay = pl.lay
-	if not required.has("BEFORE"):
+	if required.is_empty():
 		_add(8, "metrics lint", "skip", "no required route, metrics lint not evaluated")
 		executed += 1
 		return
-	var res: Dictionary = required.BEFORE.res
+	for lo in _route_layouts():
+		_metrics_layout(lo[1], lo[2])
+	executed += 1
+
+
+func _metrics_layout(info: Dictionary, pfx: String) -> void:
+	var lim := _limits()
+	var pl = info.planner
+	var lay = pl.lay
+	var res: Dictionary = info.res
+	var steps: Array = info.route
+	var rcells := _route_stand_cells(steps)
 	pl.build_grid()
 	pl.build_segments()
+	var arena := _arena_cells(lay)
+	var waived := []
 	# (a) walked spaces 3+ tall; crawl pipes exactly 1 tall, horizontal, mouths on a floor.
 	var low := []
+	var seen := {}
 	for s in pl.reached_stands(res):
-		if s[1] == 0 and _clearance(pl, s[0]) < int(lim.get("walked_min_rows", 3)):
-			low.append(s[0])
+		if s[1] == 0:
+			seen[s[0]] = true
 	# Every walkable stand cell of the map, not only the reached ones, for the 2-tall rule.
 	for y in pl.H:
 		for x in pl.W:
-			var c := Vector2i(x, y)
-			if pl.stand(0, x, y) and not low.has(c) and _clearance(pl, c) < int(lim.get("walked_min_rows", 3)):
+			if pl.stand(0, x, y):
+				seen[Vector2i(x, y)] = true
+	for c in seen:
+		if _clearance(pl, c) < int(lim.get("walked_min_rows", 3)):
+			if arena.has(c):
+				waived.append(c)
+			else:
 				low.append(c)
 	if low.is_empty():
-		_add(8, "walked spaces 3+ tall", "pass", "every walked space is 3 rows tall or more")
+		_add(8, "walked spaces 3+ tall", "pass", pfx + "every walked space is 3 rows tall or more")
 	else:
-		_add(8, "walked spaces 3+ tall", "fail", "%d stand cells under a 2-row ceiling (the 48 px sprite shows through the tiles): %s" % [low.size(), _runs_text(low)])
+		_add(8, "walked spaces 3+ tall", "fail", pfx + "%d stand cells under a 2-row ceiling (the 48 px sprite shows through the tiles): %s" % [low.size(), _runs_text(low)])
 	var pipes := []
 	for y in pl.H:
 		var x := 0
@@ -114,43 +134,70 @@ func check_metrics() -> void:
 			probs.append("%d long (type F: 6-16)" % n)
 		for end in [p[0] - 1, p[1] + 1]:
 			if not pl.stand(0, end, p[2]):
-				probs.append("mouth at c%d is not a floor a standing body reaches" % end)
-		var msg := "crawl pipe c%d-%d r%d" % [p[0], p[1], p[2]]
+				probs.append("mouth at (%d,%d) is not a floor a standing body reaches" % [end, p[2]])
+		var msg := pfx + "crawl pipe (%d-%d,%d)" % [p[0], p[1], p[2]]
 		if probs.is_empty():
 			_add(8, "crawl pipes", "pass", msg + " is 1 tall with floored mouths")
 		else:
 			_add(8, "crawl pipes", "warn", msg + ": " + "; ".join(probs))
 	# (b) required corridors 4+ tall.
 	var low4 := []
-	for c in route_cells:
+	for c in rcells:
 		if _clearance(pl, c) < int(lim.get("required_min_rows", 4)):
-			low4.append(c)
+			if arena.has(c):
+				if not waived.has(c):
+					waived.append(c)
+			else:
+				low4.append(c)
 	if low4.is_empty():
-		_add(8, "required corridors 4+ tall", "pass", "the required route is 4 rows tall everywhere")
+		_add(8, "required corridors 4+ tall", "pass", pfx + "the required route is 4 rows tall everywhere")
 	else:
-		_add(8, "required corridors 4+ tall", "fail", "%d required-route cells under 4 rows: %s" % [low4.size(), _runs_text(low4)])
+		_add(8, "required corridors 4+ tall", "fail", pfx + "%d required-route cells under 4 rows: %s" % [low4.size(), _runs_text(low4)])
+	if not waived.is_empty():
+		_add(8, "arena interior waiver", "warn", pfx + "%d low cells inside the boss arena are left to check 7, which keeps the interior as today (ARCA ledges / Narwhal band, BIBLE B.9 and 7.8): %s" % [waived.size(), _runs_text(waived)])
 	# (c) required gaps, (d) blind drops.
 	var gaps := []
 	var drops := []
-	for e in route_steps:
+	var zone_steps := 0
+	var t := float(T)
+	for e in steps:
 		if not (e.has("from") and e.has("to")) or e.kind == "walk" or e.get("node_kind", "") != "stand":
 			continue
 		var dh: int = e.from.y - e.to.y   # + = up
+		# Water and low gravity have their own depth tables (section 2 "mechanic only").
+		if _zone_at(pl, e.from) != 0 or _zone_at(pl, e.to) != 0:
+			zone_steps += 1
+			if -dh > int(lim.get("blind_drop", 6)) and not _lamp_near(lay, e.to):
+				drops.append("%s->%s drop %d tiles" % [cell_txt(e.from), cell_txt(e.to), -dh])
+			continue
 		# Gap: columns between take-off and landing with no floor on the rows the jump
-		# spans; ceiling: free rows over those columns from the higher of the two floors.
+		# spans. Ceiling: the clearance over those columns, counted only where the arc
+		# stayed under it (a slab the arc passed over is an obstacle, not a ceiling).
 		var gap := 0
 		var ceil := 99
+		var over := []
 		var top_row := mini(e.from.y, e.to.y)
 		var bot_row := maxi(e.from.y, e.to.y)
+		var feet_top: float = float(e.from.y * T + T) - float(e.get("apex", 0))
 		for x in range(mini(e.from.x, e.to.x) + 1, maxi(e.from.x, e.to.x)):
 			var floored := false
 			for y in range(top_row, bot_row + 1):
 				if pl.stand(0, x, y):
 					floored = true
-			if not floored:
-				gap += 1
-				if pl.slot_ok(0, x, top_row):
-					ceil = mini(ceil, _clearance(pl, Vector2i(x, top_row)))
+			if floored:
+				continue
+			gap += 1
+			if not pl.slot_ok(0, x, top_row):
+				continue
+			var cl := _clearance(pl, Vector2i(x, top_row))
+			var ob := top_row - cl   # first blocked row above
+			var otop := ob
+			while otop - 1 >= 0 and pl.blk[pl.idx(x, otop - 1)] == 1:
+				otop -= 1
+			if ob >= 0 and feet_top <= float(otop * T) + 0.5:
+				over.append(Vector2i(x, ob))
+				continue
+			ceil = mini(ceil, cl)
 		var lim_gap := int(lim.get("gap_same", 7))
 		if dh <= -2:
 			lim_gap = int(lim.get("gap_drop2", 8))
@@ -159,13 +206,16 @@ func check_metrics() -> void:
 		elif ceil == 4:
 			lim_gap = int(lim.get("gap_ceiling4", 4))
 		if e.kind.begins_with("jump") and gap > lim_gap:
-			gaps.append("%s->%s gap %d (limit %d, ceiling %d rows)" % [cell_txt(e.from), cell_txt(e.to), gap, lim_gap, ceil])
+			gaps.append("%s->%s gap %d (limit %d, %s)%s" % [cell_txt(e.from), cell_txt(e.to), gap, lim_gap,
+					"open air" if ceil == 99 else "ceiling %d rows" % ceil,
+					(" (the arc passes over the obstacle at %s)" % _cells_text(over, 2)) if not over.is_empty() else ""])
 		if e.kind.begins_with("jump") and dh > int(lim.get("step_up", 3)) and not e.kind.contains("kick"):
 			gaps.append("%s->%s step up %d tiles (limit %d)" % [cell_txt(e.from), cell_txt(e.to), dh, int(lim.get("step_up", 3))])
 		if -dh > int(lim.get("blind_drop", 6)) and not _lamp_near(lay, e.to):
 			drops.append("%s->%s drop %d tiles" % [cell_txt(e.from), cell_txt(e.to), -dh])
-	_add(8, "required gaps", "pass" if gaps.is_empty() else "fail", "required gaps within section 2" if gaps.is_empty() else "; ".join(gaps.slice(0, 8)))
-	_add(8, "blind drops", "pass" if drops.is_empty() else "fail", "no required drop over 6 tiles without a lamp line" if drops.is_empty() else "; ".join(drops.slice(0, 8)))
+	var znote := (" (%d steps in water / low gravity use their depth tables, not section 2's gaps)" % zone_steps) if zone_steps > 0 else ""
+	_add(8, "required gaps", "pass" if gaps.is_empty() else "fail", pfx + ("required gaps within section 2" + znote if gaps.is_empty() else "; ".join(gaps.slice(0, 8))))
+	_add(8, "blind drops", "pass" if drops.is_empty() else "fail", pfx + ("no required drop over 6 tiles without a lamp line" if drops.is_empty() else "; ".join(drops.slice(0, 8))))
 	# (e) 1-tile holes in walked floors.
 	var holes := []
 	for y in pl.H:
@@ -173,15 +223,15 @@ func check_metrics() -> void:
 			if pl.stand(0, x - 1, y) and pl.stand(0, x + 1, y) and not pl.stand(0, x, y) and pl.slot_ok(0, x, y) \
 					and y + 1 < pl.H and pl.std[pl.idx(x, y + 1)] == 0 and pl.inside(x, y + 2) and pl.std[pl.idx(x - 1, y + 1)] == 1:
 				holes.append(Vector2i(x, y + 1))
-	_add(8, "1-tile floor holes", "pass" if holes.is_empty() else "fail", "no 1-tile hole in a walked floor" if holes.is_empty() else "1-tile holes swallow every body: %s" % _runs_text(holes))
+	_add(8, "1-tile floor holes", "pass" if holes.is_empty() else "fail", pfx + ("no 1-tile hole in a walked floor" if holes.is_empty() else "1-tile holes swallow every body: %s" % _runs_text(holes)))
 	# (f) strike sources near type G take-offs.
 	for r in map.routes:
 		if r.ok and r.type.contains("G"):
 			var near := _g_band_strikes(pl)
-			_add(8, "type G strike sources", "pass" if near.is_empty() else "fail", "@route %s: no strike source within 12 tiles of a hover-band take-off" % r.name if near.is_empty() else "@route %s: strike sources near the band: %s" % [r.name, ", ".join(near.slice(0, 6))])
+			_add(8, "type G strike sources", "pass" if near.is_empty() else "fail", pfx + ("@route %s: no strike source within 12 tiles of a hover-band take-off" % r.name if near.is_empty() else "@route %s: strike sources near the band: %s" % [r.name, ", ".join(near.slice(0, 6))]))
 	# (g) trapdoors: crumble over cover, not on the route, not on a walker patrol.
 	var route_set := {}
-	for c in route_cells:
+	for c in rcells:
 		route_set[c] = true
 	for cr in pl.crumbles:
 		var rect: Rect2i = cr.rect
@@ -198,9 +248,9 @@ func check_metrics() -> void:
 				break
 		for ec in pl.walkers:
 			if ec.y == rect.position.y - 1:
-				probs.append("on a walker patrol row")
+				probs.append("on the row of walker %s" % cell_txt(ec))
 				break
-		_add(8, "trapdoors", "pass" if probs.is_empty() else "fail", "trapdoor %s %s" % [Planner._rect_text(rect), "is off the route and the walker line" if probs.is_empty() else ", ".join(probs)])
+		_add(8, "trapdoors", "pass" if probs.is_empty() else "fail", pfx + "trapdoor %s %s" % [Planner._rect_text(rect), "is off the route and the walker line" if probs.is_empty() else ", ".join(probs)])
 	# (i) wall-spike strips end 96 px above floors within 1 tile of their wall.
 	var spike_bad := []
 	for y in pl.H:
@@ -214,10 +264,10 @@ func check_metrics() -> void:
 						if pl.stand(0, cx, fy):
 							var floor_top := fy * T + T
 							if floor_top - strip_bottom < int(lim.get("wall_spike_clear_px", 96)):
-								spike_bad.append("strip ending r%d at c%d is %d px above the floor at %s" % [y, x, floor_top - strip_bottom, cell_txt(Vector2i(cx, fy))])
+								spike_bad.append("strip ending at (%d,%d) is %d px above the floor at %s" % [x, y, floor_top - strip_bottom, cell_txt(Vector2i(cx, fy))])
 							break
 	if not spike_bad.is_empty():
-		_add(8, "wall spikes", "fail", "; ".join(spike_bad.slice(0, 6)))
+		_add(8, "wall spikes", "fail", pfx + "; ".join(spike_bad.slice(0, 6)))
 	# (j) mover sweeps.
 	var mover_bad := []
 	var sweeps := {}
@@ -242,11 +292,11 @@ func check_metrics() -> void:
 				elif dy > 0 and sweeps.get(q, i) != i:
 					hit.append("mover %d's sweep %s" % [sweeps[q], cell_txt(q)])
 				elif dy > 0 and patrol.has(q):
-					hit.append("enemy patrol %s" % cell_txt(q))
+					hit.append("enemy %s's patrol at %s" % [cell_txt(pl.patrol_of.get(q, q)), cell_txt(q)])
 		if not hit.is_empty():
 			mover_bad.append("mover %s (%s, amp %d): %s" % [cell_txt(mv.cells[0]), mv.axis, mv.amp, ", ".join(hit.slice(0, 3))])
 	if pl.movers.size() > 0:
-		_add(8, "mover sweeps", "pass" if mover_bad.is_empty() else "fail", "%d mover sweeps are clear (2 rows of rider room)" % pl.movers.size() if mover_bad.is_empty() else "; ".join(mover_bad.slice(0, 6)))
+		_add(8, "mover sweeps", "pass" if mover_bad.is_empty() else "fail", pfx + ("%d mover sweeps are clear (2 rows of rider room)" % pl.movers.size() if mover_bad.is_empty() else "; ".join(mover_bad.slice(0, 6))))
 	# (k) zones touching another zone.
 	var touch := []
 	for y in pl.H:
@@ -259,10 +309,17 @@ func check_metrics() -> void:
 				if pl.inside(n.x, n.y):
 					var z2: int = pl.zone[pl.idx(n.x, n.y)]
 					if z2 != 0 and z2 != z:
-						touch.append(cell_txt(Vector2i(x, y)))
+						touch.append(Vector2i(x, y))
 	if not touch.is_empty():
-		_add(8, "zones", "warn", "zones of different kinds touch at %s" % ", ".join(touch.slice(0, 8)))
-	executed += 1
+		_add(8, "zones", "warn", pfx + "zones of different kinds touch at %s" % _cells_text(touch, 8))
+
+
+## Zone code (1 water, 2 low gravity, 0 otherwise) at a standing body's centre row.
+func _zone_at(pl, c: Vector2i) -> int:
+	if not pl.inside(c.x, c.y):
+		return 0
+	var z: int = pl.zone[pl.idx(c.x, c.y)]
+	return z if z == 1 or z == 2 else 0
 
 
 func _lamp_near(lay, c: Vector2i) -> bool:
@@ -298,13 +355,21 @@ func _g_band_strikes(pl) -> Array:
 # --- check 9: rhythm ------------------------------------------------------------------------------
 
 func check_rhythm() -> void:
-	var lim := _limits()
-	if not required.has("BEFORE"):
+	if required.is_empty():
 		_add(9, "rhythm", "skip", "no required route")
 		executed += 1
 		return
-	var pl = planner_for({})
+	report["rhythm"] = {}
+	for lo in _route_layouts():
+		_rhythm_layout(lo[0], lo[1], lo[2])
+	executed += 1
+
+
+func _rhythm_layout(lname: String, info: Dictionary, pfx: String) -> void:
+	var lim := _limits()
+	var pl = info.planner
 	var lay = pl.lay
+	var steps: Array = info.route
 	pl.build_grid()
 	pl.build_segments()
 	var gap_max := int(map.meta.get("checkpoint_gap", str(lim.get("checkpoint_gap", 60))))
@@ -317,12 +382,11 @@ func check_rhythm() -> void:
 	var marks := [["P", 0]]
 	var lethal_steps := []   # [start length, end length, step]
 	var cells_after := []    # [length, cell]
-	for e in route_steps:
+	for e in steps:
 		if not (e.has("from") and e.has("to")):
 			continue
 		var len_step: int = absi(e.to.x - e.from.x) + absi(e.to.y - e.from.y)
-		var lethal := _lethal_step(pl, e)
-		if lethal:
+		if _lethal_step(pl, e):
 			lethal_steps.append([pos, pos + len_step, e])
 		pos += len_step
 		cells_after.append([pos, e.to])
@@ -336,14 +400,14 @@ func check_rhythm() -> void:
 		gaps.append("%s->%s %d" % [marks[i - 1][0], marks[i][0], g])
 		if g > gap_max:
 			too_long.append("%s->%s %d" % [marks[i - 1][0], marks[i][0], g])
-	report["rhythm"] = {"route_length": pos, "checkpoints": marks, "gaps": gaps}
-	_add(9, "checkpoint gaps", "pass" if too_long.is_empty() else "fail", "gaps along the route (limit %d): %s" % [gap_max, ", ".join(gaps)] if too_long.is_empty() else "gaps over %d: %s (all: %s)" % [gap_max, ", ".join(too_long), ", ".join(gaps)])
+	report.rhythm[lname] = {"route_length": pos, "checkpoints": marks, "gaps": gaps}
+	_add(9, "checkpoint gaps", "pass" if too_long.is_empty() else "fail", pfx + ("gaps along the route (limit %d): %s" % [gap_max, ", ".join(gaps)] if too_long.is_empty() else "gaps over %d: %s (all: %s)" % [gap_max, ", ".join(too_long), ", ".join(gaps)]))
 	var on_route := []
 	for m in marks:
 		on_route.append(m[0])
 	for c in cps:
 		if not on_route.has(cell_txt(c)):
-			_add(9, "checkpoint on a road", "warn", "checkpoint %s is not on the shortest required route (alternative roads are not enumerated)" % cell_txt(c))
+			_add(9, "checkpoint on a road", "warn", pfx + "checkpoint %s is not on the shortest required route (alternative roads are not enumerated)" % cell_txt(c))
 	# A checkpoint within 8 tiles of each boss door.
 	for door in ["D", "d"]:
 		var dcells: Array = lay.cells_of(door)
@@ -354,7 +418,7 @@ func check_rhythm() -> void:
 			for d in dcells:
 				if maxi(absi(c.x - d.x), absi(c.y - d.y)) <= int(lim.get("cp_door", 8)):
 					ok = true
-		_add(9, "checkpoint by the door", "pass" if ok else "fail", "a checkpoint within 8 tiles of door '%s' %s" % [door, cell_txt(dcells[0])] if ok else "no checkpoint within 8 tiles of door '%s' %s" % [door, cell_txt(dcells[0])])
+		_add(9, "checkpoint by the door", "pass" if ok else "fail", pfx + ("a checkpoint within 8 tiles of door '%s' %s" % [door, cell_txt(dcells[0])] if ok else "no checkpoint within 8 tiles of door '%s' %s" % [door, cell_txt(dcells[0])]))
 	# Safe cells after each checkpoint; no enemy near its first 12 cells.
 	for m in marks.slice(1, marks.size() - 1):
 		var at: int = m[1]
@@ -362,16 +426,22 @@ func check_rhythm() -> void:
 			if ls[0] >= at:
 				var safe: int = ls[0] - at
 				if safe < int(lim.get("cp_safe_cells", 6)):
-					_add(9, "safe run after a checkpoint", "fail", "checkpoint %s: first lethal beat after %d cells (6 wanted)" % [m[0], safe])
+					_add(9, "safe run after a checkpoint", "fail", pfx + "checkpoint %s: first lethal beat after %d cells (6 wanted), the step %s %s->%s" % [m[0], safe, ls[2].kind, cell_txt(ls[2].from), cell_txt(ls[2].to)])
 				break
-		var near := []
+		var near := {}   # enemy spawn -> nearest route cell it comes within 4 tiles of
 		for ca in cells_after:
 			if ca[0] > at and ca[0] <= at + 12:
 				for ec in pl.enemy_cells:
-					if maxi(absi(ec.x - ca[1].x), absi(ec.y - ca[1].y)) <= 4 and not near.has(cell_txt(ec)):
-						near.append(cell_txt(ec))
+					if maxi(absi(ec.x - ca[1].x), absi(ec.y - ca[1].y)) <= 4:
+						var spawn: Vector2i = pl.patrol_of.get(ec, ec)
+						if not near.has(spawn):
+							near[spawn] = [ec, ca[1]]
 		if not near.is_empty():
-			_add(9, "no enemy after a checkpoint", "fail", "checkpoint %s: enemy spawn / patrol within 4 tiles of its first 12 route cells: %s" % [m[0], ", ".join(near.slice(0, 4))])
+			var bits := []
+			for spawn in near:
+				var pc: Vector2i = near[spawn][0]
+				bits.append(("%s %s" % [_enemy_name(lay, spawn), cell_txt(spawn)]) + ((" (patrols to %s)" % cell_txt(pc)) if pc != spawn else "") + " near route cell %s" % cell_txt(near[spawn][1]))
+			_add(9, "no enemy after a checkpoint", "fail", pfx + "checkpoint %s: enemies within 4 tiles of its first 12 route cells: %s" % [m[0], "; ".join(bits.slice(0, 4))])
 	# Longest lethal sequence.
 	var longest := 0
 	var run_start := -1
@@ -381,12 +451,12 @@ func check_rhythm() -> void:
 			run_start = ls[0]
 		run_end = ls[1]
 		longest = maxi(longest, run_end - run_start)
-	report.rhythm["lethal_longest"] = longest
+	report.rhythm[lname]["lethal_longest"] = longest
 	if map.meta.has("lethal_budget"):
 		var budget := int(map.meta.lethal_budget)
-		_add(9, "lethal budget", "pass" if longest <= budget else "fail", "longest lethal sequence %d (budget %d)" % [longest, budget])
+		_add(9, "lethal budget", "pass" if longest <= budget else "fail", pfx + "longest lethal sequence %d (budget %d)" % [longest, budget])
 	else:
-		_add(9, "lethal budget", "warn", "no @lethal_budget declared; longest lethal sequence on the route is %d" % longest)
+		_add(9, "lethal budget", "warn", pfx + "no @lethal_budget declared; longest lethal sequence on the route is %d" % longest)
 	# Checkpoint cells.
 	for c in cps:
 		var probs := []
@@ -398,12 +468,16 @@ func check_rhythm() -> void:
 		for dx in [1, 2]:
 			if not pl.stand(0, c.x - dx, c.y):
 				probs.append("cell %s on its left is not clear floor" % cell_txt(Vector2i(c.x - dx, c.y)))
-		_add(9, "checkpoint cell", "pass" if probs.is_empty() else "fail", "checkpoint %s %s" % [cell_txt(c), "has a solid floor, headroom and 2 clear tiles on its left" if probs.is_empty() else ": " + "; ".join(probs)])
-	executed += 1
+		_add(9, "checkpoint cell", "pass" if probs.is_empty() else "fail", pfx + "checkpoint %s %s" % [cell_txt(c), "has a solid floor, headroom and 2 clear tiles on its left" if probs.is_empty() else ": " + "; ".join(probs)])
+
+
+static func _enemy_name(lay, c: Vector2i) -> String:
+	return {"w": "walker", "t": "turret", "y": "flyer", "r": "ceiling turret", "j": "hopper"}.get(lay.g(c.x, c.y), "enemy")
 
 
 ## A route step where a miss is lethal: some column under its span falls into a lethal
-## cell or out of the map before a floor; walking on a timed floor over such a drop too.
+## cell or out of the map before a floor; walking on a timed floor (crumble, hologram,
+## mover) over such a drop too (the scan starts under that floor).
 func _lethal_step(pl, e: Dictionary) -> bool:
 	var x0 := mini(e.from.x, e.to.x)
 	var x1 := maxi(e.from.x, e.to.x)
@@ -414,7 +488,7 @@ func _lethal_step(pl, e: Dictionary) -> bool:
 			return false
 		x0 = e.to.x
 		x1 = e.to.x
-		y0 = e.to.y + 1
+		y0 = e.to.y + 2
 	for x in range(x0, x1 + 1):
 		var y := y0
 		while true:
@@ -423,7 +497,9 @@ func _lethal_step(pl, e: Dictionary) -> bool:
 			var i: int = pl.idx(x, y)
 			if pl.leth[i] == 1:
 				return true
-			if pl.blk[i] == 1 or (y > y0 and pl.std[i] == 1 and not Glyphs.role(pl.lay.g(x, y)) in ["holo", "mover", "crumble"]):
+			if pl.blk[i] == 1 and not Glyphs.role(pl.lay.g(x, y)) in ["crumble"]:
+				break
+			if y > y0 and pl.std[i] == 1 and not Glyphs.role(pl.lay.g(x, y)) in ["holo", "mover", "crumble"]:
 				break
 			y += 1
 	return false
@@ -443,45 +519,52 @@ var roof_gap_px := 0.0
 
 
 func check_budget() -> void:
-	var pl = planner_for({})
-	var lay = pl.lay
-	var counts := {}
-	counts["emitters"] = 0
-	for g in [">", "<", "v", "u"]:
-		counts.emitters += lay.cells_of(g).size()
-	counts["electric_groups"] = _groups(lay, "e")
-	counts["hologram_groups"] = _groups(lay, "o") + _groups(lay, "O")
-	counts["crumble_runs"] = pl.crumbles.size()
-	counts["movers"] = pl.movers.size()
-	counts["cracked"] = pl.x_rects.size()
-	counts["switch_gates"] = pl.gates.size()
-	var sw := 0
-	for grp in pl.switches:
-		sw += pl.switches[grp].size()
-	counts["switches"] = sw
-	var enemies := 0
-	for g in ["w", "t", "y", "r", "j"]:
-		enemies += lay.cells_of(g).size()
-	counts["enemies"] = enemies
-	var pickups: int = lay.cells_of("+").size()
-	for d in Glyphs.CAPSULE_HALF:
-		pickups += lay.cells_of(d).size()
-	counts["pickups"] = pickups
-	counts["checkpoints"] = lay.cells_of("C").size()
-	counts["cover_regions"] = _cover_regions(lay)
-	var nodes := 0
-	for k in counts:
-		nodes += counts[k]
-	counts["total"] = nodes
-	report["budget"] = counts
+	report["budget"] = {}
+	var layouts := [{}]
+	if not all_flags().is_empty():
+		layouts.append(met_after())
 	var lim := _limits()
-	_add(10, "node budget", "pass" if nodes <= int(lim.get("nodes_max", 400)) else "fail", "%d level nodes (limit %d): %s" % [nodes, int(lim.get("nodes_max", 400)), str(counts)])
-	var emin := int(lim.get("enemies_min", 14))
-	var emax := int(lim.get("enemies_max", 30))
-	if id == "training":
-		emin = int(lim.get("enemies_training", 8))
-		emax = emin
-	_add(10, "enemy count", "pass" if enemies >= emin and enemies <= emax else "fail", "%d enemies (%s)" % [enemies, ("%d-%d" % [emin, emax]) if emin != emax else ("exactly %d" % emin)])
+	for met in layouts:
+		var lname := "AFTER" if not met.is_empty() else "BEFORE"
+		var pfx := (lname + ": ") if layouts.size() > 1 else ""
+		var pl = planner_for(met)
+		var lay = pl.lay
+		var counts := {}
+		counts["emitters"] = 0
+		for g in [">", "<", "v", "u"]:
+			counts.emitters += lay.cells_of(g).size()
+		counts["electric_groups"] = _groups(lay, "e")
+		counts["hologram_groups"] = _groups(lay, "o") + _groups(lay, "O")
+		counts["crumble_runs"] = pl.crumbles.size()
+		counts["movers"] = pl.movers.size()
+		counts["cracked"] = pl.x_rects.size()
+		counts["switch_gates"] = pl.gates.size()
+		var sw := 0
+		for grp in pl.switches:
+			sw += pl.switches[grp].size()
+		counts["switches"] = sw
+		var enemies := 0
+		for g in ["w", "t", "y", "r", "j"]:
+			enemies += lay.cells_of(g).size()
+		counts["enemies"] = enemies
+		var pickups: int = lay.cells_of("+").size()
+		for d in Glyphs.CAPSULE_HALF:
+			pickups += lay.cells_of(d).size()
+		counts["pickups"] = pickups
+		counts["checkpoints"] = lay.cells_of("C").size()
+		counts["cover_regions"] = _cover_regions(lay)
+		var nodes := 0
+		for k in counts:
+			nodes += counts[k]
+		counts["total"] = nodes
+		report.budget[lname] = counts
+		_add(10, "node budget", "pass" if nodes <= int(lim.get("nodes_max", 400)) else "fail", pfx + "%d level nodes (limit %d): %s" % [nodes, int(lim.get("nodes_max", 400)), str(counts)])
+		var emin := int(lim.get("enemies_min", 14))
+		var emax := int(lim.get("enemies_max", 30))
+		if id == "training":
+			emin = int(lim.get("enemies_training", 8))
+			emax = emin
+		_add(10, "enemy count", "pass" if enemies >= emin and enemies <= emax else "fail", pfx + "%d enemies (%s)" % [enemies, ("%d-%d" % [emin, emax]) if emin != emax else ("exactly %d" % emin)])
 	# Real build time with level.gd, and where its invisible ceiling sits (E1).
 	if opts.get("tree") != null and map.path.begins_with("res://"):
 		var tree: SceneTree = opts.tree
@@ -498,7 +581,7 @@ func check_budget() -> void:
 				var bottom: float = last.position.y + sh.size.y / 2.0
 				roof_gap_px = maxf(0.0, -bottom)
 		lv.free()
-		counts["build_ms"] = build_ms
+		report.budget["build_ms"] = build_ms
 		_add(10, "build time", "pass" if build_ms < float(lim.get("build_ms", 100)) else "fail", "level.gd builds the stage in %.1f ms (limit %d)" % [build_ms, int(lim.get("build_ms", 100))])
 	_add(10, "perfcheck", "skip", "frame time is measured by scripts/debug/flow_check.gd --perfcheck (limit 8 ms)")
 	executed += 1
@@ -672,6 +755,9 @@ func check_exams() -> void:
 						removed[pl.idx(x, y)] = true
 		var cells := target_cells(e.target, pl.lay)
 		var entry: Vector2i = e.entry
+		if cells.is_empty():
+			_add(13, "exams", "fail", "@exam %s: target %s is not in the map (a capsule digit, an id= tank, b, switch:<group> or goal)" % [e.name, e.target])
+			continue
 		var leaked := []
 		for p in [["ix", "sable"], ["ix", "echo"], ["sable", "echo"]]:
 			var cfg = Config.make(p, [], false, {}, true)

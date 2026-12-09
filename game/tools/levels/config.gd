@@ -20,6 +20,16 @@ var persist_open := false
 var base := "max"
 ## For "min" configurations: the abilities of one key term.
 var atoms: Array = []
+## "max" without any ability (no hover, crush, crawl, armor, Drill or tag strike): the
+## plain movement of the party (hiddenness and exits).
+var plain := false
+
+
+## The party's plain movement: BASIC_MAX speeds, no ability at all.
+static func plain_of(p: Array, fl: Dictionary, persist: bool):
+	var c = make(p, [], false, fl, persist)
+	c.plain = true
+	return c
 
 
 static func make(p: Array, arm: Array, dr: bool, fl: Dictionary, persist: bool):
@@ -113,6 +123,8 @@ func covers(b) -> bool:
 
 
 func label() -> String:
+	if plain:
+		return "+".join(party).to_upper() + " (plain movement, no ability)"
 	if base == "min":
 		return "BASIC_MIN" + ("" if atoms.is_empty() else " + " + " + ".join(atoms))
 	var bits := ["+".join(party).to_upper()]
@@ -196,11 +208,12 @@ func profile(metrics: Dictionary) -> Dictionary:
 	}
 	if base == "min":
 		# BASIC_MIN: Defense / Ranger walk table (80 px/s), the 210 px/s dash of every
-		# body, no lips, small safety margins so the replay reproduces every edge.
+		# body, no lips (BIBLE 4.3: "lips of 1-4 tiles NOT used"), small safety margins so
+		# the replay reproduces every edge.
 		pr.v_air = float(sp.armor.defense.dash)
 		pr.v_walk = float(sp.armor.defense.walk)
 		pr.allowance = float(lim.min_allowance_px)
-		pr.lip_max = int(lim.min_lip_tiles)
+		pr.lip_max = 0
 		pr.t_margin = 2.0 / float(metrics.constants.fps)
 		pr.h_margin = 2.0
 		pr.v_scale = 0.95
@@ -238,6 +251,9 @@ func profile(metrics: Dictionary) -> Dictionary:
 	for ch in party:
 		pr.v_air = maxf(pr.v_air, float(sp[ch].dash))
 		pr.v_walk = maxf(pr.v_walk, float(sp[ch].walk))
+	if plain:
+		pr.plug = br.ceiling_plug_max
+		return pr
 	var hover := 0.0
 	if has("echo"):
 		hover = float(ab.hover_s.echo)

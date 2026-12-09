@@ -63,9 +63,17 @@ func teardown() -> void:
 		lv.queue_free()
 
 
+## Debugging: print the body every few frames while step `trace_step` runs.
+var trace_step := -1
+var _cur_step := -1
+
+
 func _frame() -> void:
 	await tree.physics_frame
 	frames += 1
+	if _cur_step == trace_step and trace_step >= 0 and frames % 3 == 0:
+		print("  f%d feet %s vel %s zone %s floor %s dead %s dir %d jump %s" % [frames, p.global_position.round(), p.velocity.round(),
+				lv.zone_at(p.global_position - Vector2(0, 13)), p.is_on_floor(), _dead(), p.in_dir, p.in_jump])
 
 
 func _feet() -> Vector2:
@@ -298,7 +306,16 @@ func air_to(to: Vector2i, variant: String, mode: int) -> bool:
 	_clear()
 	if not await _settle():
 		return false
-	return _same_segment(_cell_now(), to, mode)
+	return _landed(to, mode)
+
+
+## On the planned landing: its floor run, or (a mover's swept cell) on that mover at
+## whatever height it is now.
+func _landed(to: Vector2i, mode: int) -> bool:
+	if _same_segment(_cell_now(), to, mode):
+		return true
+	var plat := _platform(to)
+	return plat.has("mover") and _mover_under() == plat.mover
 
 
 ## Climbs the face on `side` beside cell `c` until the feet are at `kf` px or above.
@@ -310,6 +327,10 @@ func climb_to(c: Vector2i, side: int, kf: float, variant := "walk") -> bool:
 		if _dead():
 			return false
 		var f := _feet()
+		if p.is_on_floor() and f.y <= kf + 4.0 and absf(col_x - f.x) <= 12.0:
+			# Already standing at the kick height by the face (a faster body can land on
+			# the face's top corner): the next step leaves from here.
+			return true
 		if p.is_on_floor():
 			# Jump (dash jump when far) toward the column beside the face; the "rise"
 			# variants go straight up first (out from under a lip next to the face).
@@ -383,7 +404,7 @@ func kick_to(to: Vector2i, side: int, variant: String, mode: int) -> bool:
 	_clear()
 	if not await _settle():
 		return false
-	return _same_segment(_cell_now(), to, mode)
+	return _landed(to, mode)
 
 
 ## Steers into lift column `x` and rides it up until the feet reach `row_feet` px.
@@ -394,11 +415,14 @@ func ride_lift(x: int, row_feet: float) -> bool:
 			return false
 		var f := _feet()
 		var d := cx - f.x
-		p.in_dir = 0 if absf(d) < 2.0 else int(signf(d))
+		# Inside the updraft: stop steering (the column catches the body; steering on
+		# toward the planned column only carries it deeper over what lies below).
+		var in_lift: bool = lv.zone_at(f - Vector2(0, 13)) == "lift"
+		p.in_dir = 0 if absf(d) < (8.0 if in_lift else 2.0) else int(signf(d))
 		p.in_jump = true
 		if p.is_on_floor() and i % 20 == 0:
 			await _press_jump()
-		if f.y <= row_feet + 4.0 and absf(d) < 6.0:
+		if f.y <= row_feet + 4.0 and (absf(d) < 6.0 or (in_lift and absf(d) < 12.0)):
 			return true
 		await _frame()
 	return false
@@ -412,6 +436,7 @@ func run(route: Array, goal_cells: Array) -> Dictionary:
 	var n := route.size()
 	while i < n:
 		var e: Dictionary = route[i]
+		_cur_step = i
 		var kind: String = e.kind
 		var mode: int = e.get("mode", 0)
 		if kind == "start":
@@ -425,7 +450,7 @@ func run(route: Array, goal_cells: Array) -> Dictionary:
 			while last + 1 < n and route[last + 1].kind == "walk":
 				last += 1
 			if not await walk_to(_cell_x(route[last].to)):
-				log.append("step %d walk to %s failed" % [i, route[last].to])
+				log.append("step %d walk to %s failed" % [i, _c(route[last].to)])
 				return _result(false, i)
 			i = last + 1
 			continue
@@ -498,10 +523,10 @@ func run(route: Array, goal_cells: Array) -> Dictionary:
 			if ok:
 				break
 		if not ok:
-			log.append("step %d %s %s -> %s failed (tried %s)" % [i, kind, e.get("from", ""), e.get("to", ""), ",".join(tries)])
+			log.append("step %d %s %s->%s failed (tried %s)" % [i, kind, _c(e.get("from")), _c(e.get("to")), ",".join(tries)])
 			return _result(false, i)
 		if tries.size() > 1:
-			log.append("step %d %s %s -> %s needed variant %s" % [i, kind, e.get("from", ""), e.to, tries[tries.size() - 1]])
+			log.append("step %d %s %s->%s needed variant %s" % [i, kind, _c(e.get("from")), _c(e.to), tries[tries.size() - 1]])
 		i += 1
 	# Last stretch: walk onto the trigger / goal if it has not fired yet.
 	for k in 120:
@@ -542,7 +567,7 @@ func _steer_land(to: Vector2i, mode: int) -> bool:
 	_clear()
 	if not await _settle():
 		return false
-	return _same_segment(_cell_now(), to, mode)
+	return _landed(to, mode)
 
 
 const BlinkPlatform = preload("res://scripts/level/blink_platform.gd")
@@ -633,6 +658,17 @@ func _restart_step(prev: Dictionary, e: Dictionary) -> void:
 			c = Vector2i(floori((mv.position.x + mv.rect.size.x / 2.0) / T), floori(mv.position.y / T) - 1)
 		await _teleport(_stand_feet(c))
 		await _settle()
+
+
+static func _c(v) -> String:
+	if v is Vector2i:
+		return "(%d,%d)" % [v.x, v.y]
+	return "?"
+
+
+## What fired, in the report's words.
+static func fired_name(kind: String) -> String:
+	return {"main": "boss trigger", "hidden": "hidden boss trigger", "goal": "goal"}.get(kind, kind)
 
 
 func _result(ok: bool, step: int) -> Dictionary:

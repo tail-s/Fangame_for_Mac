@@ -8,8 +8,10 @@ extends SceneTree
 ##       [stage ids or res:// map paths] [--replay] [--json=<path>] [--png=<dir>] [--quiet]
 ##
 ## No ids: every levels/*.txt with an @id. --replay drives the real player.gd along the
-## BASIC_MIN route for IX (neutral), SABLE and ECHO alone. --png writes one picture per
-## stage (tools/levels/render.gd). Exit code 1 on any failure.
+## BASIC_MIN route for IX (neutral), SABLE and ECHO alone; a step the real body cannot do
+## is banned and the route planned again (up to 3 times, each listed in the result), and a
+## map that needs an engine extension the engine does not build yet is not replayed.
+## --png writes one picture per stage (tools/levels/render.gd). Exit code 1 on any failure.
 ## Movement numbers come from tools/level_metrics.json (tools/levels/measure_metrics.gd).
 
 const LevelMap = preload("res://tools/levels/level_map.gd")
@@ -173,6 +175,13 @@ var _warned := false
 
 
 func _replay_layouts(ck, path: String) -> void:
+	# The replay runs today's engine: a map that needs an extension the engine does not
+	# build yet cannot be replayed meaningfully (the validator checks it as specified).
+	var ext: Array = ck.map.lint.filter(func(l): return l.msg.contains("engine extension") and (l.msg.begins_with("glyph") or l.msg.begins_with("@def")))
+	if not ext.is_empty():
+		ck._add(1, "replay", "skip", "replay skipped: %s; the engine does not build it yet" % ext[0].msg)
+		ck.executed += 1
+		return
 	for name in ck.required:
 		var info: Dictionary = ck.required[name]
 		var met: Dictionary = {} if name == "BEFORE" else ck.met_after()
@@ -180,14 +189,55 @@ func _replay_layouts(ck, path: String) -> void:
 		var goals: Array = pl.marks.get("B", pl.marks.get("G", []))
 		var st: Vector2i = ck.start
 		for ch in ["ix", "sable", "echo"]:
-			var rp = Replay.new()
-			rp.setup(self, path, ck.id, met, [ch], "neutral", Vector2(st.x * 16 + 8, (st.y + 1) * 16), pl)
-			var r: Dictionary = await rp.run(info.route, goals)
-			rp.teardown()
-			await physics_frame
+			var r: Dictionary = await replay_with_replans(ck, path, name, met, ch, info, goals, st)
 			var tight: Array = r.log.filter(func(l): return l.contains("needed variant"))
+			var steps: int = r.route.size()
+			var replans: Array = r.replans
+			var rp_txt := ("; re-planned around: " + "; ".join(replans)) if not replans.is_empty() else ""
 			if r.ok:
-				ck._add(1, "replay", "pass", "%s %s: the real player.gd reaches the %s along the planned route (%d steps, %d retried: %s)" % [name, ch.to_upper(), r.fired, info.route.size(), tight.size(), "; ".join(tight.slice(0, 4))])
+				ck._add(1, "replay", "pass", "%s %s: the real player.gd reaches the %s along the planned route (%d steps, %d retried%s)%s" % [name, ch.to_upper(), Replay.fired_name(r.fired), steps, tight.size(), (": " + "; ".join(tight.slice(0, 4))) if not tight.is_empty() else "", rp_txt])
 			else:
-				ck._add(1, "replay", "fail", "%s %s: replay stopped at step %d/%d: %s" % [name, ch.to_upper(), r.step, info.route.size(), "; ".join(r.log.slice(r.log.size() - 1))])
+				ck._add(1, "replay", "fail", "%s %s: replay stopped at step %d/%d: %s%s" % [name, ch.to_upper(), r.step, steps, "; ".join(r.log.slice(r.log.size() - 1)), rp_txt])
 	ck.executed += 1
+
+
+## One character along the BASIC_MIN route; when a step fails on the real player.gd the
+## planner is asked again without that edge (up to 3 times) before the replay fails, so a
+## tight edge the model allowed is told apart from a map that cannot be crossed.
+func replay_with_replans(ck, path: String, lname: String, met: Dictionary, ch: String, info: Dictionary, goals: Array, st: Vector2i) -> Dictionary:
+	const Config = preload("res://tools/levels/config.gd")
+	var route: Array = info.route
+	var pl = info.planner
+	var bans := {}
+	var replans := []
+	var r := {}
+	for attempt in 4:
+		var rp = Replay.new()
+		rp.setup(self, path, ck.id, met, [ch], "neutral", Vector2(st.x * 16 + 8, (st.y + 1) * 16), pl)
+		r = await rp.run(route, goals)
+		rp.teardown()
+		await physics_frame
+		if r.ok or attempt == 3:
+			break
+		var i: int = r.step
+		if i <= 0 or i >= route.size() or not route[i].has("node") or not route[i - 1].has("node"):
+			break
+		var key := "%d>%d" % [route[i - 1].node, route[i].node]
+		if bans.has(key):
+			break
+		bans[key] = true
+		var e: Dictionary = route[i]
+		var what := "%s %s->%s" % [e.kind, ck._pt(e.get("from")), ck._pt(e.get("to"))]
+		var res: Dictionary = ck.solve(Config.min_with([]), met, [st], {"persist_open": false, "ban": bans.duplicate()})
+		var cells: Array = ck._goal_cells(res.planner, res.planner.lay)
+		var tn: int = res.planner.node_touching(res, cells, true)
+		if tn < 0:
+			tn = res.planner.node_touching(res, cells)
+		if tn < 0:
+			replans.append("%s (no other BASIC_MIN route)" % what)
+			break
+		replans.append(what)
+		route = res.planner.route(res, tn)
+	r["route"] = route
+	r["replans"] = replans
+	return r

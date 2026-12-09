@@ -85,9 +85,7 @@ func planner_for(met: Dictionary):
 ## Cached planner.solve(); `cfg` is a Config, `sopts` the planner options.
 func solve(cfg, met: Dictionary, starts: Array, sopts := {}) -> Dictionary:
 	var pr: Dictionary = cfg.profile(metrics)
-	var key := "%s|%s|%s|%s|%s|%s|%s" % [lkey(met), Planner.sig_of(pr), str(starts), str(sopts.get("persist_open", false)),
-			str(sopts.get("forbid", {}).keys().hash()) + "/" + str(sopts.get("removed", {}).keys().hash()) + "/" + str(sopts.get("no_breakers", false)) + "/" + str(sopts.get("adj", false)),
-			str(sopts.get("open_groups", [])), str(sopts.get("broken", {}).keys())]
+	var key := "%s|%s|%s|%s" % [lkey(met), Planner.sig_of(pr), str(starts).hash(), _opts_key(sopts)]
 	if _solves.has(key):
 		return _solves[key]
 	var pl = planner_for(met)
@@ -98,8 +96,30 @@ func solve(cfg, met: Dictionary, starts: Array, sopts := {}) -> Dictionary:
 	return res
 
 
+static func _opts_key(o: Dictionary) -> String:
+	var ks := o.keys()
+	ks.sort()
+	var out := []
+	for k in ks:
+		var v = o[k]
+		if typeof(v) == TYPE_DICTIONARY or typeof(v) == TYPE_ARRAY:
+			out.append("%s=%d" % [k, str(v).hash()])
+		else:
+			out.append("%s=%s" % [k, str(v)])
+	return ",".join(out)
+
+
 static func cell_txt(c: Vector2i) -> String:
 	return "(%d,%d)" % [c.x, c.y]
+
+
+## A cell given as Vector2i or [x, y], in the report's one format "(x,y)".
+static func _pt(v) -> String:
+	if v is Vector2i:
+		return cell_txt(v)
+	if v is Array and v.size() == 2:
+		return "(%d,%d)" % [int(v[0]), int(v[1])]
+	return "?"
 
 
 ## Cells a body must overlap to count as "at" a target.
@@ -327,7 +347,11 @@ func check_routes() -> void:
 			var ok := tn >= 0 or _touched_any(res, cells)
 			entry.reach[tname] = ok
 			if ok:
-				_add(2, "keyed reachability", "pass", "@route %s: BASIC_MIN + %s reaches %s" % [r.name, tname, r.target])
+				var way := ""
+				if not entry.has("exit_path"):
+					entry["exit_path"] = _exit_path(pl, met, res, cells)
+					way = "; way back: " + entry.exit_path
+				_add(2, "keyed reachability", "pass", "@route %s: BASIC_MIN + %s reaches %s%s" % [r.name, tname, r.target, way])
 			else:
 				_add(2, "keyed reachability", "fail", "@route %s: BASIC_MIN + %s does NOT reach %s %s" % [r.name, tname, r.target, cell_txt(cells[0])])
 		# Check 3.
@@ -359,7 +383,7 @@ func check_routes() -> void:
 			if tn >= 0 or _touched_any(res, cells):
 				var witness := []
 				if tn >= 0:
-					witness = _steps_json(res.planner.route(res, tn))
+					witness = _steps_json(res.planner.first_route(res, tn))
 				leaks.append({"config": cfg.label(), "witness": witness, "log": res.log})
 				_add(3, "exclusion", "fail", "@route %s: non-key configuration %s reaches %s; witness %s; fixpoint %s" % [r.name, cfg.label(), r.target, _witness_text(witness), str(res.log)])
 		if leaks.is_empty():
@@ -369,6 +393,34 @@ func check_routes() -> void:
 			entry.exclusion = {"status": "fail", "leaks": leaks}
 		report.routes.append(entry)
 	executed += 1
+
+
+## The way back from a route's target (BIBLE 4.5 "exit path"): plain IX movement from
+## the stand cell nearest the target to a checkpoint, the required route or a trigger,
+## with what the key holder had opened. "" when the target has no stand cell nearby.
+func _exit_path(pl, met: Dictionary, res: Dictionary, cells: Array) -> String:
+	var sn: int = pl.node_touching(res, cells, true)
+	if sn < 0:
+		return "no stand cell at the target (reached in the air)"
+	var from: Vector2i = pl.node_cell(sn).cell
+	var safe_nids := {}
+	for c in route_cells + pl.marks.get("C", []) + _goal_cells(pl, pl.lay):
+		if pl.inside(c.x, c.y):
+			safe_nids[pl.nid_stand(0, pl.idx(c.x, c.y))] = true
+	if safe_nids.has(sn):
+		return "%s is on the required route" % cell_txt(from)
+	var state := _state_at(res, sn)
+	var xres := solve(_exit_config(met, false), met, [from], {"persist_open": false, "no_breakers": true, "state": state, "stop": safe_nids})
+	var stop: int = xres.get("stopped", -1)
+	if stop < 0:
+		for nid in safe_nids:
+			if xres.dist.has(nid):
+				stop = nid
+				break
+	if stop < 0:
+		return "none: plain IX movement from %s reaches no checkpoint, route cell or trigger" % cell_txt(from)
+	var w := _witness_text(_steps_json(pl.route(xres, stop)))
+	return "from %s to %s: %s" % [cell_txt(from), cell_txt(pl.node_cell(stop).cell), w if w != "" else "walk"]
 
 
 func _touched_any(res: Dictionary, cells: Array) -> bool:
@@ -382,15 +434,37 @@ func _touched_any(res: Dictionary, cells: Array) -> bool:
 func _witness_text(w: Array) -> String:
 	var bits := []
 	for s in w:
-		if s.kind == "walk":
+		if s.kind == "walk" or s.kind == "start":
 			continue
-		bits.append("%s %s->%s" % [s.kind, s.get("from", ""), s.get("to", "")])
+		bits.append("%s %s->%s" % [s.kind, _pt(s.get("from")), _pt(s.get("to"))])
 	if bits.size() > 12:
 		bits = bits.slice(bits.size() - 12)
 	return " | ".join(bits)
 
 
 # --- check 4: hiddenness ------------------------------------------------------------------------
+
+## "Every path from a required-route cell to the target crosses a gate of the taxonomy
+## (or, for covered, a cover cell)" is a movement question: the plain movement of every
+## character (BASIC_MAX speeds and tables, lips 1-4, kicks; no ability, so no keyed gate
+## opens), with the knowledge entrances closed (fake 'f' walls solid, no crumble dropped
+## through, no switch touched), from every required-route cell. Covered also forbids
+## cover cells. Reaching the target that way means a path without a gate.
+func _ungated_reach(pl, forbid_cover: bool) -> Dictionary:
+	var forbid := {}
+	if forbid_cover:
+		for y in pl.H:
+			for x in pl.W:
+				if pl.lay.covered(x, y):
+					forbid[pl.idx(x, y)] = true
+	var starts := []
+	for c in route_cells:
+		if pl.inside(c.x, c.y):
+			starts.append(c)
+	return solve(Config.plain_of(["ix", "sable", "echo"], {}, false), {}, starts, {"persist_open": false,
+			"no_switches": true, "no_breakers": true, "no_crumble_drops": true, "no_crumble_through": true,
+			"fake_solid": true, "forbid": forbid})
+
 
 func check_hidden() -> void:
 	report["hidden"] = []
@@ -404,51 +478,86 @@ func check_hidden() -> void:
 	for r in map.routes:
 		if r.ok:
 			declared[r.target] = r.hidden if r.hidden != "" else ("covered" if Glyphs.CAPSULE_HALF.has(r.target) else "")
-	var targets := []
+	var targets := []   # [name, [cells], mode]
 	for d in Glyphs.CAPSULE_HALF:
 		for c in lay.cells_of(d):
-			targets.append([d, c, declared.get(d, "covered")])
+			targets.append([d, [c], declared.get(d, "covered")])
 	for t in declared:
 		if not Glyphs.CAPSULE_HALF.has(t):
-			for c in target_cells(t, lay):
-				targets.append([t, c, declared[t]])
+			var cells := target_cells(t, lay)
+			if not cells.is_empty():
+				targets.append([t, cells, declared[t]])
 	for c in lay.cells_of("+"):
-		_add(4, "hiddenness", "warn", "HP tank '+' at %s has no stable id and no @route (declare hidden=open or a route)" % cell_txt(c))
+		if not lay.defglyph.has(c):
+			_add(4, "hiddenness", "warn", "HP tank '+' at %s has no stable id and no @route (declare hidden=open or a route)" % cell_txt(c))
 	var view := _view_set(pl)
-	var route_set := {}
-	for c in route_cells:
-		route_set[c] = true
-		route_set[c - Vector2i(0, 1)] = true
+	var route_view := {}   # cell -> a route stand cell that sees it
 	for t in targets:
 		var what: String = t[0]
-		var c: Vector2i = t[1]
+		var tcells: Array = t[1]
+		var c: Vector2i = tcells[0]
 		var mode: String = t[2]
 		if mode == "open" or mode == "":
 			report.hidden.append({"target": what, "cell": [c.x, c.y], "mode": mode, "status": "n/a"})
 			continue
-		# Room: air around the target not crossing cover or a taxonomy gate.
-		var room := _room(pl, c, mode == "covered")
-		var exposed_path := false
-		for rc in room:
-			if route_set.has(rc):
-				exposed_path = true
-				break
-		var visible := []
-		for rc in room:
-			if not lay.covered(rc.x, rc.y) and view.has(rc):
-				visible.append(rc)
-		var ok := not exposed_path and (mode == "teased" or visible.is_empty())
 		var why := []
-		if exposed_path:
-			why.append("a path from the required route reaches it without crossing %s" % ("cover or a gate" if mode == "covered" else "a gate"))
-		if mode == "covered" and not visible.is_empty():
-			why.append("%d uncovered room cells are in view of the route, e.g. %s" % [visible.size(), cell_txt(visible[0])])
+		# Path part.
+		var res := _ungated_reach(pl, mode == "covered")
+		var tn: int = pl.node_touching(res, tcells)
+		if tn >= 0 or _touched_any(res, tcells):
+			var w := _witness_text(_steps_json(pl.first_route(res, tn))) if tn >= 0 else ""
+			why.append("plain movement reaches it from the required route without crossing %s%s" % ["cover or a gate" if mode == "covered" else "a gate", (" (path: %s)" % w) if w != "" else ""])
+		# The room: air around the target up to cover, fake walls and gates.
+		var room := _room(pl, c, true)
+		if mode == "covered":
+			var visible := []
+			for rc in room:
+				if not lay.covered(rc.x, rc.y) and view.has(rc):
+					visible.append(rc)
+			if not visible.is_empty():
+				var shown: Vector2i = c if visible.has(c) else visible[0]
+				if shown == c:
+					why.append("it is uncovered and in view of route cell %s" % cell_txt(_seer(c)))
+				else:
+					why.append("its room is uncovered and in view of the route (%s, seen from route cell %s)" % [cell_txt(shown), cell_txt(_seer(shown))])
+		else:
+			# Teased: the approach passage itself is covered (fake walls and crawl pipes at
+			# the room's edge).
+			var bare := []
+			for rc in room:
+				for d in [Vector2i.LEFT, Vector2i.RIGHT, Vector2i.UP, Vector2i.DOWN]:
+					var q: Vector2i = rc + d
+					if not pl.inside(q.x, q.y) or bare.has(q) or room.has(q):
+						continue
+					if (Glyphs.kind(lay.g(q.x, q.y)) == "fake" or _crawl_cell(pl, q)) and not lay.covered(q.x, q.y):
+						bare.append(q)
+			if not bare.is_empty():
+				why.append("its approach passage is not covered at %s" % _cells_text(bare, 4))
+		var ok := why.is_empty()
 		report.hidden.append({"target": what, "cell": [c.x, c.y], "mode": mode, "status": "pass" if ok else "fail", "why": why})
 		if ok:
 			_add(4, "hiddenness", "pass", "%s at %s is %s" % [what, cell_txt(c), mode])
 		else:
 			_add(4, "hiddenness", "fail", "%s at %s is not %s: %s" % [what, cell_txt(c), mode, "; ".join(why)])
 	executed += 1
+
+
+## A required-route stand cell whose view rect holds `c`.
+func _seer(c: Vector2i) -> Vector2i:
+	for s in route_cells:
+		if absi(s.x - c.x) <= VIEW_COLS and absi(s.y - c.y) <= VIEW_ROWS:
+			return s
+	return Vector2i(-1, -1)
+
+
+## A 1-tall passage cell (crawl pipe): air with solid directly above and below.
+func _crawl_cell(pl, n: Vector2i) -> bool:
+	var lay = pl.lay
+	if Glyphs.role(lay.g(n.x, n.y)) in ["solid", "cracked", "gate", "crumble"]:
+		return false
+	var up_s: bool = not pl.inside(n.x, n.y - 1) or Glyphs.role(lay.g(n.x, n.y - 1)) in ["solid", "cracked", "gate"]
+	var dn_s: bool = not pl.inside(n.x, n.y + 1) or Glyphs.role(lay.g(n.x, n.y + 1)) in ["solid", "cracked", "gate"]
+	return up_s and dn_s
 
 
 ## Cells inside the view rect of any required-route stand state.
@@ -462,7 +571,8 @@ func _view_set(pl) -> Dictionary:
 
 
 ## 4-connected non-solid cells around `c`, stopping at taxonomy gates (cracked walls,
-## gates, crumble, @alt cells, 1-tall crawl passages) and, if `stop_cover`, at cover.
+## gates, crumble, @alt cells, fake 'f' walls, 1-tall crawl passages) and, if
+## `stop_cover`, at cover.
 func _room(pl, c: Vector2i, stop_cover: bool) -> Array:
 	var lay = pl.lay
 	var seen := {c: true}
@@ -478,17 +588,15 @@ func _room(pl, c: Vector2i, stop_cover: bool) -> Array:
 			if seen.has(n) or not pl.inside(n.x, n.y):
 				continue
 			seen[n] = true
-			var role := Glyphs.role(lay.g(n.x, n.y))
-			if role in ["solid", "cracked", "gate", "crumble"]:
+			var gl: String = lay.g(n.x, n.y)
+			var role := Glyphs.role(gl)
+			if role in ["solid", "cracked", "gate", "crumble"] or Glyphs.kind(gl) == "fake":
 				continue
 			if lay.alt_cells.has(n):
 				continue
 			if stop_cover and lay.covered(n.x, n.y):
 				continue
-			# A 1-tall passage cell (crawl pipe) is a gate.
-			var up_s: bool = not pl.inside(n.x, n.y - 1) or Glyphs.role(lay.g(n.x, n.y - 1)) in ["solid", "cracked", "gate"]
-			var dn_s: bool = not pl.inside(n.x, n.y + 1) or Glyphs.role(lay.g(n.x, n.y + 1)) in ["solid", "cracked", "gate"]
-			if up_s and dn_s:
+			if _crawl_cell(pl, n):
 				continue
 			todo.append(n)
 	return out
@@ -497,8 +605,8 @@ func _room(pl, c: Vector2i, stop_cover: bool) -> Array:
 # --- check 5: exits and soft-locks ------------------------------------------------------------
 
 ## One configuration with every character's abilities at once: reaches a superset of
-## what any real party reaches (used to find cells to examine; failures are then
-## attributed to the real parties that reach them).
+## what any real party reaches (finds the cells to examine; each is then confirmed with
+## the real parties that reach it).
 func _union_config(met: Dictionary, persist: bool):
 	return Config.make(["ix", "sable", "echo"], Config.ARMORS, true, met, persist)
 
@@ -508,6 +616,24 @@ func _party_max_configs(met: Dictionary, persist: bool) -> Array:
 	for p in [["ix", "sable"], ["ix", "echo"], ["sable", "echo"]]:
 		out.append(Config.make(p, Config.ARMORS, true, met, persist))
 	return out
+
+
+## Exits (BIBLE 4.4.5) are walked with the plain movement of IX: every party holds IX or
+## ECHO (ECHO's plain movement is IX's, SABLE's is faster), a partner can be downed
+## inside, and no exit may need a breaker or the atom that opened the entrance, so no
+## ability counts. What the life had opened when the cell was first reached (cracks,
+## switch gates, respawn-0 crumbles) stays open; nothing new is broken.
+func _exit_config(met: Dictionary, persist: bool):
+	return Config.plain_of(["ix"], met, persist)
+
+
+static func _state_key(state: Dictionary) -> String:
+	var bits := []
+	for k in ["x", "g", "c"]:
+		var ks: Array = state.get(k, {}).keys()
+		ks.sort()
+		bits.append("%s%s" % [k, str(ks)])
+	return "".join(bits)
 
 
 func check_softlock() -> void:
@@ -521,12 +647,14 @@ func check_softlock() -> void:
 		layouts.append(met_after())
 	var found := 0
 	var checked := 0
+	var lines := 0
 	for met in layouts:
 		var pl = planner_for(met)
 		var st := _start_cell(pl)
 		var persist_states := [false]
 		if not pl.persist_groups.is_empty():
 			persist_states.append(true)
+		var lname := ("AFTER" if not met.is_empty() else "BEFORE") if layouts.size() > 1 else "BEFORE"
 		for persist in persist_states:
 			# Safe nodes: checkpoints, the required route, the boss / goal triggers.
 			var safe := {}
@@ -540,52 +668,39 @@ func check_softlock() -> void:
 			for c in safe:
 				if pl.inside(c.x, c.y):
 					safe_nids[pl.nid_stand(0, pl.idx(c.x, c.y))] = true
-			var cfgs := [Config.min_with([]), _union_config(met, persist)]
-			var min_exit := {}
-			var fwd := {}
-			var bad := {}
-			for cfg in cfgs:
-				var res := solve(cfg, met, [st], {"persist_open": persist})
-				# Exits keep the cracks this configuration broke but break nothing new (a
-				# death re-seals them), never crawl, and work for each character alone (a
-				# partner can be downed inside). BASIC_MIN is within every character, so a
-				# cell BASIC_MIN can leave is safe for all; the rest are searched forward.
-				var bkeys: Array = res.broken.keys()
-				bkeys.sort()
-				var bk := str(bkeys)
-				if not min_exit.has(bk):
-					min_exit[bk] = _exit_set(pl, met, persist, "min", res.broken, safe)
-				var can: Dictionary = min_exit[bk]
-				var chars: Array = cfg.party if cfg.base == "max" else ["min"]
-				if cfg.base == "max":
-					chars = ["ix", "sable", "echo"]
-				for s in pl.reached_stands(res):
-					if s[1] != 0:
+			var cache := {"min": {}, "fwd": {}}
+			# 1. Candidates: cells the union reaches that the plain IX cannot leave with what
+			# the union had opened when it first got there.
+			var ures := solve(_union_config(met, persist), met, [st], {"persist_open": persist})
+			var cand := []
+			for s in pl.reached_stands(ures):
+				if s[1] != 0:
+					continue
+				checked += 1
+				var nid: int = pl.nid_stand(0, pl.idx(s[0].x, s[0].y))
+				if not _can_exit(pl, met, persist, ures, nid, s[0], safe, safe_nids, cache):
+					cand.append(s[0])
+			if cand.is_empty():
+				continue
+			# 2. Real parties (each with its own fixpoint state at the cell) confirm and name.
+			var stuck := {}   # cell -> [party labels]
+			var witness := {}
+			var want := {}
+			for c in cand:
+				want[pl.nid_stand(0, pl.idx(c.x, c.y))] = true
+			for pc in _party_max_configs(met, persist):
+				# Searched only until every candidate is reached (or the search ends).
+				var pres := solve(pc, met, [st], {"persist_open": persist, "stop_all": want})
+				for c in cand:
+					var nid: int = pl.nid_stand(0, pl.idx(c.x, c.y))
+					if not pres.dist.has(nid):
 						continue
-					var nid: int = pl.nid_stand(0, pl.idx(s[0].x, s[0].y))
-					checked += 1
-					if can.has(nid):
+					if _can_exit(pl, met, persist, pres, nid, c, safe, safe_nids, cache):
 						continue
-					var sid: int = pl.seg_of[0][pl.idx(s[0].x, s[0].y)] if pl.seg_of[0].size() > 0 else -1
-					for ch in chars:
-						var fk := "%s|%s|%s" % [ch, bk, str(s[0]) if sid < 0 else "seg%d" % sid]
-						if not fwd.has(fk):
-							fwd[fk] = _exits_forward(pl, met, persist, ch, res.broken, s[0], safe_nids)
-						if not fwd[fk]:
-							if not bad.has(s[0]):
-								bad[s[0]] = []
-							var who := "%s alone" % ch.to_upper() if ch != "min" else "BASIC_MIN"
-							if not bad[s[0]].has(who):
-								bad[s[0]].append(who)
-			var cells: Array = bad.keys()
-			cells.sort()
-			# Name the real parties that reach each failing cell.
-			if not cells.is_empty():
-				for pc in _party_max_configs(met, persist):
-					var pres := solve(pc, met, [st], {"persist_open": persist})
-					for cc in cells:
-						if pres.dist.has(pl.nid_stand(0, pl.idx(cc.x, cc.y))):
-							bad[cc].append("reached by " + pc.label())
+					if not stuck.has(c):
+						stuck[c] = []
+						witness[c] = _witness_text(_steps_json(pl.first_route(pres, nid)))
+					stuck[c].append(pc.label())
 			# A route declared exit=lethal may be left by dying: its room is exempt.
 			var lethal_ok := {}
 			for r in map.routes:
@@ -593,42 +708,75 @@ func check_softlock() -> void:
 					for tc in target_cells(r.target, pl.lay):
 						for rc in _room(pl, tc, false):
 							lethal_ok[rc] = r.name
-			for c in cells:
+			var waived := []
+			var cells := []
+			for c in stuck:
 				if lethal_ok.has(c):
-					_add(5, "exit and soft-lock", "warn", "stand cell %s is left only by dying, allowed by @route %s exit=lethal" % [cell_txt(c), lethal_ok[c]])
-					continue
-				found += 1
-				if found <= 12:
-					_add(5, "exit and soft-lock", "fail", "%s%s: stand cell %s has no exit without dying (no new breaker, no crawl, one character) for %s" % ["AFTER" if not met.is_empty() else "BEFORE", " persist open" if persist else "", cell_txt(c), "; ".join(bad[c])])
-				report.softlock.append({"layout": lkey(met), "persist": persist, "cell": [c.x, c.y], "by": bad[c]})
+					waived.append(c)
+				else:
+					cells.append(c)
+			if not waived.is_empty():
+				_add(5, "exit and soft-lock", "warn", "%s%s: %s left only by dying, allowed by @route %s exit=lethal" % [lname, " persist open" if persist else "", _cells_text(waived), lethal_ok[waived[0]]])
+			for region in _regions(cells):
+				found += region.size()
+				var first: Vector2i = region[0]
+				var who: Array = stuck[first]
+				report.softlock.append({"layout": lkey(met), "persist": persist, "cells": region.map(func(c): return [c.x, c.y]),
+						"entered_by": who, "entry": witness[first]})
+				lines += 1
+				if lines <= 12:
+					_add(5, "exit and soft-lock", "fail", "%s%s: soft-lock at %s. stuck: plain IX / ECHO movement finds no exit to a checkpoint, the route or a trigger (no new break, no crawl, no ability); enters: %s; entry path: %s" % [lname, " persist open" if persist else "", _cells_text(region), ", ".join(who), witness[first]])
 	if found == 0:
 		_add(5, "exit and soft-lock", "pass", "all %d reached stand states can walk, jump or climb back to a checkpoint, the required route or a trigger" % checked)
-	elif found > 12:
-		_add(5, "exit and soft-lock", "fail", "%d more soft-locked cells (see the JSON report)" % (found - 12))
+	elif lines > 12:
+		_add(5, "exit and soft-lock", "fail", "%d more soft-lock regions (see the JSON report)" % (lines - 12))
 	executed += 1
 
 
-## Stand nodes from which BASIC_MIN reaches a safe cell (all-start graph, searched back).
-func _exit_set(pl, met: Dictionary, persist: bool, ch: String, broken_set: Dictionary, safe: Dictionary) -> Dictionary:
+## Does the plain IX get from stand node `nid` (reached in `res`) to a safe node, with
+## what `res` had opened when it first reached that node?
+func _can_exit(pl, met: Dictionary, persist: bool, res: Dictionary, nid: int, cell: Vector2i, safe: Dictionary, safe_nids: Dictionary, cache: Dictionary) -> bool:
+	var state := _state_at(res, nid)
+	var skey := _state_key(state)
+	if not cache.min.has(skey):
+		cache.min[skey] = _exit_set(pl, persist, state, safe)
+	var ms: Dictionary = cache.min[skey]
+	if ms.set.has(nid):
+		return true
+	# Cells of one walkable run (on that state's grid) share the forward answer.
+	var sid: int = ms.seg[pl.idx(cell.x, cell.y)]
+	var fk := "%s|%s" % [skey, str(cell) if sid < 0 else "seg%d" % sid]
+	if not cache.fwd.has(fk):
+		cache.fwd[fk] = _exits_forward(pl, met, persist, state, cell, safe_nids)
+	return cache.fwd[fk]
+
+
+## What the life had opened when `res` first reached `nid`: cracks and switch gates as at
+## the start of that fixpoint iteration; respawn-0 crumbles as at its end (the path that
+## reached the cell may have dropped through one, and it stays open).
+static func _state_at(res: Dictionary, nid: int) -> Dictionary:
+	var it: int = res.first_iter.get(nid, 0)
+	var n: int = res.iter_state.size()
+	var st: Dictionary = res.iter_state[mini(it, n - 1)].duplicate()
+	st["c"] = res.iter_state[it + 1].c if it + 1 < n else res.final_state.c
+	return st
+
+
+## Stand nodes from which BASIC_MIN reaches a safe cell with the life's state as it is
+## (no switch, break or crumble drop): an all-start graph searched backward. BASIC_MIN
+## is within every character, so these are safe for all; the rest are searched forward.
+func _exit_set(pl, persist: bool, state: Dictionary, safe: Dictionary) -> Dictionary:
 	var pr: Dictionary = Config.min_with([]).profile(metrics)
-	pl.broken = broken_set.duplicate()
-	pl.build_grid()
-	pl.build_segments()
-	var all_starts := []
-	for y in pl.H:
-		for x in pl.W:
-			if pl.stand(0, x, y):
-				all_starts.append(Vector2i(x, y))
-	var res: Dictionary = pl.solve(pr, all_starts, {"persist_open": persist, "no_breakers": true, "broken": broken_set, "adj": true})
-	return _backward(pl, res.adj, safe)
+	var res: Dictionary = pl.solve(pr, [], {"persist_open": persist, "no_breakers": true, "no_switches": true,
+			"no_crumble_drops": true, "state": state, "adj": true, "all_starts": true, "max_iter": 1})
+	return {"set": _backward(pl, res.adj, safe), "seg": pl.seg_of[0].duplicate()}
 
 
-## Can `ch` alone (no new breaks, no crawl) get from `from` to a safe node?
-func _exits_forward(pl, met: Dictionary, persist: bool, ch: String, broken_set: Dictionary, from: Vector2i, safe_nids: Dictionary) -> bool:
-	var cfg = Config.min_with([]) if ch == "min" else Config.make([ch], Config.ARMORS if ch == "ix" else [], false, met, persist)
-	var pr: Dictionary = cfg.profile(metrics)
-	pr.crawl = false
-	var res: Dictionary = pl.solve(pr, [from], {"persist_open": persist, "no_breakers": true, "broken": broken_set, "stop": safe_nids})
+## Can the plain IX (no ability, no new breaks) get from `from` to a safe node? Switches
+## it touches on the way open their gates (switches inside the region).
+func _exits_forward(pl, met: Dictionary, persist: bool, state: Dictionary, from: Vector2i, safe_nids: Dictionary) -> bool:
+	var pr: Dictionary = _exit_config(met, persist).profile(metrics)
+	var res: Dictionary = pl.solve(pr, [from], {"persist_open": persist, "no_breakers": true, "state": state, "stop": safe_nids})
 	if res.has("stopped"):
 		return true
 	for nid in safe_nids:
@@ -660,6 +808,62 @@ func _backward(pl, adj: Dictionary, safe: Dictionary) -> Dictionary:
 				out[p] = true
 				todo.append(p)
 	return out
+
+
+## Cells grouped into 8-connected regions (each sorted, regions in reading order).
+static func _regions(cells: Array) -> Array:
+	var left := {}
+	for c in cells:
+		left[c] = true
+	var out := []
+	var order := cells.duplicate()
+	order.sort_custom(func(a, b): return a.y < b.y or (a.y == b.y and a.x < b.x))
+	for c in order:
+		if not left.has(c):
+			continue
+		var reg := []
+		var todo := [c]
+		left.erase(c)
+		while not todo.is_empty():
+			var p: Vector2i = todo.pop_back()
+			reg.append(p)
+			for dy in [-1, 0, 1]:
+				for dx in [-1, 0, 1]:
+					var q: Vector2i = p + Vector2i(dx, dy)
+					if left.has(q):
+						left.erase(q)
+						todo.append(q)
+		reg.sort_custom(func(a, b): return a.y < b.y or (a.y == b.y and a.x < b.x))
+		out.append(reg)
+	return out
+
+
+## "(14-19,19), (20,18)": cells as horizontal runs in the one coordinate format.
+static func _cells_text(cells: Array, limit := 8) -> String:
+	var by_row := {}
+	for c in cells:
+		if not by_row.has(c.y):
+			by_row[c.y] = []
+		by_row[c.y].append(c.x)
+	var out := []
+	var rows := by_row.keys()
+	rows.sort()
+	for y in rows:
+		var xs: Array = by_row[y]
+		xs.sort()
+		var a: int = xs[0]
+		var b: int = xs[0]
+		for i in range(1, xs.size() + 1):
+			if i < xs.size() and xs[i] == b + 1:
+				b = xs[i]
+				continue
+			out.append("(%d,%d)" % [a, y] if a == b else "(%d-%d,%d)" % [a, b, y])
+			if i < xs.size():
+				a = xs[i]
+				b = xs[i]
+	if out.size() > limit:
+		return ", ".join(out.slice(0, limit)) + " and %d more" % (out.size() - limit)
+	return ", ".join(out)
 
 
 # --- check 6: cross-stage ----------------------------------------------------------------------
@@ -710,6 +914,33 @@ func check_cross_stage() -> void:
 
 # --- check 7: arena contract ----------------------------------------------------------------------
 
+## The interior rectangle of the K (main) / Y (hidden) arena, flooded from the marker
+## along its row and column to the first solid, gate or door cell ({} when absent).
+func arena_rect(lay, kind: String) -> Dictionary:
+	var mk := "K" if kind == "main" else "Y"
+	var door := "D" if kind == "main" else "d"
+	var ks: Array = lay.cells_of(mk)
+	if ks.is_empty():
+		return {}
+	var k: Vector2i = ks[0]
+	var blocked := func(x: int, y: int) -> bool:
+		var g: String = lay.g(x, y)
+		return g == "" or Glyphs.role(g) in ["solid", "gate"] or g == door or g == "D" or g == "d"
+	var x0 := k.x
+	while not blocked.call(x0 - 1, k.y):
+		x0 -= 1
+	var x1 := k.x
+	while not blocked.call(x1 + 1, k.y):
+		x1 += 1
+	var y0 := k.y
+	while not blocked.call(k.x, y0 - 1):
+		y0 -= 1
+	var y1 := k.y
+	while not blocked.call(k.x, y1 + 1):
+		y1 += 1
+	return {"marker": k, "count": ks.size(), "rect": Rect2i(x0, y0, x1 - x0 + 1, y1 - y0 + 1)}
+
+
 func check_arenas() -> void:
 	var pl = planner_for({})
 	var lay = pl.lay
@@ -719,30 +950,20 @@ func check_arenas() -> void:
 		var mk := "K" if kind == "main" else "Y"
 		var trig := "B" if kind == "main" else "b"
 		var door := "D" if kind == "main" else "d"
-		var ks: Array = lay.cells_of(mk)
-		if ks.is_empty():
+		var ar := arena_rect(lay, kind)
+		if ar.is_empty():
 			continue
 		any = true
-		if ks.size() > 1:
-			_add(7, "arena contract", "fail", "%d %s markers (one per kind; a later one overwrites the earlier)" % [ks.size(), mk])
-		var k: Vector2i = ks[0]
-		var blocked := func(x: int, y: int) -> bool:
-			var g: String = lay.g(x, y)
-			return g == "" or Glyphs.role(g) in ["solid", "gate"] or g == door or g == "D" or g == "d"
-		var x0 := k.x
-		while not blocked.call(x0 - 1, k.y):
-			x0 -= 1
-		var x1 := k.x
-		while not blocked.call(x1 + 1, k.y):
-			x1 += 1
-		var y0 := k.y
-		while not blocked.call(k.x, y0 - 1):
-			y0 -= 1
-		var y1 := k.y
-		while not blocked.call(k.x, y1 + 1):
-			y1 += 1
-		var w := x1 - x0 + 1
-		var h := y1 - y0 + 1
+		if ar.count > 1:
+			_add(7, "arena contract", "fail", "%d %s markers (one per kind; a later one overwrites the earlier)" % [ar.count, mk])
+		var k: Vector2i = ar.marker
+		var rect: Rect2i = ar.rect
+		var x0 := rect.position.x
+		var y0 := rect.position.y
+		var x1 := rect.end.x - 1
+		var y1 := rect.end.y - 1
+		var w := rect.size.x
+		var h := rect.size.y
 		var probs := []
 		if w != 22 or h != 11:
 			probs.append("interior %dx%d (contract 22x11)" % [w, h])
@@ -757,19 +978,25 @@ func check_arenas() -> void:
 					probs.append("cover inside at %s" % cell_txt(Vector2i(x, y)))
 				if lay.back[y * lay.width + x] != 0 and lay.back[y * lay.width + x] != 46:
 					probs.append("back prop inside at %s" % cell_txt(Vector2i(x, y)))
+		# Shell: cells beyond the map edge count as solid, like the planner (E1 seals the
+		# roof; the map's sides and bottom end the world). One line per side.
+		var holes := {"above": [], "below": [], "beyond": []}
 		for x in range(x0, x1 + 1):
 			for dy in range(1, 4):
-				if not _solid(lay, x, y0 - dy):
-					probs.append("row %d above the arena not solid at column %d (3 solid rows wanted)" % [y0 - dy, x])
-					break
-				if not _solid(lay, x, y1 + dy):
-					probs.append("row %d below the arena not solid at column %d (3 solid rows wanted)" % [y1 + dy, x])
-					break
+				if not _shell_solid(lay, x, y0 - dy):
+					holes.above.append(Vector2i(x, y0 - dy))
+				if not _shell_solid(lay, x, y1 + dy):
+					holes.below.append(Vector2i(x, y1 + dy))
 		for y in range(y0, y1 + 1):
 			for dx in range(1, 3):
-				if not _solid(lay, x1 + dx, y):
-					probs.append("column %d beyond the arena not solid at row %d (2 solid columns wanted)" % [x1 + dx, y])
-					break
+				if not _shell_solid(lay, x1 + dx, y):
+					holes.beyond.append(Vector2i(x1 + dx, y))
+		if not holes.above.is_empty():
+			probs.append("3 solid rows above the arena wanted; open at %s" % _cells_text(holes.above, 4))
+		if not holes.below.is_empty():
+			probs.append("3 solid rows below the arena wanted; open at %s" % _cells_text(holes.below, 4))
+		if not holes.beyond.is_empty():
+			probs.append("2 solid columns beyond the arena wanted; open at %s" % _cells_text(holes.beyond, 4))
 		# Door: one column, 4 tall, at the floor, just left of the interior.
 		var doors: Array = lay.cells_of(door)
 		var cols := {}
@@ -841,3 +1068,10 @@ func _ref_interior_has(kind: String, lx: int, ly: int, g: String) -> bool:
 static func _solid(lay, x: int, y: int) -> bool:
 	var g: String = lay.g(x, y)
 	return g != "" and Glyphs.role(g) in ["solid", "cracked", "gate"]
+
+
+## Arena shell: like _solid, and outside the map counts as solid (the planner's rule).
+static func _shell_solid(lay, x: int, y: int) -> bool:
+	if x < 0 or y < 0 or x >= lay.width or y >= lay.height:
+		return true
+	return _solid(lay, x, y)

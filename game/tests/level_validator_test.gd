@@ -3,9 +3,12 @@ extends SceneTree
 ## pass / fail maps in tests/level_fixtures/ (no `; @id` line, so they never become
 ## stages): a gate that needs its key, a gate a wall climber goes around, a 1-tile crawl,
 ## a trapdoor soft-lock, cross-stage placeholders, arenas, far-side shortcuts, lint
-## errors, free-slab reach and the section 3 glyphs. Every fixture asserts the outcome of
-## the checks it was built for; EXPECTED_CHECKS guards against a function that aborts
-## silently (a script error would otherwise still print "0 failed").
+## errors, free-slab reach, the section 3 glyphs, abilities that must stay optional (a
+## lift caught or dived, a cracked pillar climbed before it breaks), the lip rule, the
+## type H flight stub, a soft-lock whose only exit is a crack, a teased light-lie, crumble
+## timing, the replay harness on the real player.gd and the CLI's exit code. Every fixture
+## asserts the outcome of the checks it was built for; EXPECTED_CHECKS guards against a
+## function that aborts silently (a script error would otherwise still print "0 failed").
 ## Run: godot --headless --fixed-fps 60 --path game -s res://tests/level_validator_test.gd
 
 const LevelMap = preload("res://tools/levels/level_map.gd")
@@ -15,8 +18,9 @@ const Config = preload("res://tools/levels/config.gd")
 const Glyphs = preload("res://tools/levels/glyphs.gd")
 const Validator = preload("res://tools/validate_levels.gd")
 const InputSetup = preload("res://scripts/core/input_setup.gd")
+const Replay = preload("res://tools/levels/replay.gd")
 const DIR := "res://tests/level_fixtures/"
-const EXPECTED_CHECKS := 47
+const EXPECTED_CHECKS := 70
 
 var _pass := 0
 var _fail := 0
@@ -45,6 +49,18 @@ func _run_all() -> void:
 	test_reach_limits()
 	test_new_syntax()
 	test_configurations()
+	test_lift_is_optional()
+	test_crack_pillar()
+	test_trap_crack()
+	test_lip_rule()
+	test_flight_stub()
+	test_teased_light_lie()
+	test_crumble_timing()
+	test_dip_respawn()
+	test_exam_without_target()
+	test_arena_waiver()
+	await test_replay()
+	test_cli_exit_code()
 	test_run_all_executes_every_check()
 	_check(_pass + _fail == EXPECTED_CHECKS, "all %d checks ran (%d)" % [EXPECTED_CHECKS, _pass + _fail])
 	print("\n%d passed, %d failed" % [_pass, _fail])
@@ -154,7 +170,8 @@ func test_trapdoor_softlock() -> void:
 	ck.check_required()
 	ck.check_softlock()
 	var sl := _results(ck, 5)
-	_check(_any(sl, "fail") and sl[0].msg.contains("(10,13)") or sl.any(func(r): return r.msg.contains("(9,13)") or r.msg.contains("(10,13)")), "trapdoor: the sealed pit under the crumble is a soft-lock")
+	var pit: bool = ck.report.softlock.any(func(e): return e.cells.has([9, 13]) or e.cells.has([10, 13]))
+	_check(_any(sl, "fail") and pit, "trapdoor: the sealed pit under the crumble is a soft-lock (%s)" % str(ck.report.softlock.map(func(e): return e.cells.slice(0, 3))))
 	_check(_all(_results(ck, 1), "pass"), "trapdoor: the required route itself is fine")
 	var ck2 = _checks("trapdoor_lethal.txt")
 	ck2.check_required()
@@ -247,6 +264,160 @@ func test_configurations() -> void:
 	_check(cfgs2.size() == 1 and cfgs2[0].party == ["ix", "echo"] and not cfgs2[0].armors.has("defense") and not cfgs2[0].armors.has("brave") and not cfgs2[0].drill,
 			"SABLE|IX_DEFENSE|IX_DRILL for a brave half: the one adversary is IX+ECHO without Defense, Brave or Drill (%s)" % cfgs2.map(func(c): return c.label()))
 	_check(LevelMap.parse_keys("SABLE|NOPE") is String, "an unknown atom is a key error")
+
+
+## Abilities only add moves (check 3 runs the maximal configurations only): a lift over a
+## pit catches a falling body whether or not Brave Dive exists.
+func test_lift_is_optional() -> void:
+	var ck = _checks("lift_dive.txt")
+	ck.check_required()
+	ck.check_routes()
+	var ex := _results(ck, 3)
+	_check(_any(ex, "fail") and ex.any(func(r): return r.msg.contains("lift")), "lift_dive: a non-key party rides the lift to the capsule (%s)" % str(_statuses(ex)))
+	var cells: Array = ck.target_cells("2", ck.planner_for({}).lay)
+	var brave: Dictionary = ck.solve(Config.make(["ix"], ["brave"], false, {}, false), {}, [ck.start], {})
+	var plain: Dictionary = ck.solve(Config.make(["ix"], [], false, {}, false), {}, [ck.start], {})
+	_check(ck._touched_any(brave, cells) and ck._touched_any(plain, cells), "lift_dive: IX with Brave reaches it as IX without (the dive is an option)")
+
+
+## A cracked pillar is a ladder before it is broken: breaking it never loses that reach.
+func test_crack_pillar() -> void:
+	var ck = _checks("crack_pillar.txt")
+	ck.check_required()
+	ck.check_routes()
+	_check(_any(_results(ck, 3), "fail"), "crack_pillar: non-key parties climb the pillar to the capsule")
+	var cells: Array = ck.target_cells("2", ck.planner_for({}).lay)
+	var sable: Dictionary = ck.solve(Config.min_with(["SABLE"]), {}, [ck.start], {})
+	var brave: Dictionary = ck.solve(Config.min_with(["IX_BRAVE"]), {}, [ck.start], {})
+	_check(ck._touched_any(sable, cells) and ck._touched_any(brave, cells) and sable.broken.size() > 0,
+			"crack_pillar: BASIC_MIN + SABLE and + IX_BRAVE still reach it though they break the pillar (%s)" % str(sable.log))
+
+
+## A room left only through a crack: a party without a breaker that drops in is stuck,
+## even though SABLE could break the crack from outside (exits use what was open when the
+## cell was first reached, nothing new).
+func test_trap_crack() -> void:
+	var ck = _checks("trap_crack.txt")
+	ck.check_required()
+	ck.check_softlock()
+	var room: bool = ck.report.softlock.any(func(e): return e.cells.has([22, 15]) or e.cells.has([30, 15]))
+	_check(_any(_results(ck, 5), "fail") and room, "trap_crack: the room under the trapdoor is a soft-lock (%s)" % str(ck.report.softlock.map(func(e): return e.cells.slice(0, 2))))
+	var who: Array = ck.report.softlock[0].entered_by if not ck.report.softlock.is_empty() else []
+	_check(who.any(func(l): return l.begins_with("IX+ECHO")), "trap_crack: the report names the parties that get in (%s)" % str(who))
+
+
+## The measured lip rule: a lip of 4 tiles is passed by an expert wall climber, 5 is not.
+func test_lip_rule() -> void:
+	var ok = _checks("lip_seal.txt")
+	ok.check_required()
+	ok.check_routes()
+	_check(_all(_results(ok, 2), "pass"), "lip_seal: Boost flight reaches the capsule over the 5-tile lip")
+	_check(_all(_results(ok, 3), "pass"), "lip_seal: no non-key configuration passes the 5-tile lip (%s)" % _results(ok, 3).map(func(r): return r.msg.left(160)))
+	var bad = _checks("lip4_leak.txt")
+	bad.check_required()
+	bad.check_routes()
+	_check(_any(_results(bad, 3), "fail"), "lip4_leak: a 4-tile lip is passed by a wall climber")
+
+
+## BIBLE type H: the 2-wide chimney 6 tiles up with its updraft 2 rows in is Boost only.
+func test_flight_stub() -> void:
+	var ck = _checks("flight_stub.txt")
+	ck.check_required()
+	ck.check_routes()
+	_check(_all(_results(ck, 2), "pass"), "flight_stub: BASIC_MIN + IX_BOOST flies into the updraft")
+	_check(_all(_results(ck, 3), "pass"), "flight_stub: nothing else reaches it (%s)" % _results(ck, 3).map(func(r): return r.msg.left(160)))
+
+
+## Type A + T: the room may be seen (through panes); the fake wall into it is the gate and
+## must be covered.
+func test_teased_light_lie() -> void:
+	var ck = _checks("teased.txt")
+	ck.check_required()
+	ck.check_hidden()
+	_check(_all(_results(ck, 4), "pass"), "teased: the light-lie room behind its covered fake wall is teased (%s)" % _results(ck, 4).map(func(r): return r.msg))
+	var bare = _checks("teased_bare.txt")
+	bare.check_required()
+	bare.check_hidden()
+	_check(_results(bare, 4).any(func(r): return r.status == "fail" and r.msg.contains("approach passage")), "teased_bare: an uncovered fake wall fails the approach rule")
+
+
+## A crumble run falls 0.47 s after it is first stood on: 12 tiles are crossed (on, dash,
+## jump off), 24 are not, and the walk on it over spikes is a lethal beat.
+func test_crumble_timing() -> void:
+	var ok = _checks("crumble_ok.txt")
+	ok.check_required()
+	ok.check_rhythm()
+	_check(_all(_results(ok, 1), "pass"), "crumble_ok: BASIC_MIN crosses a 12-tile crumble bridge")
+	var lethal: int = ok.report.get("rhythm", {}).get("BEFORE", {}).get("lethal_longest", 0)
+	_check(lethal > 0, "crumble_ok: walking the crumble over spikes counts as lethal (longest %d)" % lethal)
+	var bad = _checks("crumble_long.txt")
+	bad.check_required()
+	_check(_any(_results(bad, 1), "fail"), "crumble_long: BASIC_MIN does not walk 24 tiles of crumble")
+
+
+## Respawn=0 keeps a dropped crumble open (the dip has a way out); a finite respawn closes
+## it over the player (a soft-lock).
+func test_dip_respawn() -> void:
+	var a = _checks("dip_respawn0.txt")
+	a.check_required()
+	a.check_softlock()
+	_check(_all(_results(a, 5), "pass"), "dip_respawn0: the dip under a respawn=0 crumble is left by a wall kick (%s)" % _results(a, 5).map(func(r): return r.msg.left(120)))
+	var b = _checks("dip_respawn4.txt")
+	b.check_required()
+	b.check_softlock()
+	_check(_any(_results(b, 5), "fail"), "dip_respawn4: the dip under a respawn=4 crumble is a soft-lock")
+
+
+func test_exam_without_target() -> void:
+	var ck = _checks("exam_no_target.txt")
+	ck.check_exams()
+	_check(_any(_results(ck, 13), "fail"), "exam_no_target: an @exam whose target is not in the map fails")
+
+
+## ARCA's ledges (kept tile for tile, B.9 / 7.8) are left to check 7, not failed by 8.
+func test_arena_waiver() -> void:
+	var m = LevelMap.load_file(Validator.resolve("final_eden_core"))
+	var ck = Checks.new(m, metrics, phys, {})
+	ck.check_required()
+	ck.check_metrics()
+	var walked := _results(ck, 8, "walked spaces")
+	_check(not walked.is_empty() and not walked.any(func(r): return r.msg.contains("(175-177,17)")) and _any(_results(ck, 8, "arena interior"), "warn"),
+			"final_eden_core: the cells under ARCA's ledges are waived to check 7 (%s)" % str(_statuses(walked)))
+
+
+## The replay harness drives the real player.gd: the planned key_gate route reaches the
+## goal; a route with a step into thin air does not.
+func test_replay() -> void:
+	var ck = _checks("key_gate.txt")
+	ck.check_required()
+	var info: Dictionary = ck.required.BEFORE
+	var st: Vector2i = ck.start
+	var goals: Array = info.planner.marks.get("G", [])
+	var rp = Replay.new()
+	rp.setup(self, DIR + "key_gate.txt", "fixture", {}, ["ix"], "neutral", Vector2(st.x * 16 + 8, (st.y + 1) * 16), info.planner)
+	var r: Dictionary = await rp.run(info.route, goals)
+	rp.teardown()
+	await physics_frame
+	_check(r.ok and r.fired == "goal", "replay: IX walks key_gate's route to the goal (%s)" % str(r.log))
+	var broken: Array = info.route.duplicate(true)
+	broken.insert(1, {"kind": "jump", "from": st, "to": Vector2i(st.x + 6, st.y - 8), "node_kind": "stand", "mode": 0, "steps": 6})
+	var rp2 = Replay.new()
+	rp2.setup(self, DIR + "key_gate.txt", "fixture", {}, ["ix"], "neutral", Vector2(st.x * 16 + 8, (st.y + 1) * 16), info.planner)
+	var r2: Dictionary = await rp2.run(broken, goals)
+	rp2.teardown()
+	await physics_frame
+	_check(not r2.ok and r2.step == 1, "replay: a step to a cell in the air fails at that step (%s)" % str(r2.log))
+
+
+## The command line: exit 0 when every check passes, 1 on any failure.
+func test_cli_exit_code() -> void:
+	var exe := OS.get_executable_path()
+	var proj := ProjectSettings.globalize_path("res://")
+	var out := []
+	var ok_code := OS.execute(exe, ["--headless", "--fixed-fps", "60", "--path", proj, "-s", "res://tools/validate_levels.gd", "--", DIR + "clean.txt", "--quiet"], out, true)
+	var out2 := []
+	var bad_code := OS.execute(exe, ["--headless", "--fixed-fps", "60", "--path", proj, "-s", "res://tools/validate_levels.gd", "--", DIR + "key_gate.txt", "--quiet"], out2, true)
+	_check(ok_code == 0 and bad_code == 1, "CLI: clean.txt exits 0, key_gate.txt (no enemies) exits 1 (got %d, %d)" % [ok_code, bad_code])
 
 
 ## run_all executes every check function and the summary counts them.

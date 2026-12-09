@@ -180,7 +180,6 @@
 	},
 	"limits": {
 		"lip_max_passable_tiles": 4.0,
-		"min_lip_tiles": 1.0,
 		"lift_fall_through_max_tiles": 3.0,
 		"min_allowance_px": 16.0
 	},
@@ -207,7 +206,7 @@
 			"12": 204.5
 		},
 		"gaps": {
-			"note": "widest spike-floor gap in tiles, same-height lips; [holding jump, best release frame]",
+			"note": "widest run of floor spikes crossed (a '^' strip ON a flat floor, same-height lips; not the bible's pit-onto-slab gap); [holding jump, best release frame]",
 			"open_ix_walk": [
 				3,
 				3
@@ -438,7 +437,8 @@
 		"SABLE dash jump + tag to Brave IX + air dash under a 3-tile ceiling: [5, 5] tiles (bible: about 7.6); the tag does not refill the air dash (player.gd air_dashes_left stays at SABLE's 0)",
 		"an armed tag strike under a 3-tile ceiling crosses [11, 12] tiles: a 10-tile band G holds only with no strike source within 12 tiles (bible rule kept)",
 		"ECHO dash jump + hover under a 3-tile ceiling: [13, 13] tiles (bible band 8-12)",
-		"Brave Dive does not descend a lift column (bible 4.3 IX_BRAVE assumes it does): BASIC_MIN uses the measurement, BASIC_MAX keeps the bible's assumption",
+		"Brave Dive does not descend a lift column (bible 4.3 IX_BRAVE assumes it does): BASIC_MIN uses the measurement, BASIC_MAX keeps the dive as an option next to the lift's catch",
+		"tables.gaps open_* are spike strips on a flat floor: walking [3,3], dash [9,9] tiles (bible section 2 says 4 and 10 for a pit onto a slab); the planner integrates its own pit arcs, these rows only bracket it",
 		"flush ceiling plug (B.7) with the head against it: Brave shot true, Defense shot true, Core Drill false"
 	]
 }

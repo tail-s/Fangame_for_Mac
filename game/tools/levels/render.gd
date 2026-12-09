@@ -60,7 +60,10 @@ static func render(ck, path: String) -> bool:
 	for c in lay.cells_of("C"):
 		_dot(img, c, C_CHECKPOINT)
 	for sl in ck.report.get("softlock", []):
-		_fill(img, int(sl.cell[0]), int(sl.cell[1]), C_SOFTLOCK, 0.9)
+		if sl.get("layout", "") != "":
+			continue
+		for c in sl.cells:
+			_fill(img, int(c[0]), int(c[1]), C_SOFTLOCK, 0.9)
 	return img.save_png(path) == OK
 
 
