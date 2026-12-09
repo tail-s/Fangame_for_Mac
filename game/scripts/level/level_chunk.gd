@@ -6,7 +6,12 @@ extends Node2D
 var level: Node2D
 ## Tile rectangle this block draws.
 var cells := Rect2i()
+## A back-layer block (E2: back wall, props, kill-zone void), drawn behind the tiles.
+var back := false
 
 
 func _draw() -> void:
-	level.draw_cells(self, cells)
+	if back:
+		level.draw_back(self, cells)
+	else:
+		level.draw_cells(self, cells)

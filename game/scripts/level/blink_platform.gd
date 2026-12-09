@@ -1,6 +1,8 @@
 extends StaticBody2D
 ## Hologram platform ('o' = phase A, 'O' = phase B). Phases alternate: while A
-## is solid B is off, and vice versa. Flickers before switching off.
+## is solid B is off, and vice versa. Flickers before switching off. One node per
+## glyph group (`; @def ... o group= phase= period=`, E4): `phase` seconds into the
+## cycle at load.
 
 const Layers = preload("res://scripts/core/layers.gd")
 const PERIOD := 2.4
@@ -11,12 +13,15 @@ const STEEL := [Color("161d33"), Color("3c5576"), Color("5f88a8"), Color("b4d4e6
 
 var rects: Array[Rect2] = []
 var phase_b := false
+var period := PERIOD
+var phase := 0.0
 var solid := true
 var _clock := 0.0
 
 
 func _ready() -> void:
 	collision_mask = 0
+	_clock = fmod(phase, period)
 	for r in rects:
 		var cs := CollisionShape2D.new()
 		var shape := RectangleShape2D.new()
@@ -28,7 +33,7 @@ func _ready() -> void:
 
 
 func _physics_process(delta: float) -> void:
-	_clock = fmod(_clock + delta, PERIOD)
+	_clock = fmod(_clock + delta, period)
 	var on := _is_on()
 	if on != solid:
 		_apply(on)
@@ -36,13 +41,13 @@ func _physics_process(delta: float) -> void:
 
 
 func _is_on() -> bool:
-	var first_half := _clock < PERIOD / 2.0
+	var first_half := _clock < period / 2.0
 	return first_half != phase_b
 
 
 func _time_left_on() -> float:
-	var half := PERIOD / 2.0
-	return (half - _clock) if _clock < half else (PERIOD - _clock)
+	var half := period / 2.0
+	return (half - _clock) if _clock < half else (period - _clock)
 
 
 func _apply(on: bool) -> void:

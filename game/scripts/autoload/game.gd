@@ -11,12 +11,22 @@ signal view_changed
 const InputSetup = preload("res://scripts/core/input_setup.gd")
 const ArmorData = preload("res://scripts/armor/armor_data.gd")
 const WeaponShot = preload("res://scripts/combat/weapon_shot.gd")
+const MapFormat = preload("res://scripts/level/map_format.gd")
 
 const CHARACTER_IDS := ["ix", "sable", "echo"]
 const DEFAULT_PARTY := ["ix", "sable"]
 
-const SAVE_VERSION := 1
+## 2: the `shortcuts` field (E6) and best times that carry the format of the map they
+## were set on (F5). Nothing is keyed on the version: every load makes the save follow
+## the current maps (_follow_maps), so a file from any build is fixed the moment one of
+## its stage maps changes, and untouched while none does.
+const SAVE_VERSION := 2
 const BASE_HP := 16
+## HP-up per tank, and the clamp on the bonus (16 tanks).
+const TANK_HP := 2
+const HP_BONUS_MAX := 32
+## Stage files the save follows (main.gd LEVEL_DIR).
+const LEVEL_DIR := "res://levels"
 
 ## Options (separate from the save slot, GDD §8-2 phase 6 accessibility).
 const SETTINGS_PATH := "user://settings.cfg"
@@ -26,6 +36,8 @@ const DIFFICULTY_NAME := {"easy": "쉬움", "normal": "보통", "hard": "어려�
 const DIFFICULTY_DAMAGE := {"easy": 0.5, "normal": 1.0, "hard": 1.5}
 
 var save_path := "user://save.json"
+## Stage files load_game() follows (F5). Tests point this at a set of future maps.
+var maps_dir := LEVEL_DIR
 ## Tests point this somewhere else.
 var settings_path := SETTINGS_PATH
 ## Debug / test runs turn this off so they never touch the player's save file.
@@ -35,6 +47,9 @@ var stats := {}
 
 var checkpoint := Vector2.ZERO
 var has_checkpoint := false
+## Switch groups fired in this sortie, per stage id (level.gd E6). Like the checkpoint
+## they survive a death and are cleared by a stage start and by R (clear_checkpoint()).
+var _sortie_groups := {}
 var deaths := 0
 var settings := default_settings()
 
@@ -566,6 +581,8 @@ func default_data() -> Dictionary:
 		# Optional challenge records per stage (GDD §2-3: time pressure only as a
 		# chosen challenge): {"best": seconds, "nodmg": bool}
 		"records": {},
+		# Opened shortcut gates: stage id -> switch groups declared persist=1 (E6).
+		"shortcuts": {},
 	}
 
 
@@ -615,13 +632,25 @@ func load_game() -> bool:
 	if _valid_party(parsed.get("party")):
 		d["party"] = parsed["party"].duplicate()
 	d["ultimate"] = parsed.get("ultimate", false) == true
-	d["hp_bonus"] = clampi(int(parsed.get("hp_bonus", 0)), 0, 32)
+	d["hp_bonus"] = clampi(int(parsed.get("hp_bonus", 0)), 0, HP_BONUS_MAX)
 	if typeof(parsed.get("records")) == TYPE_DICTIONARY:
 		for id in parsed["records"]:
 			var r = parsed["records"][id]
 			if typeof(id) == TYPE_STRING and typeof(r) == TYPE_DICTIONARY \
 					and typeof(r.get("best")) in [TYPE_INT, TYPE_FLOAT] and float(r.best) > 0.0:
 				d["records"][id] = {"best": float(r.best), "nodmg": r.get("nodmg", false) == true}
+				if typeof(r.get("map")) in [TYPE_INT, TYPE_FLOAT]:
+					d["records"][id]["map"] = int(r.map)
+	if typeof(parsed.get("shortcuts")) == TYPE_DICTIONARY:
+		for id in parsed["shortcuts"]:
+			var groups = parsed["shortcuts"][id]
+			if typeof(id) == TYPE_STRING and typeof(groups) == TYPE_ARRAY:
+				var ok: Array = groups.filter(func(g): return typeof(g) == TYPE_STRING)
+				if not ok.is_empty():
+					d["shortcuts"][id] = ok
+	var version = parsed.get("version", 1)
+	var changed: bool = typeof(version) not in [TYPE_INT, TYPE_FLOAT] or int(version) != SAVE_VERSION
+	changed = _follow_maps(d, stage_maps(maps_dir)) or changed
 	data = d
 	var worn = parsed.get("armor")
 	if parsed.get("frame") == "ultimate":
@@ -629,7 +658,63 @@ func load_game() -> bool:
 	if ArmorData.is_armor(worn) and is_armor_unlocked(worn):
 		data["armor"] = worn
 	_refresh()
+	if changed:
+		save_game()
 	return true
+
+
+# --- the save follows the maps (F5) ------------------------------------------------
+
+## dir -> stage_maps() result (the maps do not change while the game runs).
+static var _maps := {}
+## A tile-keyed tank id: "<stage>_hp_<x>_<y>" (map_format.gd tank_id without `id=`).
+static var _tile_tank := RegEx.create_from_string("^(.+)_hp_\\d+_\\d+$")
+
+
+## The stage maps as the save sees them: stage id -> {"format": 1 or 2, "tanks":
+## {tank id: true}} (map_format.gd tank_info), read once per directory.
+static func stage_maps(dir := LEVEL_DIR) -> Dictionary:
+	if not _maps.has(dir):
+		var out := {}
+		for file in DirAccess.get_files_at(dir):
+			if file.ends_with(".txt"):
+				var info := MapFormat.tank_info(FileAccess.get_file_as_string(dir.path_join(file)))
+				if info.id != "":
+					out[info.id] = info
+		_maps[dir] = out
+	return _maps[dir]
+
+
+## Makes save data `d` follow the current maps (F5); true when anything changed. It runs
+## on every load whatever the file's version, and running it twice changes nothing:
+## - a tile-keyed tank id its stage's map no longer places (the tank moved, or the map
+##   now gives its tanks stable `id=` ids) is dropped, so a moved tank cannot pay twice;
+## - the HP bonus is recounted, TANK_HP per collected tank ("collected" holds tank ids
+##   only; capsules live in "unlocked"), so a bonus never outlives its tanks;
+## - a best time set on an older format of its stage's map is dropped (the redesigned
+##   maps are longer; a record without "map" was set on format 1).
+## A stage with no map file keeps everything; capsules, clears, weapons, flags and
+## shortcuts are never touched.
+func _follow_maps(d: Dictionary, maps: Dictionary) -> bool:
+	var collected: Array = d["collected"].filter(func(id): return not _stale_tank(id, maps))
+	var bonus := clampi(collected.size() * TANK_HP, 0, HP_BONUS_MAX)
+	var changed: bool = collected.size() != d["collected"].size() or bonus != int(d["hp_bonus"])
+	d["collected"] = collected
+	d["hp_bonus"] = bonus
+	for id in d["records"].keys():
+		if maps.has(id) and int(d["records"][id].get("map", 1)) != int(maps[id].format):
+			d["records"].erase(id)
+			changed = true
+	d["version"] = SAVE_VERSION
+	return changed
+
+
+static func _stale_tank(id: String, maps: Dictionary) -> bool:
+	var m := _tile_tank.search(id)
+	if m == null:
+		return false
+	var stage := m.get_string(1)
+	return maps.has(stage) and not maps[stage].tanks.has(id)
 
 
 # --- armor ------------------------------------------------------------------------
@@ -771,7 +856,7 @@ func collect(id: String) -> void:
 
 
 func add_hp_bonus(amount: int) -> void:
-	data["hp_bonus"] = int(data["hp_bonus"]) + amount
+	data["hp_bonus"] = clampi(int(data["hp_bonus"]) + amount, 0, HP_BONUS_MAX)
 	save_game()
 
 
@@ -792,6 +877,8 @@ func record_clear(stage_id: String, seconds: float, no_damage: bool) -> bool:
 	if new_best:
 		r["best"] = snappedf(seconds, 0.01)
 	r["nodmg"] = r.get("nodmg", false) or no_damage
+	# The map format it was set on (F5: a redesigned map drops older records).
+	r["map"] = int(stage_maps(maps_dir).get(stage_id, {}).get("format", 1))
 	data["records"][stage_id] = r
 	save_game()
 	return new_best
@@ -818,6 +905,34 @@ func set_checkpoint(pos: Vector2) -> void:
 
 func clear_checkpoint() -> void:
 	has_checkpoint = false
+	_sortie_groups = {}
+
+
+# --- switch groups (level.gd E6) ---------------------------------------------------
+
+## Groups fired in this sortie on `stage_id`.
+func sortie_groups(stage_id: String) -> Array:
+	return _sortie_groups.get(stage_id, [])
+
+
+## Shortcut groups opened for good on `stage_id` (saved).
+func shortcut_groups(stage_id: String) -> Array:
+	return data.get("shortcuts", {}).get(stage_id, [])
+
+
+## A switch group fired: remembered for the sortie, and saved when it is a shortcut.
+func remember_group(stage_id: String, group: String, persist: bool) -> void:
+	if not _sortie_groups.has(stage_id):
+		_sortie_groups[stage_id] = []
+	if not _sortie_groups[stage_id].has(group):
+		_sortie_groups[stage_id].append(group)
+	if persist and not shortcut_groups(stage_id).has(group):
+		if not data.has("shortcuts"):
+			data["shortcuts"] = {}
+		if not data["shortcuts"].has(stage_id):
+			data["shortcuts"][stage_id] = []
+		data["shortcuts"][stage_id].append(group)
+		save_game()
 
 
 # --- internals ----------------------------------------------------------------------

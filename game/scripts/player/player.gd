@@ -287,7 +287,8 @@ var _on_ice := false
 func _ready() -> void:
 	add_to_group("player")
 	collision_layer = Layers.PLAYER
-	collision_mask = Layers.WORLD
+	# One-way catwalks (level.gd '-', E5) are floor from above.
+	collision_mask = Layers.WORLD | Layers.PLATFORM
 	floor_snap_length = 4.0
 	_body_shape = _rect_shape(BODY_SIZE, Vector2(0, -BODY_SIZE.y / 2.0))
 	add_child(_body_shape)
@@ -432,10 +433,13 @@ func _activate(i: int) -> void:
 	visual = _visual_for(character)
 	visual.visible = true
 	attack = _module_for(character)
-	hover_left = _hover_time()
 	_recompute_stats()
+	# After the stat switch (F7): a tag out of Ultimate IX gives the partner its own
+	# hover, not IX's.
+	hover_left = _hover_time()
 	hp_changed.emit(hp, max_hp)
 	character_changed.emit(character)
+	_refresh_reveal()
 
 
 func _leave_character() -> void:
@@ -932,7 +936,9 @@ func _process_move(delta: float) -> void:
 
 	# Jump > wall kick > flight (Aero LEG) > hover (ECHO), all from a buffered press.
 	if jump_buffer_timer > 0.0 and not locked:
-		if on_floor or coyote_timer > 0.0:
+		if on_floor and in_down and _drop_through():
+			pass
+		elif on_floor or coyote_timer > 0.0:
 			_jump()
 		elif wall_dir != 0:
 			_wall_kick()
@@ -1211,6 +1217,8 @@ func _regen_core(delta: float) -> void:
 
 
 func _check_damage() -> void:
+	if _touch_lethal():
+		return
 	if state == State.SPECIAL:
 		return
 	# Vanguard LEG: the dash itself is an attack.
@@ -1225,11 +1233,6 @@ func _check_damage() -> void:
 		for area in hurtbox.get_overlapping_areas():
 			if area.is_in_group("enemy_shot"):
 				area.hit()
-	# Spikes kill on touch, invincible or not.
-	for area in hurtbox.get_overlapping_areas():
-		if area.is_in_group("hazard"):
-			die()
-			return
 	# Invincible: enemy shots and bodies pass through.
 	if invuln_timer > 0.0:
 		return
@@ -1491,10 +1494,11 @@ func _grant_dual_core() -> void:
 
 func _jump() -> void:
 	Autoloads.sfx("jump")
+	var coyote_dash := _coyote_dash()
 	velocity.y = -jump_velocity * (0.85 if mini else 1.0) * (1.12 if _zone == "water" else 1.0)
 	jump_buffer_timer = 0.0
 	coyote_timer = 0.0
-	dash_momentum = state == State.DASH and not air_dashing
+	dash_momentum = (state == State.DASH and not air_dashing) or coyote_dash
 	if dash_momentum:
 		_grant_dual_core()
 	if state == State.DASH:
@@ -1611,6 +1615,41 @@ func _puff(c: Color) -> void:
 	fx.position = position + Vector2(0, -13)
 	fx.modulate = c
 	get_parent().add_child(fx)
+
+
+## F1: spikes (every orientation), kill zones and other lethal hazards kill on touch,
+## through invincibility and during rush specials alike. True when the player died.
+func _touch_lethal() -> bool:
+	if god_mode:
+		return false
+	for area in hurtbox.get_overlapping_areas():
+		if area.is_in_group("hazard"):
+			die()
+			return true
+	return false
+
+
+## E5: Down + jump while standing on a one-way catwalk drops through it (the stage
+## decides: level.gd drop_through()). True when it did; the jump is spent.
+func _drop_through() -> bool:
+	if env == null or not env.has_method("drop_through"):
+		return false
+	if not env.drop_through(self, (MINI_SIZE.x if mini else BODY_SIZE.x) / 2.0):
+		return false
+	jump_buffer_timer = 0.0
+	coyote_timer = 0.0
+	return true
+
+
+## F8: a jump in the coyote time after dashing off a ledge is a dash jump.
+func _coyote_dash() -> bool:
+	return dash_momentum and not is_on_floor() and state != State.DASH
+
+
+## F7: the stage reveal (Ranger) applies only while IX is the active character.
+func _refresh_reveal() -> void:
+	if env != null and is_instance_valid(env) and env.has_method("refresh_reveal"):
+		env.refresh_reveal()
 
 
 func _has_headroom() -> bool:

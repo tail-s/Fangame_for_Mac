@@ -33,6 +33,10 @@ const THEMES := {
 			"accent": "b78af3", "pattern": "circuit", "cap_style": "glow", "under": "shadow"},
 	"ice": {"fill": "5a8ab5", "dark": "466f99", "light": "86b2d8", "cap": "e6f5ff", "cap_light": "ffffff",
 			"accent": "d7edf3", "pattern": "ice", "cap_style": "snow", "under": "icicles"},
+	# Second structural material ('=' and '&' cover, level.gd E2) unless a stage names
+	# another theme with `; @trim`: riveted steel girders, gold-capped.
+	"trim": {"fill": "3a4458", "dark": "262d3c", "light": "5a6880", "cap": "c9a845", "cap_light": "efcf5f",
+			"accent": "e34f5b", "pattern": "girder", "cap_style": "trim", "under": "shadow"},
 }
 
 var _img: Image
@@ -250,6 +254,28 @@ func _fill(variant: int, seed: int) -> void:
 			if variant == 3:
 				_rect(2, 9, 3, 3, dark)
 				_px(3, 10, acc)
+		"girder":
+			# Riveted plate: lit top / left edge, dark seam, corner rivets; variants add a
+			# seam, a cross brace or vent slots.
+			_rect(0, 0, T, 1, light)
+			_rect(0, 0, 1, T, light.lerp(fill, 0.5))
+			_rect(0, 15, T, 1, dark)
+			_rect(15, 0, 1, T, dark)
+			for rv in [Vector2i(2, 2), Vector2i(12, 2), Vector2i(2, 12), Vector2i(12, 12)]:
+				_px(rv.x, rv.y, light.lightened(0.2))
+				_px(rv.x + 1, rv.y + 1, dark)
+			if variant == 1:
+				_rect(1, 7, 14, 1, dark)
+				_rect(1, 8, 14, 1, light.lerp(fill, 0.5))
+			elif variant == 2:
+				for i in range(4, 12):
+					_px(i, i, dark)
+					_px(15 - i, i, dark)
+					_px(i + 1, i, light.lerp(fill, 0.6))
+			elif variant == 3:
+				for vy in [5, 8, 11]:
+					_rect(4, vy, 8, 1, dark)
+					_rect(4, vy + 1, 8, 1, acc.darkened(0.6))
 		"ice":
 			_rect(0, 15, T, 1, dark)
 			for i in 3:

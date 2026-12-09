@@ -32,7 +32,7 @@ func _physics_process(delta: float) -> void:
 ## Floor under the leading edge when moving to side `d` (-1 / 1).
 func _ground_ahead(d: float) -> bool:
 	var from := global_position + Vector2(d * 9.0, -2.0)
-	var query := PhysicsRayQueryParameters2D.create(from, from + Vector2(0, 10), Layers.WORLD)
+	var query := PhysicsRayQueryParameters2D.create(from, from + Vector2(0, 10), Layers.WORLD | Layers.PLATFORM)
 	return not get_world_2d().direct_space_state.intersect_ray(query).is_empty()
 
 

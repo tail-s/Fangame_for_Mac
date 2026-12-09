@@ -35,7 +35,8 @@ func _ready() -> void:
 	hp = max_hp
 	add_to_group("enemy")
 	collision_layer = Layers.ENEMY
-	collision_mask = Layers.WORLD
+	# Catwalks ('-') are floor for enemies too (E5).
+	collision_mask = Layers.WORLD | Layers.PLATFORM
 	var cs := CollisionShape2D.new()
 	var rect := RectangleShape2D.new()
 	rect.size = body_size()

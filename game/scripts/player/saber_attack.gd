@@ -227,7 +227,7 @@ func _apply_hits() -> void:
 			_spark(ArmorFx.saber(style)[1], 7.0)
 			if style == 1:
 				_spark(ArmorFx.saber(style)[2], 5.0, Vector2(0, -6))
-		elif b.is_in_group("breakable") and style == 1 and swing == Swing.COMBO3:
+		elif b.is_in_group("breakable") and style == 1 and swing == Swing.COMBO3 and _in_sight(b):
 			_hits[b] = true
 			b.break_wall()
 	for a in hitbox.get_overlapping_areas():
@@ -236,6 +236,26 @@ func _apply_hits() -> void:
 			a.hit()
 			if fresh:
 				_spark(Color.WHITE, 5.0, a.global_position - hitbox.global_position)
+
+
+## F4: the crush breaks a cracked wall only with a clear line from the swordsman's
+## chest to some part of it: a slash box reaches through solids, a crush must not.
+func _in_sight(wall: Node2D) -> bool:
+	var rect: Rect2 = wall.get("rect") if wall.get("rect") != null else Rect2()
+	if rect.size == Vector2.ZERO:
+		return true
+	rect = wall.get_global_transform() * rect
+	var from: Vector2 = p.global_position + Vector2(0, -13)
+	var space: PhysicsDirectSpaceState2D = p.get_world_2d().direct_space_state
+	var inner := rect.grow(-1.0)
+	var near := from.clamp(inner.position, inner.end)
+	# The wall's nearest point, then the top and bottom of its near face.
+	var aims := [near, Vector2(near.x, inner.position.y), Vector2(near.x, inner.end.y)]
+	for to in aims:
+		var q := PhysicsRayQueryParameters2D.create(from, to, Layers.WORLD, [wall.get_rid()])
+		if space.intersect_ray(q).is_empty():
+			return true
+	return false
 
 
 ## Hit spark in the sword style's colour at the slash (visual only).
