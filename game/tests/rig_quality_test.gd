@@ -9,7 +9,9 @@ extends SceneTree
 ##   - head box: IX's helmet drawn bare (no fins, horns, crown or antenna) against the
 ##     design sheet's head box, per armor, at sprite scale (width, height within
 ##     HEAD_TOL, its centre from the shoulders within HEAD_AT); the shipped head part is
-##     that head; SABLE's and ECHO's head boxes as recorded;
+##     that head; the same box in the shipped atlas (head.helmet_rect: size, inside the
+##     head part, its edges on drawn texels); SABLE's and ECHO's head boxes as recorded;
+##   - head scale: the head part is drawn at its own size in every frame (scale 1);
 ##   - muzzle: IX's buster muzzle per frame within SPAWN_TOL of master's (60af2a7) spawn
 ##     line, recorded in MASTER_MUZZLE;
 ##   - joints: limb joints (elbows, knees) open less than GAP_TOL in every frame;
@@ -33,6 +35,7 @@ const HEAD_TOL := 0.03
 const HEAD_AT := 0.5
 const SPAWN_TOL := 2.0
 const GAP_TOL := 0.8
+const HEAD_SCALE_TOL := 0.01
 ## IX's planted-foot test: an IK ankle target this close to anims.gd ANKLE_Y.
 const PLANTED_EPS := 0.05
 ## The design sheet's head boxes (refs/sheet6.png, measured without fins; head_box in
@@ -62,10 +65,10 @@ const MASTER_MUZZLE := {
 	"ultimate": {0: Vector2(8.600, -27.450), 1: Vector2(8.600, -27.300), 2: Vector2(8.600, -27.100), 3: Vector2(8.600, -26.950), 4: Vector2(8.600, -27.100), 5: Vector2(8.600, -27.300), 6: Vector2(11.350, -28.200), 7: Vector2(11.000, -28.350), 8: Vector2(10.950, -27.800), 9: Vector2(10.950, -28.000), 10: Vector2(10.950, -28.450), 11: Vector2(10.950, -28.700), 12: Vector2(10.950, -28.450), 13: Vector2(10.950, -28.000), 14: Vector2(10.950, -27.800), 15: Vector2(10.950, -28.000), 16: Vector2(10.950, -28.450), 17: Vector2(10.950, -28.700), 18: Vector2(10.950, -28.450), 19: Vector2(10.950, -28.000), 20: Vector2(10.300, -27.400), 21: Vector2(9.950, -28.750), 22: Vector2(9.650, -28.850), 23: Vector2(9.650, -29.100), 24: Vector2(9.650, -28.600), 25: Vector2(9.650, -28.850), 26: Vector2(11.350, -26.950), 27: Vector2(10.300, -27.650), 28: Vector2(11.850, -22.800), 29: Vector2(12.600, -17.900), 30: Vector2(13.200, -27.400), 31: Vector2(13.050, -27.600), 32: Vector2(12.600, -28.900), 33: Vector2(9.600, -27.800), 34: Vector2(9.750, -27.600), 35: Vector2(10.650, -29.000), 38: Vector2(10.450, -28.950), 39: Vector2(10.450, -28.550), 40: Vector2(12.100, -28.850), 44: Vector2(11.350, -26.950), 45: Vector2(12.850, -27.400), 46: Vector2(9.000, -26.450), 47: Vector2(9.950, -27.500)},
 }
 ## Checks: per variant one per animation on the floor (26 with the ground slashes, 21
-## without: 5 IX armors and ECHO without, IX Brave and SABLE with), one each for joints
-## and full_rect; per IX armor one head box and one muzzle; SABLE's and ECHO's head;
-## one rig loaded per character.
-const EXPECTED_CHECKS := (5 * 21 + 21 + 2 * 26) + 8 * 2 + 6 * 2 + 2 + 3
+## without: 5 IX armors and ECHO without, IX Brave and SABLE with), one each for joints,
+## full_rect and the head's scale; per IX armor one head box, one helmet in the atlas
+## and one muzzle; SABLE's and ECHO's head; one rig loaded per character.
+const EXPECTED_CHECKS := (5 * 21 + 21 + 2 * 26) + 8 * 3 + 6 * 3 + 2 + 3
 
 var _pass := 0
 var _fail := 0
@@ -90,8 +93,10 @@ func _run_all() -> void:
 			test_floor(id, v, rig, entry, texels)
 			test_joints(id, v, entry)
 			test_full_rect(id, v, entry, img)
+			test_head_scale(id, v, rig, entry)
 			if id == "ix":
 				test_head_box(v, entry)
+				test_helmet_atlas(v, entry, img)
 				test_muzzle(v, rig, entry)
 			else:
 				test_recorded_head(id, v, entry)
@@ -201,6 +206,60 @@ func test_head_box(v: String, entry: Dictionary) -> void:
 			"IX %s head %.2f x %.2f against the sheet's %.2f x %.2f (%+.1f%%, %+.1f%%), centre %.2f off; shipped head %dx%d, drawn %dx%d"
 			% [v, m.drawn.size.x, m.drawn.size.y, sheet[0], sheet[1], dw * 100.0, dh * 100.0, dc, full[2], full[3],
 			used.size.x, used.size.y])
+
+
+## The head part keeps its drawn size (the size the head box measures): in every frame
+## its scale is 1 within HEAD_SCALE_TOL.
+func test_head_scale(id: String, v: String, rig: Dictionary, entry: Dictionary) -> void:
+	var hi := -1
+	for i in entry.parts.size():
+		if String(entry.parts[i].name) == "head":
+			hi = i
+	var worst := 0.0
+	var at := -1
+	var rest := 1.0
+	if hi >= 0:
+		for f in entry.frames.size():
+			var t = entry.frames[f][hi]
+			if t == null:
+				continue
+			var d := absf(float(t[3]) - rest)
+			if d > worst:
+				worst = d
+				at = f
+	_check(hi >= 0 and worst <= HEAD_SCALE_TOL and rig.anims.has("idle"), "%s %s head part drawn at scale %.0f in every frame (worst off %.3f at frame %d)"
+			% [id, v, rest, worst, at])
+
+
+## The bare helmet the head box measures (rig.json head.helmet_rect) on the shipped atlas:
+## its size against the sheet's head box (HEAD_TOL), inside the head part's rect, and
+## its four edges on drawn helmet texels (a box bigger than the drawn helmet would have
+## an edge in the clear).
+func test_helmet_atlas(v: String, entry: Dictionary, img: Image) -> void:
+	var head: Dictionary = entry.get("head", {})
+	var ok := head.has("helmet_rect")
+	var msg := "missing"
+	if ok:
+		var hr := _rect(head.helmet_rect)
+		var k := float(entry.density)
+		var sheet: Array = SHEET_HEAD[v]
+		var dw: float = hr.size.x / k / float(sheet[0]) - 1.0
+		var dh: float = hr.size.y / k / float(sheet[1]) - 1.0
+		var inside := false
+		for p in entry.parts:
+			if String(p.name) == "head":
+				inside = _rect(p.rect).encloses(hr)
+		var edges := [0, 0, 0, 0]
+		for x in range(hr.position.x, hr.end.x):
+			edges[0] += 1 if img.get_pixel(x, hr.position.y).a > 0.5 else 0
+			edges[1] += 1 if img.get_pixel(x, hr.end.y - 1).a > 0.5 else 0
+		for y in range(hr.position.y, hr.end.y):
+			edges[2] += 1 if img.get_pixel(hr.position.x, y).a > 0.5 else 0
+			edges[3] += 1 if img.get_pixel(hr.end.x - 1, y).a > 0.5 else 0
+		ok = absf(dw) <= HEAD_TOL and absf(dh) <= HEAD_TOL and inside and edges.min() > 0
+		msg = "%.2f x %.2f against the sheet's %.2f x %.2f (%+.1f%%, %+.1f%%), in the head part %s, drawn texels on the edges (top, bottom, left, right) %s" \
+				% [hr.size.x / k, hr.size.y / k, sheet[0], sheet[1], dw * 100.0, dh * 100.0, str(inside), str(edges)]
+	_check(ok, "IX %s helmet in the atlas: %s" % [v, msg])
 
 
 func test_recorded_head(id: String, v: String, entry: Dictionary) -> void:

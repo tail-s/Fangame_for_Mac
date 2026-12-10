@@ -68,11 +68,19 @@ extends SceneTree
 ##     head.rect       atlas crop for the HUD face badge (only head texels inside): the
 ##                     model's face window (cutout_model.gd face_rect) moved to hold the
 ##                     whole head part where it fits (_badge_window)
+##     head.full_rect  atlas rect of every texel of the head part (fins, crown tips)
+##     head.full_extras, head.full_box   pieces worn on the head that are parts of their
+##                     own (Ranger's antenna): their atlas rect and rest offset from
+##                     full_rect's corner, and the box of the head with all of them
+##     head.helmet_rect  IX only: atlas rect of the bare helmet (no fins, horns, crown,
+##                     antenna), the box the design sheet's head box is measured as
 ## Animations named "<base>_shoot" are the shooting stances, "slash*" and
 ## "crouch_slash" play by swing progress (tools/sprites/anims.gd).
 ##   extras.<name>     {file, cell, origin, frames, density}: frame strips
 
 const CutoutModel = preload("res://tools/sprites/cutout_model.gd")
+const IxHead = preload("res://tools/sprites/figures/ix_head.gd")
+const Heads = preload("res://tools/sprites/trace/heads.gd")
 
 ## Limb parts whose far joint goes into rig.json as "tip".
 const BONE_TIPS := ["n_upper", "n_fore", "f_upper", "f_fore", "n_thigh", "f_thigh", "n_boot", "f_boot"]
@@ -195,6 +203,20 @@ func _export(id: String, model) -> bool:
 	return true
 
 
+## IX's helmet drawn bare (no fins, horns, crown or antenna) where the drawing's head
+## part has it: its opaque box on the part's canvas (what the design sheet's head box
+## measures, tools/sprites/trace/heads.gd); an empty rect for a drawing without a
+## head_box (SABLE, ECHO).
+static func _bare_helmet(model, v: String, size: Vector2i) -> Rect2i:
+	var d: Dictionary = model.data(v)
+	if not (d.has("head_box") and d.has("head_at")):
+		return Rect2i()
+	var hb: Array = d.head_box
+	var img: Image = IxHead.render(v, float(d.density), size, Rect2(hb[0], hb[1], hb[2], hb[3]),
+			Vector2(d.head_at[0], d.head_at[1]), Color("070a1a"), true).head
+	return Heads.opaque_rect(img)
+
+
 ## Animations that play one after the other (settle() eases accessories along them).
 const PLAY_ORDERS := [["knockback", "down", "getup", "idle"], ["down_wall", "getup", "idle"], ["idle", "crouch", "idle"],
 		["hurt", "idle"]]
@@ -294,6 +316,10 @@ func _export_variant(model, v: String, frames: Array, anims: Dictionary) -> Dict
 			var full_at: Vector2i = at + (used.position - e.cell.position)
 			head = {"rect": [face_at.x, face_at.y, face.size.x, face.size.y],
 					"full_rect": [full_at.x, full_at.y, used.size.x, used.size.y]}
+			var bare := _bare_helmet(model, v, (e.img as Image).get_size())
+			if bare.size.x > 0:
+				var bare_at: Vector2i = at + (bare.position - e.cell.position)
+				head["helmet_rect"] = [bare_at.x, bare_at.y, bare.size.x, bare.size.y]
 	# Pieces worn on the head that are parts of their own (Ranger's antenna): where each
 	# sits at rest from full_rect's corner (atlas texels, both drawn on the same canvas),
 	# and the box of the head with all of them ("full_box", from the same corner).
