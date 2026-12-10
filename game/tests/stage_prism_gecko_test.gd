@@ -64,7 +64,8 @@ func _run() -> void:
 		if a.begins_with("--only="):
 			only = a.trim_prefix("--only=").split(",")
 	var tests := ["test_contents", "test_vault_keys", "test_vault_non_keys", "test_vault_echo_crawl",
-			"test_shortcut_gate", "test_brave_1_replay", "test_alcove_replay", "test_bridge_replay"]
+			"test_shortcut_gate", "test_brave_1_replay", "test_alcove_replay", "test_bridge_replay",
+			"test_oneway_drop_model"]
 	var ran := 0
 	for t in tests:
 		if not only.is_empty() and only.filter(func(w): return t.contains(w)).is_empty():
@@ -599,6 +600,49 @@ func _hop(lv, p, to: Vector2i) -> bool:
 			best = maxf(best, x)
 			await physics_frame
 	return p.is_on_floor() and absf(p.global_position.y - feet_y) < 6.0 and p.hp > 0
+
+
+# --- validator fix: a one-way floor under a launch ------------------------------------------------
+## The sump lid is a one-way catwalk wall to wall. Before the pilot's fix the planner let a
+## launch's own cells "walk off" downward THROUGH the one-way under them (a jump that falls
+## through the catwalk, which the real body never does), and the replay's drop step only
+## waited for the floor to go (crumble) instead of pressing Down + jump on a one-way.
+## Fixture: a catwalk spanning a closed room, the goal on the floor below it.
+const ONEWAY_FIXTURE := """; @format 2
+####################
+#..................#
+#..................#
+#..................#
+#..P...............#
+#------------------#
+#..................#
+#..................#
+#.........G........#
+####################"""
+
+
+func test_oneway_drop_model() -> void:
+	var path := "user://prism_gecko_oneway_fixture.txt"
+	var f := FileAccess.open(path, FileAccess.WRITE)
+	f.store_string(ONEWAY_FIXTURE + "\n")
+	f.close()
+	var metrics: Dictionary = JSON.parse_string(FileAccess.get_file_as_string("res://tools/level_metrics.json"))
+	var m = LevelMap.load_file(path)
+	var ck = Checks.new(m, metrics, Physics.new(metrics), {"tree": self})
+	var res: Dictionary = ck.solve(Config.min_with([]), {}, [Vector2i(3, 4)], {"persist_open": false})
+	var tn: int = res.planner.node_touching(res, [Vector2i(10, 8)], true)
+	var route: Array = res.planner.route(res, tn) if tn >= 0 else []
+	var down := route.filter(func(e): return e.has("from") and e.has("to") and e.from.y == 4 and e.to.y > 5)
+	_check(not route.is_empty() and not down.is_empty() and down.all(func(e): return e.kind == "drop"),
+			"one-way: BASIC_MIN leaves the catwalk only by dropping through it (%s)" % ", ".join(down.map(func(e): return "%s %s->%s" % [e.kind, e.from, e.to])))
+	var rp = Replay.new()
+	rp.setup(self, path, "", {}, ["ix"], "neutral", Vector2(3 * 16 + 8, 5 * 16), ck.state_planner({}))
+	var r: Dictionary = await rp.run(route, [Vector2i(10, 8)])
+	rp.teardown()
+	await _frames(2)
+	_check(r.ok, "one-way: the replay drops IX through the catwalk (Down + jump) to the goal below%s" % (("; " + "; ".join(r.log)) if not r.ok else ""))
+	DirAccess.remove_absolute(ProjectSettings.globalize_path(path))
+	_done += 1
 
 
 # --- captures (windowed, not a test) ----------------------------------------------------------------

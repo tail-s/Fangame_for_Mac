@@ -1000,6 +1000,11 @@ func flood(l: Dictionary, pr: Dictionary, trace := false) -> Dictionary:
 					ny = y - 1 if phase == RISE else y + 1
 					if ny < 0 or ny >= H:
 						continue
+					# A body standing on a floor (a launch's own cell, walked off sideways)
+					# never falls through it: a one-way or a hologram under the feet holds it
+					# unless this launch drops through (thru, already excluded from is_stand).
+					if phase == FALL and is_stand:
+						continue
 					if lift_hold and phase == FALL:
 						continue
 				var nx: int = x + dxs

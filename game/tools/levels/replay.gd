@@ -646,6 +646,16 @@ func run(route: Array, goal_cells: Array) -> Dictionary:
 func _drop_to(to: Vector2i, variant: String, mode: int) -> bool:
 	# Stand still until the crumble under the feet falls (or press down + jump on a
 	# one-way platform), then steer to the landing.
+	# On a one-way catwalk the floor never goes by itself: Down + jump (player.gd E5).
+	if p.is_on_floor() and lv.has_method("drop_through") \
+			and not lv.one_ways.filter(func(w): return w.carries(p.global_position - lv.global_position, 6.0)).is_empty():
+		p.in_dir = 0
+		p.in_down = true
+		await _press_jump()
+		for k in 4:
+			await _frame()
+		p.in_jump = false
+		p.in_down = false
 	for i in 90:
 		if not p.is_on_floor():
 			break
