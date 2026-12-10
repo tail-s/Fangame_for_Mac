@@ -277,7 +277,8 @@ func test_rigs() -> void:
 			"armor swap changes the rig's atlas, parts and muzzle together (%d -> %d parts)"
 			% [neutral_parts, vis._parts.size()])
 	vis.queue_free()
-	# Frame sheets still work for characters without a rig.
+	# ECLIPSE is a part rig now too (its boss poses it, eclipse_rig_test.gd): the
+	# visual loads it in rig mode; its old frame sheet still reads through sheet().
 	var sheet: Dictionary = SpriteVisual.sheet("eclipse")
 	var old = SpriteVisual.new()
 	old.player = PreviewPuppet.new()
@@ -285,9 +286,9 @@ func test_rigs() -> void:
 	root.add_child(old)
 	await process_frame
 	await process_frame
-	_check(SpriteVisual.rig("eclipse").is_empty() and sheet.meta.layers.size() == 2 and old._rig.get_child_count() >= 2
-			and old.shoulder_right().is_finite() and old.pose_frame(3) == 0,
-			"characters without a rig (ECLIPSE) still load and draw their frame sheets")
+	_check(not SpriteVisual.rig("eclipse").is_empty() and sheet.meta.layers.size() == 2
+			and old.shoulder_right().is_finite() and old.pose_frame(3) > 0,
+			"ECLIPSE loads as a part rig; its old frame sheet still reads")
 	old.queue_free()
 	await process_frame
 

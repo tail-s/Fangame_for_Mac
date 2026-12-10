@@ -17,10 +17,11 @@ extends "res://scripts/enemies/boss_base.gd"
 ## Moves kinematically inside `arena`; the body centre sits H px above the feet.
 
 const WeaponShot = preload("res://scripts/combat/weapon_shot.gd")
-## Baked pixel-art sheets (tools/sprites/eclipse_model.gd -> art/characters/eclipse/).
+## Its part rig (art/characters/eclipse/rig.json) is read through SpriteVisual's rig
+## loader and posed by this script (see "drawing" below).
 const SpriteVisual = preload("res://scripts/player/sprite_visual.gd")
 ## The enemy CanvasGroup shader (pixel_shade) leaves pixels at this alpha as they
-## are: the baked sprites already carry their own outline and shading.
+## are: the rig's art already carries its own outline and shading.
 const SPRITE_ALPHA := 0.98
 
 enum S { INTRO, IDLE, RUN_GUN, DASH_JUMP, WALL_CLIMB, CHARGE, MIRROR_RUSH }
@@ -86,7 +87,7 @@ var _adapt_fx := 0.0
 var _break_fx := 0.0
 var _release_fx := 0.0
 var _death_t0 := -1.0
-# sprite state (visual only): animation, sheet frame, buster arm shown, drawn facing
+# sprite state (visual only): animation, rig frame, buster arm shown, drawn facing
 var _anim := "idle"
 var _anim_t0 := 0.0
 var _frame := 0
@@ -142,6 +143,7 @@ func contact_heavy() -> bool:
 
 
 func _boss_ready() -> void:
+	_build_visual()
 	_intro_total = intro_time
 	_clamp()
 	facing = -1.0 if position.x > arena.get_center().x else 1.0
@@ -578,8 +580,84 @@ func _weapon_color(id: String) -> Color:
 
 
 # --- drawing ------------------------------------------------------------------------
+#
+# The body is ECLIPSE's part rig (art/characters/eclipse/rig.json, written by
+# tools/export_rigs.gd from tools/sprites/figures/eclipse_figure.gd), posed here like
+# the heroes' rigs: one Sprite2D per part in a CanvasGroup (_body) flipped for the
+# facing and scaled to 1 / density, so the figure is composed first and then tinted
+# (hit flash) and faded as one image. The group's shader puts every solid texel at
+# SPRITE_ALPHA: the enemy layer's pixel_shade leaves the pre-shaded art alone (no
+# second outline where parts overlap). Afterimages are more groups behind it
+# (_ghosts), flat-tinted; the muzzle flash, the charge and the learning barrier are
+# drawn in front of it (_front). The corona and the telegraphs stay behind, in this
+# node's own _draw.
+
+## Shader of the body and afterimage groups: tint (hit flash / afterimage colour),
+## fade, and the pre-shaded alpha for solid texels (soft edges and faded bodies stay
+## translucent, which pixel_shade passes through as they are).
+const BODY_SHADER := """shader_type canvas_item;
+render_mode unshaded;
+
+uniform sampler2D screen_texture : hint_screen_texture, repeat_disable, filter_nearest;
+uniform vec4 tint : source_color = vec4(1.0);
+uniform float amount : hint_range(0.0, 1.0) = 0.0;
+uniform float fade : hint_range(0.0, 1.0) = 1.0;
+uniform float solid_alpha = 0.98;
+
+void fragment() {
+	vec4 c = textureLod(screen_texture, SCREEN_UV, 0.0);
+	if (c.a > 0.0001) {
+		c.rgb /= c.a;
+	}
+	c.rgb = mix(c.rgb, tint.rgb, amount);
+	float a = c.a * fade;
+	if (fade >= 0.8) {
+		a = c.a >= 0.5 ? solid_alpha : c.a * 0.98;
+	}
+	COLOR = vec4(c.rgb, a);
+}
+"""
+const GHOSTS := 5
+
+static var _body_shader: Shader
+
+var _body: CanvasGroup
+var _ghosts: Array[CanvasGroup] = []
+var _front: Node2D
+## Opacity of this frame's body (intro, death blink), for the effects drawn in front.
+var _alpha := 1.0
+
+
+## The rig groups (body, afterimages) and the front layer. Called from _boss_ready.
+func _build_visual() -> void:
+	if _body_shader == null:
+		_body_shader = Shader.new()
+		_body_shader.code = BODY_SHADER
+	for i in GHOSTS:
+		var g := _group()
+		g.visible = false
+		_ghosts.append(g)
+	_body = _group()
+	_front = Node2D.new()
+	_front.draw.connect(_draw_front)
+	add_child(_front)
+
+
+func _group() -> CanvasGroup:
+	var g := CanvasGroup.new()
+	var mat := ShaderMaterial.new()
+	mat.shader = _body_shader
+	mat.set_shader_parameter("solid_alpha", SPRITE_ALPHA)
+	g.material = mat
+	g.set_meta("variant", "")
+	g.set_meta("aim", false)
+	add_child(g)
+	return g
+
 
 func _boss_draw(white: bool) -> void:
+	if _body == null:
+		return
 	_pick_pose()
 	var alpha := 1.0
 	if state == S.INTRO:
@@ -590,6 +668,7 @@ func _boss_draw(white: bool) -> void:
 				Color(C_VISOR, 0.25 * (1.0 - alpha)))
 	if _death_t0 >= 0.0 and int(t * 20.0) % 3 == 0:
 		alpha = 0.4
+	_alpha = alpha
 
 	# Telegraphs behind the body.
 	if state == S.MIRROR_RUSH and _step == 0 and int(t * 16.0) % 2 == 0:
@@ -611,28 +690,37 @@ func _boss_draw(white: bool) -> void:
 		draw_arc(Vector2(0, -3), 18.5, 0.0, TAU, 28, Color(C_VISOR, (0.3 + 0.2 * sin(t * 9.0)) * alpha), 1.0)
 
 	# Afterimages: flat-tinted silhouettes of the frames it just passed through.
-	for i in _trail.size():
+	for i in _ghosts.size():
+		var g := _ghosts[i]
+		g.visible = i < _trail.size()
+		if not g.visible:
+			continue
 		var e: Array = _trail[i]
-		_draw_body(e[0] - position, e[1], Color(C_VISOR if phase2 else C_TRIM, (0.35 - i * 0.06) * alpha),
-				1.0, e[2], e[3])
+		_pose_group(g, e[0] - position, e[1], e[2], e[3])
+		_shade_group(g, Color(C_VISOR if phase2 else C_TRIM), 1.0, (0.35 - i * 0.06) * alpha)
 
-	var flat := Color(0, 0, 0, 0)
-	if white:
-		flat = Color.WHITE
-	_draw_body(Vector2.ZERO, _vf, flat, alpha)
-	_draw_muzzle(alpha)
+	# The body; on hit-flash frames a white silhouette ("reduce flashes": dimmed by
+	# boss_base through self_modulate, which the groups do not inherit).
+	_pose_group(_body, Vector2.ZERO, _vf, _frame, _aim)
+	_shade_group(_body, Color.WHITE, 1.0 if white else 0.0, alpha * self_modulate.a)
+	_front.queue_redraw()
 
+
+## Muzzle flash, charge, learning barrier and dash dust, over the body.
+func _draw_front() -> void:
+	_draw_muzzle(_alpha)
 	_draw_charge()
 	_draw_learning()
 	if grounded and _is_dashing() and int(t * 20.0) % 2 == 0:
 		for i in 3:
-			draw_circle(Vector2(-facing * (9.0 + i * 4.0), H - 2.0 - i), 1.5 - i * 0.3, Color(C_TRIM, 0.5 - i * 0.15))
+			_front.draw_circle(Vector2(-facing * (9.0 + i * 4.0), H - 2.0 - i), 1.5 - i * 0.3,
+					Color(C_TRIM, 0.5 - i * 0.15))
 
 
-## Picks the sheet animation for the current state (same names as the player's
-## sprites), its frame, whether the buster arm is out and the drawn facing.
+## Picks the rig animation for the current state (same names as the player's), its
+## frame, whether the buster arm is out and the drawn facing.
 func _pick_pose() -> void:
-	var meta: Dictionary = SpriteVisual.sheet("eclipse").meta
+	var anims: Dictionary = SpriteVisual.rig("eclipse").anims
 	var a := "idle"
 	_vf = facing
 	var crouch := (state == S.DASH_JUMP and _step == 0) or (state == S.MIRROR_RUSH and _step == 0)
@@ -663,7 +751,7 @@ func _pick_pose() -> void:
 	if a != _anim:
 		_anim = a
 		_anim_t0 = t
-	var info: Dictionary = meta.anims[_anim]
+	var info: Dictionary = anims[_anim]
 	var frames: Array = info.frames
 	var i := int((t - _anim_t0) * float(info.fps))
 	i = i % frames.size() if info.loop else mini(i, frames.size() - 1)
@@ -680,40 +768,123 @@ func _air_anim() -> String:
 	return "fall"
 
 
-## One body sprite. `off` is relative to the body centre, `f` the facing;
-## `flat` (alpha > 0) draws the white silhouette row tinted with that colour.
-## frame < 0 uses the current pose.
-func _draw_body(off: Vector2, f: float, flat := Color(0, 0, 0, 0), alpha := 1.0, frame := -1,
-		aim := false) -> void:
-	var art := SpriteVisual.sheet("eclipse")
-	var meta: Dictionary = art.meta
-	if frame < 0:
-		frame = _frame
-		aim = _aim
-	var cw: float = meta.cell[0]
-	var ch: float = meta.cell[1]
-	var row := "flat" if flat.a > 0.0 else ("limit" if phase2 else "eclipse")
-	var vi := maxi((meta.variants as Array).find(row), 0)
-	var col: Color
-	if flat.a > 0.0:
-		col = Color(flat, flat.a * alpha)
-	else:
-		# Opaque sprites sit exactly at SPRITE_ALPHA; fading ones stay translucent.
-		var a := SPRITE_ALPHA * alpha
-		col = Color(1, 1, 1, SPRITE_ALPHA if a >= 0.8 else a)
-	var tex: Texture2D = art.tex["aim" if aim else "full"]
-	draw_set_transform((off + Vector2(0, H)).round(), 0.0, Vector2(f, 1.0))
-	draw_texture_rect_region(tex, Rect2(-float(meta.origin[0]), -float(meta.origin[1]), cw, ch),
-			Rect2(frame * cw, vi * ch, cw, ch), col)
-	draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
+## Rig variant drawn: the limiter release runs trim, eyes and core hot.
+func _variant() -> String:
+	return "limit" if phase2 else "eclipse"
 
 
-## Buster tip of the current frame (local, facing applied).
+## Poses group `g` in frame `frame` at `off` (from the body centre) facing `f`, the
+## buster arm out if `aim`: the frame's part transforms, and with the arm out the near
+## arm swapped for the rig's buster arm at the frame's shoulder.
+func _pose_group(g: CanvasGroup, off: Vector2, f: float, frame: int, aim: bool) -> void:
+	var v := _variant()
+	var r: Dictionary = SpriteVisual.rig("eclipse").rigs[v]
+	var k := float(r.density)
+	if String(g.get_meta("variant")) != v:
+		_fill_group(g, v, r)
+	if bool(g.get_meta("aim")) != aim:
+		g.set_meta("aim", aim)
+		_order_group(g, r, aim)
+	g.position = off + Vector2(0, H)
+	g.scale = Vector2(f, 1.0) / k
+	var row: Array = r.frames[frame]
+	var sh: Array = r.shoulder[frame]
+	var arm: Dictionary = r.arm
+	var posed := {}
+	for ap in arm.parts:
+		posed[String(ap.name)] = ap
+	var parts: Array = r.parts
+	for i in parts.size():
+		var d: Dictionary = parts[i]
+		var s: Sprite2D = g.get_meta("parts")[i]
+		var name := String(d.name)
+		var weapon := String(d.layer) == "weapon"
+		s.visible = (aim or not weapon) and not (aim and String(d.layer) == "near_arm" and not posed.has(name)
+				and not (arm.keep as Array).has(name))
+		if not s.visible:
+			continue
+		if aim and posed.has(name):
+			var ap: Dictionary = posed[name]
+			s.position = Vector2(float(sh[0]) + float(ap.x), float(sh[1]) + float(ap.y)) * k
+			s.rotation = float(ap.rot)
+			s.scale = Vector2.ONE
+		else:
+			var e: Array = row[i]
+			s.position = Vector2(e[0], e[1]) * k
+			s.rotation = float(e[2])
+			s.scale = Vector2.ONE * float(e[3])
+
+
+## The group's sprites for rig variant `v`: one per part, in rig.json order (the
+## sprite of part i is kept in the "parts" meta, since _order_group moves them). Both
+## variants are the same drawing in other colours: a switch only swaps the atlas and
+## the rects.
+func _fill_group(g: CanvasGroup, v: String, r: Dictionary) -> void:
+	g.set_meta("variant", v)
+	var tex := SpriteVisual.rig_atlas("eclipse", v)
+	var parts: Array = r.parts
+	var list: Array = g.get_meta("parts", [])
+	while list.size() < parts.size():
+		var s := Sprite2D.new()
+		s.centered = false
+		s.region_enabled = true
+		g.add_child(s)
+		list.append(s)
+	while list.size() > parts.size():
+		var extra: Sprite2D = list.pop_back()
+		extra.queue_free()
+	for i in parts.size():
+		var d: Dictionary = parts[i]
+		var s: Sprite2D = list[i]
+		s.texture = tex
+		s.region_rect = Rect2(d.rect[0], d.rect[1], d.rect[2], d.rect[3])
+		s.offset = -Vector2(d.pivot[0], d.pivot[1])
+	g.set_meta("parts", list)
+	g.texture_filter = SpriteVisual.texel_filter(float(r.density))
+	_order_group(g, r, bool(g.get_meta("aim")))
+
+
+## Draw order: rig.json order, and with the buster arm out its parts in the arm's own
+## order in the slot of the first of them (the pauldron, kept, stays over them).
+func _order_group(g: CanvasGroup, r: Dictionary, aim: bool) -> void:
+	if not g.has_meta("parts"):
+		return
+	var list: Array = g.get_meta("parts")
+	var parts: Array = r.parts
+	var index := {}
+	for i in parts.size():
+		index[String(parts[i].name)] = i
+	var arm_idx := []
+	if aim:
+		for ap in r.arm.parts:
+			if index.has(String(ap.name)):
+				arm_idx.append(int(index[String(ap.name)]))
+	var slot := -1
+	for i in parts.size():
+		if arm_idx.has(i):
+			slot = i
+			break
+	var order := []
+	for i in parts.size():
+		if i == slot:
+			order.append_array(arm_idx)
+		if not arm_idx.has(i):
+			order.append(i)
+	for n in order.size():
+		g.move_child(list[order[n]], n)
+
+
+func _shade_group(g: CanvasGroup, tint: Color, amount: float, fade: float) -> void:
+	var mat := g.material as ShaderMaterial
+	mat.set_shader_parameter("tint", tint)
+	mat.set_shader_parameter("amount", amount)
+	mat.set_shader_parameter("fade", clampf(fade, 0.0, 1.0))
+
+
+## Buster tip of the current frame (local, facing applied): the rig's muzzle table.
 func _tip() -> Vector2:
-	var meta: Dictionary = SpriteVisual.sheet("eclipse").meta
-	var sh: Array = meta.shoulder[_frame]
-	var tip: Array = meta.extras.buster.tip
-	return Vector2((float(sh[0]) + float(tip[0])) * _vf, float(sh[1]) + float(tip[1]) + H)
+	var at: Array = SpriteVisual.rig("eclipse").rigs[_variant()].muzzle[_frame]
+	return Vector2(float(at[0]) * _vf, float(at[1]) + H)
 
 
 ## Muzzle flash after a shot, and a glint before each tap shot.
@@ -722,10 +893,10 @@ func _draw_muzzle(alpha: float) -> void:
 		return
 	var m := _tip() + Vector2(_vf, 0.0)
 	if _muzzle_fx > 0.0:
-		draw_circle(m, 4.0, Color(C_VISOR, 0.5 * alpha))
-		draw_circle(m, 2.5, Color(C_HOT, alpha))
+		_front.draw_circle(m, 4.0, Color(C_VISOR, 0.5 * alpha))
+		_front.draw_circle(m, 2.5, Color(C_HOT, alpha))
 	elif state == S.RUN_GUN and _shots_left > 0 and _shot_timer < 0.14 and int(t * 30.0) % 2 == 0:
-		draw_circle(m, 2.0, Color(C_VISOR, alpha))
+		_front.draw_circle(m, 2.0, Color(C_VISOR, alpha))
 
 
 func _draw_charge() -> void:
@@ -739,11 +910,11 @@ func _draw_charge() -> void:
 		var ang := t * 9.0 + i * TAU / 8.0
 		var r := 22.0 - 12.0 * fmod(t * 2.5 + i * 0.125, 1.0)
 		var at := Vector2(cos(ang), sin(ang)) * r
-		draw_line(at, at - at.normalized() * 4.0, Color(c, 0.8), 1.0)
-	draw_circle(m, 2.0 + 6.0 * k, Color(C_VISOR, 0.35 + 0.3 * k))
-	draw_circle(m, 1.0 + 3.0 * k, C_HOT)
+		_front.draw_line(at, at - at.normalized() * 4.0, Color(c, 0.8), 1.0)
+	_front.draw_circle(m, 2.0 + 6.0 * k, Color(C_VISOR, 0.35 + 0.3 * k))
+	_front.draw_circle(m, 1.0 + 3.0 * k, C_HOT)
 	if k > 0.5:
-		draw_arc(Vector2.ZERO, 15.0 + sin(t * 30.0) * 2.0, 0.0, TAU, 24, Color(c, k), 1.0)
+		_front.draw_arc(Vector2.ZERO, 15.0 + sin(t * 30.0) * 2.0, 0.0, TAU, 24, Color(c, k), 1.0)
 
 
 func _draw_learning() -> void:
@@ -754,15 +925,15 @@ func _draw_learning() -> void:
 		for i in 7:
 			var ang := TAU * i / 6.0 + t * 0.8
 			pts.append(Vector2(cos(ang), sin(ang)) * 18.0)
-		draw_polyline(pts, Color(c, pulse), 1.0)
-		draw_string(ThemeDB.fallback_font, Vector2(-12, -25), "ADAPT", HORIZONTAL_ALIGNMENT_LEFT, -1, 7,
+		_front.draw_polyline(pts, Color(c, pulse), 1.0)
+		_front.draw_string(ThemeDB.fallback_font, Vector2(-12, -25), "ADAPT", HORIZONTAL_ALIGNMENT_LEFT, -1, 7,
 				Color(c, 0.6 + 0.4 * sin(t * 10.0)))
 	if _adapt_fx > 0.0:
 		var k := 1.0 - _adapt_fx / 0.6
-		draw_arc(Vector2.ZERO, 10.0 + 18.0 * k, 0.0, TAU, 6, Color(C_HOT, 1.0 - k), 2.0)
+		_front.draw_arc(Vector2.ZERO, 10.0 + 18.0 * k, 0.0, TAU, 6, Color(C_HOT, 1.0 - k), 2.0)
 	if _break_fx > 0.0:
 		var k := 1.0 - _break_fx / 0.45
 		for i in 6:
 			var ang := TAU * i / 6.0 + 0.4
 			var at := Vector2(cos(ang), sin(ang)) * (18.0 + 14.0 * k)
-			draw_line(at, at + Vector2(cos(ang + 1.2), sin(ang + 1.2)) * 4.0, Color(C_HOT, 1.0 - k), 1.0)
+			_front.draw_line(at, at + Vector2(cos(ang + 1.2), sin(ang + 1.2)) * 4.0, Color(C_HOT, 1.0 - k), 1.0)

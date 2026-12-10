@@ -1,5 +1,6 @@
 extends SceneTree
-## Exports the part rigs of IX, SABLE and ECHO into res://art/characters/<id>/:
+## Exports the part rigs of IX, SABLE, ECHO and the hidden boss ECLIPSE into
+## res://art/characters/<id>/:
 ##   rig.json             the parts of every variant and where each sits in each frame
 ##   parts_<variant>.png  the variant's parts, each cropped to its opaque box
 ##   <strip>.png          small frame strips (ECHO's crawler form)
@@ -20,6 +21,8 @@ extends SceneTree
 ##
 ## Art sources of the shipped rigs (all in tools/sprites/art/, the default):
 ##   SABLE, ECHO  their density-6 drawings (tools/build_figures.gd)
+##   ECLIPSE      its density-8 drawings, phase 1 and limiter release (tools/build_figures.gd);
+##                the boss poses them itself (scripts/enemies/eclipse.gd)
 ##   IX           the six HD armor drawings traced from the design sheet, about 6.8 to
 ##                8.4 texels per unit, with IX's own heads
 ##                (tools/sprites/trace/build_ix.gd, heads by tools/sprites/figures/ix_head.gd)
@@ -132,6 +135,7 @@ func _init() -> void:
 		"ix": preload("res://tools/sprites/ix_cutout_model.gd").new(),
 		"sable": preload("res://tools/sprites/sable_cutout_model.gd").new(),
 		"echo": preload("res://tools/sprites/echo_cutout_model.gd").new(),
+		"eclipse": preload("res://tools/sprites/eclipse_cutout_model.gd").new(),
 	}
 	for id in art_for:
 		if not models.has(id):
