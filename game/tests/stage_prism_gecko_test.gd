@@ -53,6 +53,11 @@ func _initialize() -> void:
 
 
 func _run() -> void:
+	for a in OS.get_cmdline_user_args():
+		if a.begins_with("--capture="):
+			await _capture(a.trim_prefix("--capture="))
+			quit()
+			return
 	# `-- --only=vault,alcove` runs the tests whose names contain one of the words.
 	var only: Array = []
 	for a in OS.get_cmdline_user_args():
@@ -530,3 +535,59 @@ func _hop(lv, p, to: Vector2i) -> bool:
 			best = maxf(best, x)
 			await physics_frame
 	return p.is_on_floor() and absf(p.global_position.y - feet_y) < 6.0 and p.hp > 0
+
+
+# --- captures (windowed, not a test) ----------------------------------------------------------------
+## `godot --path game -s res://tests/stage_prism_gecko_test.gd -- --capture=/abs/dir [--view=2940x1846]`
+## (needs game/override.cfg, see BUILDERS.md): the real game (main.tscn, backdrop, HUD)
+## with IX standing at each listed cell, one PNG per zone, tell and secret interior.
+const SHOTS := [
+	["z1_lobby", Vector2i(12, 30)], ["z1_teach_beam", Vector2i(21, 30)], ["cp1_arch", Vector2i(33, 30)],
+	["z2_gallery_floor", Vector2i(46, 30)], ["z2_gallery_r21", Vector2i(50, 20)],
+	["z2_teaser_r16", Vector2i(46, 15)], ["z3_landing_cp2", Vector2i(72, 30)],
+	["z3_tell_w2", Vector2i(71, 20)], ["z3_well_e2", Vector2i(86, 14)], ["z3_well_exit_cp2b", Vector2i(92, 12)],
+	["brave1_passage", Vector2i(62, 11)], ["brave1_room_east", Vector2i(52, 11)], ["brave1_exam", Vector2i(33, 11)],
+	["brave1_capsule", Vector2i(39, 4)], ["vault_tell_sump", Vector2i(79, 36)], ["vault_inside", Vector2i(71, 36)],
+	["z4_upper_a", Vector2i(101, 12)], ["z4_upper_b", Vector2i(114, 12)], ["z4_switch", Vector2i(125, 12)],
+	["z4_middle_a", Vector2i(104, 22)], ["z4_middle_shaft", Vector2i(119, 22)],
+	["z4_corridor_gate_far_side", Vector2i(96, 30)], ["z4_corridor_east", Vector2i(117, 30)],
+	["z4b_basement_cp2c", Vector2i(92, 36)], ["z4b_basement_b", Vector2i(112, 36)],
+	["z5_bridge_cp3", Vector2i(130, 12)], ["z5_bridge_pier", Vector2i(140, 12)], ["z5_balcony", Vector2i(157, 12)],
+	["alcove_tell", Vector2i(152, 18)], ["alcove_inside", Vector2i(165, 12)],
+	["z5_gatehouse_cp3b", Vector2i(131, 30)], ["z5_atrium_floor", Vector2i(144, 30)], ["z5_stair", Vector2i(152, 24)],
+	["z6_colonnade", Vector2i(163, 30)], ["z6_portal_cp4", Vector2i(170, 30)],
+]
+
+
+func _capture(dir: String) -> void:
+	DirAccess.make_dir_recursive_absolute(dir)
+	var Gm = root.get_node("Game")
+	Gm.save_enabled = false
+	Gm.new_game()
+	Gm.silent = true
+	Gm.pin_window()
+	Gm.apply_settings()
+	var main = load("res://scenes/main.tscn").instantiate()
+	root.add_child(main)
+	await _frames(10)
+	Gm.unlock_all()
+	Gm.set_party(["ix", "sable"])
+	main.start_stage("prism_gecko")
+	await _frames(40)
+	var tag := "%dx%d" % [root.get_window().size.x, root.get_window().size.y]
+	for sh in SHOTS:
+		var p = main.player
+		p.scripted = true
+		p.god_mode = true
+		_clear(p)
+		p.global_position = Vector2(sh[1].x * T + T / 2.0, (sh[1].y + 1) * T - 1.0)
+		p.velocity = Vector2.ZERO
+		p.reset_physics_interpolation()
+		var cam: Camera2D = p.get_viewport().get_camera_2d()
+		if cam != null:
+			cam.reset_smoothing()
+		await _frames(45)
+		RenderingServer.force_draw(false)
+		var img := root.get_viewport().get_texture().get_image()
+		img.save_png(dir.path_join("prism_%s_%s.png" % [sh[0], tag]))
+		print("capture: ", sh[0])
