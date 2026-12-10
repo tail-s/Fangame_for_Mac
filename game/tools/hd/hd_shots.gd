@@ -174,7 +174,7 @@ func _tableau(lv: Node, feet: Vector2) -> void:
 		fx.duration = 99.0
 		fx._t = 99.0 * spec[2]
 		lv.add_child(fx)
-	for spec in [["hp", Vector2(120, -2)], ["energy", Vector2(136, -2)]]:
+	for spec in [["hp", Vector2(92, -2)], ["energy", Vector2(106, -2)]]:
 		var d := Drop.new()
 		d.kind = spec[0]
 		d.position = feet + spec[1]

@@ -67,6 +67,54 @@ static func glow_layer(owner: Node2D, painter: Callable, behind := false) -> Nod
 	return layer
 
 
+## HD art for something that lives in the level's Actors CanvasGroup (enemies, bosses,
+## their shots, drops). That group's shader (fx/pixel_shade.gdshader) inks and bevels
+## flat vector drawing; HD art carries its own outline and shading, so it is drawn
+## outside the group instead: on "ActorsHd", a plain Node2D right after the Actors
+## group in the level (same depth: behind the player and the player's shots, as
+## before), following its owner through a RemoteTransform2D (physics interpolation
+## keeps working). Outside a level (tests, tools) the art is simply a child.
+## The owner keeps its logic, collision and node path; in _draw it calls
+## HdDraw.redraw_art(self, art) and draws nothing itself.
+##   var _art: Node2D
+##   func _draw(): if _art == null: _art = HdDraw.actor_art(self, _paint)
+##                 HdDraw.redraw_art(self, _art)
+static func actor_art(owner: Node2D, painter: Callable) -> Node2D:
+	var art := Node2D.new()
+	art.name = "HdArt"
+	art.draw.connect(func() -> void: painter.call(art))
+	var group := owner.get_parent()
+	if not (group is CanvasGroup) or group.get_parent() == null:
+		owner.add_child(art)
+		return art
+	var level := group.get_parent()
+	var host: Node2D = level.get_node_or_null("ActorsHd")
+	if host == null:
+		host = Node2D.new()
+		host.name = "ActorsHd"
+		level.add_child(host)
+	if host.get_index() != group.get_index() + 1:
+		level.move_child(host, group.get_index() + 1)
+	host.add_child(art)
+	art.global_transform = owner.global_transform
+	art.reset_physics_interpolation()
+	var follow := RemoteTransform2D.new()
+	follow.name = "HdArtFollow"
+	owner.add_child(follow)
+	follow.remote_path = follow.get_path_to(art)
+	owner.tree_exiting.connect(art.queue_free)
+	return art
+
+
+## Redraw the owner's HD art and match its visibility.
+static func redraw_art(owner: CanvasItem, art: Node2D) -> void:
+	if art == null or not is_instance_valid(art):
+		return
+	art.visible = owner.is_visible_in_tree()
+	art.modulate = owner.modulate
+	art.queue_redraw()
+
+
 # --- light ---------------------------------------------------------------------------------
 
 ## Soft round halo of `radius` (world units). On an additive layer it adds light; on a

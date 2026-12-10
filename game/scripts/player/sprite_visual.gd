@@ -57,6 +57,9 @@ extends Node2D
 
 const ART := "res://art/characters/"
 const SpriteFx = preload("res://scripts/fx/sprite_fx.gd")
+const HdFx = preload("res://scripts/fx/hd_fx.gd")
+const HdDraw = preload("res://scripts/hd/hd_draw.gd")
+const HdStyle = preload("res://scripts/hd/hd_style.gd")
 const SaberAttack = preload("res://scripts/player/saber_attack.gd")
 const ArmorFx = preload("res://scripts/fx/armor_fx.gd")
 const Afterimage = preload("res://scripts/fx/afterimage.gd")
@@ -269,6 +272,7 @@ var _mini: Sprite2D
 var _mat: ShaderMaterial
 var _front: Node2D
 var _aura: Sprite2D
+var _hd_aura: Node2D
 var _fx_clock := 0.0
 var _prev_shoot := 0.0
 var _prev_charge := 0
@@ -434,6 +438,11 @@ func _ready() -> void:
 	_aura.position = _body_centre() + Vector2(0, -2)
 	_aura.visible = false
 	add_child(_aura)
+	# HD aura (scripts/fx/hd_fx.gd) for the strips it paints; the 1x sprite otherwise.
+	_hd_aura = HdFx.new()
+	_hd_aura.position = _aura.position
+	_hd_aura.visible = false
+	add_child(_hd_aura)
 	_front = Node2D.new()
 	_front.draw.connect(_draw_front)
 	add_child(_front)
@@ -1735,9 +1744,15 @@ func _effects(p, delta: float, prev_anim: String) -> void:
 			_form_t += delta
 	var charge: int = p.charge_level()
 	_prev_charge = charge
-	_aura.visible = charge > 0
-	if charge > 0:
-		_aura.texture = SpriteFx.strip(ArmorFx.charge_strip(_family("arm"), charge))
+	var aura_strip := ArmorFx.charge_strip(_family("arm"), charge) if charge > 0 else ""
+	var hd_aura := HdFx.paints(aura_strip)
+	_aura.visible = charge > 0 and not hd_aura
+	_hd_aura.visible = charge > 0 and hd_aura
+	if hd_aura:
+		_hd_aura.strip = aura_strip
+		_hd_aura.set_time(p.anim_time)
+	elif charge > 0:
+		_aura.texture = SpriteFx.strip(aura_strip)
 		var cw := _aura.texture.get_width() / 4
 		_aura.region_rect = Rect2((int(p.anim_time * 14.0) % 4) * cw, 0, cw, _aura.texture.get_height())
 	_afterimages(p, delta)
@@ -2283,7 +2298,13 @@ func _draw_front() -> void:
 	var cc := ArmorFx.charge_color(_family("arm"), charge)
 	# On the fist as drawn (it trembles with the held charge).
 	var at := _mirror(_drawn.tip) if _armed and not _rigdata.is_empty() else muzzle()
-	_front.draw_circle(at, 1.5 + (frame_n % 3) * 0.5, cc)
+	# Charge light on the fist (HD kit): soft halo, a hot core, a flickering glint.
+	var rr := 1.5 + (frame_n % 3) * 0.5
+	HdDraw.glow(_front, at, rr * 3.2, cc, HdStyle.GLOW_SHOT * 0.7)
+	HdDraw.disc(_front, at, rr, cc)
+	HdDraw.disc(_front, at + Vector2(-0.3, -0.3), rr * 0.5, cc.lightened(0.7))
+	if charge >= 2:
+		HdDraw.star(_front, at, rr * 2.4, 0.4, Color(cc.lightened(0.6), 0.9), frame_n * 0.15)
 
 
 ## Overdrive Rush: a magenta energy wedge thrown ahead of the claw, with talon streaks.

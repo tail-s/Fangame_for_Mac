@@ -46,35 +46,56 @@ func _physics_process(delta: float) -> void:
 		get_parent().add_child(shot)
 
 
+# HD WORLD drawing (scripts/hd/): inked, cel-shaded at native resolution, drawn
+# outside the Actors group (HdDraw.actor_art) so its shader leaves it as drawn.
+const HdDraw = preload("res://scripts/hd/hd_draw.gd")
+const HdStyle = preload("res://scripts/hd/hd_style.gd")
+const PS := 1.0
+var _art: Node2D
+const STEEL_T := [Color("18223c"), Color("2c3a62"), Color("4a5d8f"), Color("8ea4c8")]
+const DOME := [Color("4f6894"), Color("7f9cc4"), Color("b5cde6"), Color("eef7ff")]
+const EYE := [Color("8e1430"), Color("ff3b4f"), Color("ffd0d6")]
+
+
 func _draw() -> void:
+	if _art == null:
+		_art = HdDraw.actor_art(self, _paint)
+	HdDraw.redraw_art(self, _art)
+
+
+func _paint(ci: CanvasItem) -> void:
 	var w := flash > 0.0
-	var steel := Color.WHITE if w else Color("2c3a62")
-	var steel_hi := Color.WHITE if w else Color("4a5d8f")
-	var bolt := Color.WHITE if w else Color("8ea4c8")
-	# Bolted base with a lighter top strip.
-	draw_colored_polygon(PackedVector2Array([Vector2(-9, 0), Vector2(9, 0), Vector2(7, -5), Vector2(-7, -5)]), steel)
-	draw_rect(Rect2(-7, -5, 14, 1), steel_hi)
-	for bx in [-6.0, 5.0]:
-		draw_rect(Rect2(bx, -3, 1, 1), bolt)
+	var ink := Color(HdStyle.INK, PS)
+	var c := func(col: Color) -> Color: return Color(1, 1, 1, PS) if w else Color(col, PS)
+	# Bolted base: trapezoid with a lit top strip and two bolts.
+	var base := PackedVector2Array([Vector2(-9, -0.3), Vector2(9, -0.3), Vector2(7, -5), Vector2(-7, -5)])
+	HdDraw.poly_o(ci, base, c.call(STEEL_T[1]), ink, HdStyle.OUTLINE)
+	HdDraw.poly(ci, PackedVector2Array([Vector2(-7, -5), Vector2(7, -5), Vector2(7.5, -3.8), Vector2(-7.5, -3.8)]), c.call(STEEL_T[2]))
+	ci.draw_rect(Rect2(-8.6, -1.4, 17.2, 1.1), c.call(STEEL_T[0]))
+	for bx in [-5.5, 5.5]:
+		HdDraw.disc(ci, Vector2(bx, -2.6), 0.6, c.call(STEEL_T[0]))
+		HdDraw.disc(ci, Vector2(bx - 0.15, -2.75), 0.3, c.call(STEEL_T[3]))
 	# Hit recoil: dome and barrel jolt away from the blow, the barrel kicks back in.
 	var kick := stun / maxf(hit_stun, 0.01)
-	draw_set_transform(Vector2(roundf(hit_dir * 2.0 * kick), roundf(-kick)))
+	ci.draw_set_transform(Vector2(hit_dir * 2.0 * kick, -kick))
 	# Barrel along the aim, behind the dome; muzzle ring.
 	var pivot := Vector2(0, -9)
 	var tip := pivot + aim * (10.0 - 3.0 * kick)
-	draw_line(pivot, tip, Color.WHITE if w else Color("1c2a4a"), 4.0)
-	draw_line(pivot + aim * 3.0, tip - aim * 1.0, Color.WHITE if w else Color("3a4f80"), 2.0)
-	draw_circle(tip, 2.2, Color.WHITE if w else Color("101b36"))
-	# Dome: shadowed lower half, base, highlight arc.
-	var dome := Color.WHITE if w else Color("9fb8d6")
-	var dome_dark := Color.WHITE if w else Color("6b84ad")
-	draw_circle(Vector2(0, -7), 5.5, dome_dark)
-	draw_colored_polygon(PackedVector2Array([Vector2(-5.5, -7), Vector2(-4.5, -10.5), Vector2(-1.5, -12.4),
-			Vector2(2, -12.3), Vector2(4.8, -10), Vector2(5.5, -7.5), Vector2(2, -8.5), Vector2(-3, -8.2)]), dome)
-	draw_line(Vector2(-3.5, -11), Vector2(0, -12), Color.WHITE if w else Color("d7edf3"), 1.0)
+	HdDraw.line_o(ci, pivot, tip, 3.0, c.call(STEEL_T[1]), ink, 0.45)
+	HdDraw.line(ci, pivot + aim * 3.0 + aim.orthogonal() * 0.6, tip - aim + aim.orthogonal() * 0.6, 0.6, c.call(STEEL_T[3]))
+	HdDraw.disc_o(ci, tip, 1.9, c.call(STEEL_T[2]), ink, 0.4)
+	HdDraw.disc(ci, tip, 1.0, ink)
+	# Dome: ink disc, shaded body, lit cap off towards the light, highlight arc.
+	HdDraw.disc_o(ci, Vector2(0, -7), 5.5, c.call(DOME[0]), ink, HdStyle.OUTLINE)
+	HdDraw.disc(ci, Vector2(-0.6, -7.8), 4.6, c.call(DOME[1]))
+	HdDraw.disc(ci, Vector2(-1.4, -9.0), 2.8, c.call(DOME[2]))
+	ci.draw_arc(Vector2(0, -7), 4.3, PI * 1.08, PI * 1.45, 8, c.call(DOME[3]), 0.6, true)
+	ci.draw_rect(Rect2(-5.5, -7.4, 11.0, 0.6), c.call(DOME[0].darkened(0.3)))
 	# Sensor eye follows the aim.
 	var eye := Vector2(0, -8) + aim * 2.5
-	draw_circle(eye, 1.8, Color.WHITE if w else Color("e34f5b"))
-	draw_rect(Rect2(eye + Vector2(-0.5, -1.2), Vector2(1, 1)), Color("ffd9dc"))
-	draw_set_transform(Vector2.ZERO)
-	_draw_frozen()
+	if not w:
+		HdDraw.glow(ci, eye, 4.5, EYE[1], 0.35)
+	HdDraw.disc_o(ci, eye, 1.6, c.call(EYE[1]), ink, 0.35)
+	HdDraw.disc(ci, eye + Vector2(-0.45, -0.5), 0.55, c.call(EYE[2]))
+	ci.draw_set_transform(Vector2.ZERO)
+	_draw_frozen_on(ci)

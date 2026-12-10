@@ -12,6 +12,8 @@ const Explosion = preload("res://scripts/fx/explosion.gd")
 const PixelArt = preload("res://scripts/fx/pixel_art.gd")
 const ArmorFx = preload("res://scripts/fx/armor_fx.gd")
 const Autoloads = preload("res://scripts/core/autoloads.gd")
+const HdDraw = preload("res://scripts/hd/hd_draw.gd")
+const HdStyle = preload("res://scripts/hd/hd_style.gd")
 
 ## Hit sizes per charge level: wider than the drawn shots so they suit the 2x
 ## characters, but a tap shot stays thin, so a crawler on the floor needs a crouch
@@ -49,6 +51,8 @@ var _hit := {}
 var _done := false
 ## The shot's own hit box (F3 asks the space what else it overlaps).
 var _box: CollisionShape2D
+## HD halo layer (additive) of the plain buster shots (_draw_hd_buster).
+var _halo: Node2D
 
 
 func setup(lv: int, d: int, angle := 0.0, spread_piece := false) -> void:
@@ -133,6 +137,8 @@ func _ready() -> void:
 	cs.shape = rect
 	add_child(cs)
 	_box = cs
+	if kind == "buster":
+		_halo = HdDraw.glow_layer(self, _draw_hd_halo, true)
 	add_to_group("player_shot")
 	_start = position
 	body_entered.connect(_on_body_entered)
@@ -284,6 +290,13 @@ func _draw() -> void:
 	if level > 0 and family != "neutral" and ArmorFx.ENERGY.has(family):
 		_draw_armored(flick)
 		return
+	_draw_hd_buster(flick)
+	if breaker:
+		_draw_breaker_ring(5.0 if small else 7.0)
+
+
+## 1x pixel version of the plain buster shots (kept for reference; _draw uses the HD one).
+func _draw_pixel_buster(flick: int) -> void:
 	var key := "buster%d%s" % [level, "s" if small else ""]
 	var tex: Texture2D
 	match level:
@@ -623,3 +636,90 @@ static func _lance_image(lv: int, angle: float, tones: Array, gold: Array, phase
 			if col.a > 0.0:
 				img.set_pixel(x, y, col)
 	return img
+
+
+# --- HD buster shots (HD WORLD exemplar) ------------------------------------------------------
+# Facing right around the shot's origin (the head), mirrored for dir < 0. Each level has a
+# silhouette of its own: tap = amber pellet with a short tail, mid = cyan orb with a split
+# comet tail, full = swallow-tail plasma lance (amber / cyan flicker) with speed streaks.
+# Colours: HdStyle.AMBER / CYAN; halos on the additive layer (_draw_hd_halo).
+
+func _hd_ramp(flick: int) -> Array:
+	match level:
+		0:
+			return HdStyle.AMBER
+		1:
+			return HdStyle.CYAN
+	return HdStyle.AMBER if flick == 0 else HdStyle.CYAN
+
+
+func _draw_hd_buster(flick: int) -> void:
+	if _halo != null:
+		_halo.queue_redraw()
+	var ramp := _hd_ramp(flick)
+	var k := 0.7 if small else 1.0
+	draw_set_transform(Vector2.ZERO, 0.0, Vector2(dir * k, k))
+	var wob := sin(_t * 50.0)
+	match level:
+		0:
+			HdDraw.streak(self, Vector2(-9.0, 0), Vector2(-1.0, 0), 3.0, Color(ramp[1], 0.55))
+			HdDraw.poly_o(self, _capsule(Vector2(-1.0, 0), 3.4, 2.3), ramp[1], HdStyle.INK, 0.35)
+			HdDraw.poly(self, _capsule(Vector2(-0.4, -0.35), 2.5, 1.4), ramp[2])
+			HdDraw.disc(self, Vector2(0.4, -0.4), 0.95, ramp[3])
+		1:
+			for i in 3:
+				var y := (i - 1) * 1.6 + wob * 0.3 * (i - 1)
+				HdDraw.streak(self, Vector2(-14.0 + absf(i - 1) * 3.0, y), Vector2(-3.0, y * 0.5),
+						2.2 - absf(i - 1) * 0.8, Color(ramp[1 if i == 1 else 0], 0.75))
+			HdDraw.disc_o(self, Vector2.ZERO, 4.2, ramp[1], HdStyle.INK, 0.35)
+			HdDraw.core(self, Vector2(0.3, 0), 3.4, ramp)
+			HdDraw.ring(self, Vector2.ZERO, 5.4 + wob * 0.4, 0.5, Color(ramp[2], 0.6))
+		_:
+			# Speed streaks behind, then the lance: ink rim, mid body, light inner, white core.
+			for i in 4:
+				var y := (-4.5 + i * 3.0)
+				var len := 10.0 + float((i * 7 + int(_t * 40.0)) % 9)
+				HdDraw.streak(self, Vector2(-10.0 - len, y), Vector2(-8.0, y * 0.8), 1.1, Color(ramp[2], 0.6))
+			var body := PackedVector2Array()
+			for q in FULL_POLY:
+				body.append(q * 1.15)
+			HdDraw.poly_o(self, body, ramp[0], HdStyle.INK, 0.45)
+			var mid := PackedVector2Array()
+			for q in FULL_POLY:
+				mid.append(q * 0.85 + Vector2(1.5, 0))
+			HdDraw.poly(self, mid, ramp[1])
+			var inner := PackedVector2Array()
+			for q in FULL_POLY:
+				inner.append(q * 0.55 + Vector2(3.5, -0.4))
+			HdDraw.poly(self, inner, ramp[2])
+			HdDraw.disc(self, Vector2(4.5, -0.3), 2.6 + wob * 0.3, ramp[3])
+			HdDraw.star(self, Vector2(4.5, -0.3), 5.5 + wob, 0.9, Color(ramp[3], 0.85), _t * 6.0)
+	draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
+
+
+func _draw_hd_halo(ci: CanvasItem) -> void:
+	if kind != "buster" or rifle >= 2 or (level == 0 and family in ["boost", "ranger"]) \
+			or (level > 0 and family != "neutral" and ArmorFx.ENERGY.has(family)):
+		return
+	var flick := int(_t * 30.0) % 2 if Autoloads.flashes() else 0
+	var ramp := _hd_ramp(flick)
+	var k := 0.7 if small else 1.0
+	match level:
+		0:
+			HdDraw.glow(ci, Vector2(-2.0 * dir, 0) * k, 7.0 * k, ramp[1], HdStyle.GLOW_SHOT * 0.8)
+		1:
+			HdDraw.glow(ci, Vector2.ZERO, 12.0 * k, ramp[1], HdStyle.GLOW_SHOT)
+			HdDraw.glow_line(ci, Vector2(-14.0 * dir, 0) * k, Vector2.ZERO, 4.0 * k, ramp[1], 0.4)
+		_:
+			HdDraw.glow(ci, Vector2(3.0 * dir, 0) * k, 20.0 * k, ramp[1], HdStyle.GLOW_SHOT)
+			HdDraw.glow_line(ci, Vector2(-24.0 * dir, 0) * k, Vector2(4.0 * dir, 0) * k, 7.0 * k, ramp[2], 0.45)
+
+
+## Capsule outline (a pellet) centred on `c`, half-length `hl`, half-height `hh`.
+static func _capsule(c: Vector2, hl: float, hh: float) -> PackedVector2Array:
+	var out := PackedVector2Array()
+	for i in 9:
+		out.append(c + Vector2(hl - hh, 0) + Vector2.from_angle(-PI * 0.5 + i * PI / 8.0) * hh)
+	for i in 9:
+		out.append(c - Vector2(hl - hh, 0) + Vector2.from_angle(PI * 0.5 + i * PI / 8.0) * hh)
+	return out

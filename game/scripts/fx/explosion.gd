@@ -1,13 +1,14 @@
 extends Node2D
 ## Short-lived burst used for hits, enemy deaths and the player's death.
-## Small bursts (size <= 7) are a pixel hit spark; larger ones are a clustered
+## Drawn with the HD kit (scripts/hd/hd_draw.gd). Small bursts (size <= 7) are a hit spark; larger ones are a clustered
 ## fireball of lit puffs with an ink outline that cool from white to ember red,
 ## with flying debris, a shock ring and drifting smoke.
 ## z_index 20 lifts it out of the enemy CanvasGroup's buffer, so pixel_shade never
 ## touches it (even when an enemy spawns it there): it carries its own outline.
 
 const Autoloads = preload("res://scripts/core/autoloads.gd")
-const PixelArt = preload("res://scripts/fx/pixel_art.gd")
+const HdDraw = preload("res://scripts/hd/hd_draw.gd")
+const HdStyle = preload("res://scripts/hd/hd_style.gd")
 
 ## Fire ramp, hot to cold.
 const FIRE := [Color("fffbea"), Color("ffe08a"), Color("f0b84a"), Color("e0782e"), Color("b0402e"),
@@ -22,6 +23,7 @@ var duration := 0.35
 var tint := Color(0, 0, 0, 0)
 var _t := 0.0
 var _seed := 0
+var _halo: Node2D
 
 
 func _ready() -> void:
@@ -31,6 +33,7 @@ func _ready() -> void:
 		duration = 0.9
 		Autoloads.sfx("big_explosion")
 	_seed = hash(Vector2i(position.round()))
+	_halo = HdDraw.glow_layer(self, _draw_halo, true)
 
 
 func _process(delta: float) -> void:
@@ -43,6 +46,7 @@ func _process(delta: float) -> void:
 
 func _draw() -> void:
 	var k := clampf(_t / duration, 0.0, 0.999)
+	_halo.queue_redraw()
 	if size <= 7.0 and not big:
 		_draw_spark(k)
 	else:
@@ -60,45 +64,26 @@ func _accent() -> Array:
 	return [FIRE[0], FIRE[1], FIRE[2], FIRE[3]]
 
 
-## Hit spark: a 4-frame star (core + rays -> diagonal flare -> ring of motes -> embers).
+## Hit spark: a star flash, then a ring and motes flying out, then fading embers.
 func _draw_spark(k: float) -> void:
 	var tones := _accent()
-	var a := 1.0
-	var f := int(k * 4.0)
 	var s := size
-	match f:
-		0:
-			_px_rect(Rect2(-1, -1, 3, 3), tones[0], a)
-			var n := int(roundf(s * 0.5))
-			for d in [Vector2.RIGHT, Vector2.LEFT, Vector2.UP, Vector2.DOWN]:
-				for i in range(2, 2 + n):
-					_px_rect(Rect2((d * i).round(), Vector2.ONE), tones[1] if i < 3 else tones[2], a)
-		1:
-			for y in range(-1, 2):
-				for x in range(-1, 2):
-					_px_rect(Rect2(x, y, 1, 1), tones[0] if x == 0 and y == 0 else tones[1], a)
-			var n := int(roundf(s * 0.8))
-			for d in [Vector2.RIGHT, Vector2.LEFT, Vector2.UP, Vector2.DOWN]:
-				for i in range(3, 2 + n):
-					_px_rect(Rect2((d * i).round(), Vector2.ONE), tones[2], a)
-			for d in [Vector2(1, 1), Vector2(-1, 1), Vector2(1, -1), Vector2(-1, -1)]:
-				_px_rect(Rect2(d * 2, Vector2.ONE), tones[1], a)
-		2:
-			for i in 8:
-				var p := (Vector2.from_angle(i * TAU / 8.0) * s * 0.9).round()
-				_px_rect(Rect2(p, Vector2.ONE), tones[2] if i % 2 == 0 else tones[1], a)
-		_:
-			for i in 4:
-				var p := (Vector2.from_angle(i * TAU / 4.0 + PI / 4.0) * s * 1.1).round()
-				_px_rect(Rect2(p, Vector2.ONE), tones[3], a * 0.75)
+	if k < 0.3:
+		var f := 1.0 - k / 0.3
+		HdDraw.star(self, Vector2.ZERO, s * (1.0 + 0.6 * (1.0 - f)), 0.9, Color(tones[1], f))
+		HdDraw.star(self, Vector2.ZERO, s * 0.7, 0.6, Color(tones[0], f), PI * 0.25)
+		HdDraw.disc(self, Vector2.ZERO, 1.8 * f + 0.5, tones[0])
+	var kr := clampf((k - 0.1) / 0.6, 0.0, 1.0)
+	if kr > 0.0 and kr < 1.0:
+		HdDraw.ring(self, Vector2.ZERO, s * (0.5 + 0.9 * kr), 0.8 * (1.0 - kr) + 0.2, Color(tones[1], 1.0 - kr))
+	for i in 6:
+		var d := Vector2.from_angle(i * TAU / 6.0 + _rand(i) * 0.6)
+		var r := s * (0.4 + 1.1 * k)
+		HdDraw.streak(self, d * r * 0.6, d * r, 0.9 * (1.0 - k) + 0.2, Color(tones[2] if i % 2 == 0 else tones[1], 1.0 - k * k))
 
 
-func _px_rect(r: Rect2, c: Color, a: float) -> void:
-	draw_rect(r, Color(c, a))
-
-
-## Fireball: clustered puffs (rims first, then mid tones, then hot cores, so the
-## cluster reads as one cloud), plus flash, shock ring, debris and smoke.
+## Fireball: clustered puffs (ink rims first, then body tones, then hot cores, so the
+## cluster reads as one cloud), plus flash, shock ring, debris streaks and smoke.
 func _draw_blast(k: float) -> void:
 	var s := size
 	var n := 8 if big else (3 if s < 11.0 else (4 if s < 16.0 else 6))
@@ -113,54 +98,65 @@ func _draw_blast(k: float) -> void:
 		var grow := 1.0 - pow(1.0 - minf(kk * 2.5, 1.0), 2.0)
 		var shrink := 1.0 - smoothstep(0.5, 1.0, kk) * 0.8
 		var r := s * (0.36 + 0.16 * _rand(i + 80)) * (0.45 + 0.55 * grow) * shrink
-		var heat := mini(int(kk * 4.0), 3)
-		puffs.append({"p": off.round(), "r": maxf(r, 1.0), "heat": heat})
+		var heat := clampf(kk * 4.0, 0.0, 3.0)
+		puffs.append({"p": off, "r": maxf(r, 0.8), "heat": heat})
 
 	# Smoke behind the fire.
-	if k > 0.4:
-		var sk := (k - 0.4) / 0.6
+	if k > 0.35:
+		var sk := (k - 0.35) / 0.65
 		for i in (3 if big else 2):
-			var p := Vector2((_rand(i + 120) - 0.5) * s, -s * (0.3 + 0.6 * sk) - i * 3.0).round()
-			PixelArt.disc(self, p, s * (0.22 + 0.2 * sk), Color(SMOKE, 0.5 * (1.0 - sk)))
+			var p := Vector2((_rand(i + 120) - 0.5) * s, -s * (0.3 + 0.6 * sk) - i * 3.0)
+			HdDraw.disc(self, p, s * (0.22 + 0.22 * sk), Color(HdStyle.SMOKE, 0.55 * (1.0 - sk)))
+			HdDraw.disc(self, p + Vector2(-0.2, -0.25) * s * 0.2, s * (0.14 + 0.15 * sk), Color(HdStyle.SMOKE.lightened(0.15), 0.4 * (1.0 - sk)))
 
 	for q in puffs:
-		PixelArt.disc(self, q.p, q.r + 1.0, PixelArt.INK)
+		HdDraw.disc(self, q.p, q.r + HdStyle.OUTLINE, Color(HdStyle.INK, 0.9))
 	for q in puffs:
-		PixelArt.disc(self, q.p, q.r, FIRE[q.heat + 2])
+		HdDraw.disc(self, q.p, q.r, _fire(q.heat + 2.0))
 	for q in puffs:
-		PixelArt.disc(self, q.p + (Vector2(-0.18, -0.18) * q.r).round(), q.r * 0.7, FIRE[q.heat + 1])
+		HdDraw.disc(self, q.p + Vector2(-0.18, -0.18) * q.r, q.r * 0.7, _fire(q.heat + 1.0))
 	for q in puffs:
-		if q.heat < 3:
-			PixelArt.disc(self, q.p + (Vector2(-0.3, -0.3) * q.r).round(), q.r * 0.38, FIRE[q.heat])
+		if q.heat < 3.0:
+			HdDraw.disc(self, q.p + Vector2(-0.3, -0.3) * q.r, q.r * 0.38, _fire(q.heat))
 
 	# Opening flash.
 	if k < 0.12:
-		PixelArt.disc(self, Vector2.ZERO, s * 0.5, FIRE[1])
-		PixelArt.disc(self, Vector2(-1, -1), s * 0.32, FIRE[0])
+		var f := 1.0 - k / 0.12
+		HdDraw.disc(self, Vector2.ZERO, s * 0.55, Color(HdStyle.FIRE[1], f))
+		HdDraw.disc(self, Vector2(-0.5, -0.5), s * 0.34, Color(HdStyle.FIRE[0], f))
+		HdDraw.star(self, Vector2.ZERO, s * 1.2, s * 0.12, Color(HdStyle.FIRE[0], f), PI * 0.25)
 
-	# Shock ring: dashed, thinning out as it expands.
+	# Shock ring: thinning as it expands.
 	if s >= 10.0 and k < 0.45:
 		var kr := k / 0.45
-		var rr := roundf(s * (0.6 + 1.1 * kr))
-		var dots := int(rr * TAU)
-		var gap := 2 if kr < 0.5 else 3
-		for i in dots:
-			if i % gap == 0:
-				var p := (Vector2.from_angle(i * TAU / dots) * rr).round()
-				draw_rect(Rect2(p, Vector2.ONE), FIRE[1] if kr < 0.5 else FIRE[2])
+		HdDraw.ring(self, Vector2.ZERO, s * (0.6 + 1.1 * kr), 1.2 * (1.0 - kr) + 0.25, Color(HdStyle.FIRE[1], 1.0 - kr * 0.6))
 
-	# Debris: chunky early, single-pixel embers later, arcing under gravity.
+	# Debris: slivers early, embers later, arcing under gravity.
 	if k < 0.85:
 		var tones := _accent()
 		var col: Color = DEBRIS_BIG if big and tint.a == 0.0 else tones[2]
-		var a := 1.0
 		var m := 10 if big else (4 if s < 12.0 else 6)
 		var ease := 1.0 - pow(1.0 - k, 2.0)
 		for j in m:
 			var dir := Vector2.from_angle(_rand(j + 200) * TAU)
-			var p := (dir * s * (0.5 + (1.1 + 0.6 * _rand(j + 240)) * ease) + Vector2(0, s * 0.5 * k * k)).round()
+			var reach := s * (0.5 + (1.1 + 0.6 * _rand(j + 240)) * ease)
+			var p := dir * reach + Vector2(0, s * 0.5 * k * k)
 			if k < 0.45:
-				draw_rect(Rect2(p, Vector2(2, 2)), Color(col, a))
-				draw_rect(Rect2(p, Vector2.ONE), Color(tones[0], a))
+				HdDraw.streak(self, p - dir * 3.0, p, 1.3, col, tones[0])
 			elif (j + int(k * 20.0)) % 3 != 0:
-				draw_rect(Rect2(p, Vector2.ONE), Color(col, a))
+				HdDraw.disc(self, p, 0.55, col)
+
+
+## Fire ramp sampled smoothly (0 = white-hot .. 5 = ember).
+func _fire(heat: float) -> Color:
+	var f: Array = HdStyle.FIRE
+	var i := clampi(int(heat), 0, f.size() - 2)
+	return f[i].lerp(f[i + 1], clampf(heat - i, 0.0, 1.0))
+
+
+func _draw_halo(ci: CanvasItem) -> void:
+	var k := clampf(_t / duration, 0.0, 0.999)
+	if size <= 7.0 and not big:
+		HdDraw.glow(ci, Vector2.ZERO, size * 2.4, _accent()[1], HdStyle.GLOW_BURST * (1.0 - k))
+	else:
+		HdDraw.glow(ci, Vector2.ZERO, size * 1.9, HdStyle.FIRE[2], HdStyle.GLOW_BURST * (1.0 - k) * (1.0 - k))

@@ -36,35 +36,71 @@ func _ground_ahead(d: float) -> bool:
 	return not get_world_2d().direct_space_state.intersect_ray(query).is_empty()
 
 
+# HD WORLD drawing (scripts/hd/): inked, cel-shaded at native resolution, drawn
+# outside the Actors group (HdDraw.actor_art) so its shader leaves it as drawn.
+const HdDraw = preload("res://scripts/hd/hd_draw.gd")
+const HdStyle = preload("res://scripts/hd/hd_style.gd")
+const PS := 1.0
+var _art: Node2D
+const SHELL := [Color("2e1d5c"), Color("4b2f8f"), Color("6d4cc0"), Color("a58cf0"), Color("e2d8ff")]
+const LEG := [Color("27314f"), Color("4a5a86"), Color("8da0c8")]
+const EYE := [Color("8e1430"), Color("ff3b4f"), Color("ffd0d6")]
+
+
 func _draw() -> void:
+	if _art == null:
+		_art = HdDraw.actor_art(self, _paint)
+	HdDraw.redraw_art(self, _art)
+
+
+func _paint(ci: CanvasItem) -> void:
 	var w := flash > 0.0
 	var f := float(dir)
-	var leg_c := Color.WHITE if w else Color("3b4a72")
-	var joint_c := Color.WHITE if w else Color("5d6f9c")
-	# Three jointed legs (side view), alternating steps.
+	var ink := Color(HdStyle.INK, PS)
+	var c := func(col: Color) -> Color: return Color(1, 1, 1, PS) if w else Color(col, PS)
+	# Three jointed legs (side view), alternating steps: ink under, steel over.
 	for i in 3:
 		var hip := Vector2((-5.0 + i * 5.0) * f, -5.0)
 		var step := sin(_t * 12.0 + i * 2.1)
-		var knee := hip + Vector2((1.5 + step * 1.2) * f, -1.5)
-		var foot := Vector2(hip.x + (step * 2.0 - 0.5) * f, 0.0 - maxf(0.0, -step) * 1.5)
-		draw_line(hip, knee, leg_c, 2.0)
-		draw_line(knee, foot, leg_c, 2.0)
-		draw_rect(Rect2(knee - Vector2(1, 1), Vector2(2, 2)), joint_c)
-	# Domed shell: shadow band, base, highlight strip, segment seams.
-	var base := Color.WHITE if w else Color("6a48b0")
-	var shade := Color.WHITE if w else Color("452c84")
-	var hi := Color.WHITE if w else Color("9a7ce0")
-	var seam := Color.WHITE if w else Color("33205f")
-	draw_colored_polygon(PackedVector2Array([Vector2(-9, -3), Vector2(9, -3), Vector2(8, -6), Vector2(-8, -6)]), shade)
-	draw_colored_polygon(PackedVector2Array([Vector2(-8, -6), Vector2(8, -6), Vector2(6, -11), Vector2(2, -12),
-			Vector2(-3, -12), Vector2(-7, -10)]), base)
-	draw_colored_polygon(PackedVector2Array([Vector2(-5, -11), Vector2(2, -11.5), Vector2(5, -10), Vector2(-4, -10)]), hi)
-	for sx in [-3.0, 2.0]:
-		draw_line(Vector2(sx, -11), Vector2(sx - 0.5, -6), seam, 1.0)
-	# Sensor head at the front with a red eye and glint.
-	var head := Color.WHITE if w else Color("2c365a")
-	draw_colored_polygon(PackedVector2Array([Vector2(6 * f, -4), Vector2(10 * f, -4), Vector2(10 * f, -8),
-			Vector2(7 * f, -9)]), head)
-	draw_rect(Rect2(Vector2(minf(8 * f, 10 * f), -7.5), Vector2(2, 2)), Color.WHITE if w else Color("e34f5b"))
-	draw_rect(Rect2(Vector2(9 * f if f > 0 else -9.5, -7.5), Vector2(1, 1)), Color("ffd9dc"))
-	_draw_frozen()
+		var knee := hip + Vector2((1.5 + step * 1.2) * f, -1.8)
+		var foot := Vector2(hip.x + (step * 2.0 - 0.5) * f, -0.4 - maxf(0.0, -step) * 1.5)
+		HdDraw.line_o(ci, hip, knee, 1.2, c.call(LEG[1]), ink, 0.4)
+		HdDraw.line_o(ci, knee, foot, 1.0, c.call(LEG[1]), ink, 0.4)
+		HdDraw.disc_o(ci, knee, 0.8, c.call(LEG[2]), ink, 0.35)
+		HdDraw.line(ci, foot - Vector2(0.9, 0), foot + Vector2(0.9, 0), 0.7, c.call(LEG[0]))
+	# Domed shell: silhouette in ink, shadow belly, body, lit crown, highlight crescent.
+	var dome := PackedVector2Array()
+	for k in 13:
+		var a := PI + k * PI / 12.0
+		dome.append(Vector2(cos(a) * 9.0, -4.0 + sin(a) * 8.0))
+	dome.append(Vector2(8.6, -3.0))
+	dome.append(Vector2(-8.6, -3.0))
+	HdDraw.poly_o(ci, dome, c.call(SHELL[1]), ink, HdStyle.OUTLINE)
+	var body := PackedVector2Array()
+	for k in 13:
+		var a := PI + k * PI / 12.0
+		body.append(Vector2(cos(a) * 8.2, -4.6 + sin(a) * 7.0))
+	HdDraw.poly(ci, body, c.call(SHELL[2]))
+	var crown := PackedVector2Array()
+	for k in 9:
+		var a := PI * 1.12 + k * PI * 0.55 / 8.0
+		crown.append(Vector2(cos(a) * 7.0 - 0.6, -5.0 + sin(a) * 6.0))
+	crown.append(Vector2(-1.0, -8.0))
+	HdDraw.poly(ci, crown, c.call(SHELL[3]))
+	HdDraw.line(ci, Vector2(-5.5, -9.4), Vector2(-2.0, -11.2), 0.55, c.call(SHELL[4]))
+	# Segment seams and the belly band.
+	for sx in [-3.0, 2.5]:
+		HdDraw.line(ci, Vector2(sx, -11.0 - absf(sx) * -0.1), Vector2(sx - 0.6, -4.2), HdStyle.DETAIL, c.call(SHELL[0]))
+	ci.draw_rect(Rect2(-8.6, -4.6, 17.2, 1.6), c.call(SHELL[0]))
+	ci.draw_rect(Rect2(-8.6, -4.6, 17.2, 0.4), c.call(SHELL[2]))
+	# Sensor head at the front, red eye with its own glint and a soft glow.
+	var head := PackedVector2Array([Vector2(5.5 * f, -3.6), Vector2(10.6 * f, -3.6), Vector2(10.6 * f, -8.2),
+			Vector2(7.2 * f, -9.4)])
+	HdDraw.poly_o(ci, head, c.call(LEG[0]), ink, 0.45)
+	HdDraw.poly(ci, PackedVector2Array([Vector2(6.4 * f, -7.6), Vector2(7.3 * f, -8.6), Vector2(10.0 * f, -7.7),
+			Vector2(10.0 * f, -7.0)]), c.call(LEG[1]))
+	if not w:
+		HdDraw.glow(ci, Vector2(9.0 * f, -6.0), 4.0, EYE[1], 0.35)
+	HdDraw.disc(ci, Vector2(9.0 * f, -6.0), 1.35, c.call(EYE[1]))
+	HdDraw.disc(ci, Vector2(9.3 * f, -6.4), 0.5, c.call(EYE[2]))
+	_draw_frozen_on(ci)

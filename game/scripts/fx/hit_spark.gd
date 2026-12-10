@@ -1,7 +1,7 @@
 extends Node2D
 ## Hit spark: a white flash and a spray of short streaks thrown off the spot where a
 ## blow lands on an ordinary enemy (enemy.gd), flying off the struck side under a
-## little gravity. Drawn pixel by pixel like the small Explosion sparks; z_index 20
+## little gravity. Drawn with the HD kit (scripts/hd/hd_draw.gd); z_index 20
 ## keeps it above the enemy CanvasGroup's shader.
 
 ## Spark ramp, hot to cold.
@@ -17,11 +17,16 @@ var streaks := 6
 var reach := 12.0
 var _t := 0.0
 var _seed := 0
+var _halo: Node2D
+
+const HdDraw = preload("res://scripts/hd/hd_draw.gd")
+const HdStyle = preload("res://scripts/hd/hd_style.gd")
 
 
 func _ready() -> void:
 	z_index = 20
 	_seed = hash(Vector2i(position.round()))
+	_halo = HdDraw.glow_layer(self, _draw_halo, true)
 
 
 func _process(delta: float) -> void:
@@ -44,20 +49,28 @@ func _tones() -> Array:
 
 
 func _draw() -> void:
+	if _halo != null:
+		_halo.queue_redraw()
 	var k := clampf(_t / duration, 0.0, 0.999)
 	var tones := _tones()
-	# Impact flash: a white core with a short cross, gone after the first third.
+	# Impact flash: a white four-point star with a hot disc, gone after the first third.
 	if k < 0.34:
-		draw_rect(Rect2(-1, -1, 3, 3), tones[0])
-		for d in [Vector2.RIGHT, Vector2.LEFT, Vector2.UP, Vector2.DOWN]:
-			draw_rect(Rect2(d * 2.0, Vector2.ONE), tones[1])
-	# Streaks: fan out within about 60 degrees of `normal`, ease out and sag.
+		var f := 1.0 - k / 0.34
+		HdDraw.star(self, Vector2.ZERO, 5.5 * (0.6 + 0.6 * f), 0.9, Color(tones[1], f), normal.angle())
+		HdDraw.disc(self, Vector2.ZERO, 2.0 * f + 0.6, Color(tones[0], f))
+	# Streaks: fan out within about 60 degrees of `normal`, ease out and sag; each a
+	# tapered sliver, hot at the head.
 	var ease := 1.0 - (1.0 - k) * (1.0 - k)
 	for i in streaks:
 		var d := Vector2.from_angle(normal.angle() + (_rand(i) - 0.5) * 2.1)
 		var far := reach * (0.5 + 0.5 * _rand(i + 20))
 		var head := d * (2.0 + far * ease) + Vector2(0, 5.0 * k * k)
-		var length := 1 + int(round(3.0 * (1.0 - k)))
-		for n in length:
-			var col: Color = tones[0] if n == 0 and k < 0.5 else tones[mini(1 + n, 3)]
-			draw_rect(Rect2((head - d * float(n)).round(), Vector2.ONE), col)
+		var length := 1.0 + 4.0 * (1.0 - k)
+		var col: Color = tones[0] if k < 0.35 else tones[mini(1 + int(k * 3.0), 3)]
+		HdDraw.streak(self, head - d * length, head, 0.9 * (1.0 - k * 0.5), col)
+
+
+func _draw_halo(ci: CanvasItem) -> void:
+	var k := clampf(_t / duration, 0.0, 0.999)
+	var tones := _tones()
+	HdDraw.glow(ci, Vector2.ZERO, 9.0 * (0.6 + k), tones[1], HdStyle.GLOW_BURST * (1.0 - k))

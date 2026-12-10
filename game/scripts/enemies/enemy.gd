@@ -149,6 +149,13 @@ func _tick_frozen(delta: float) -> bool:
 	return true
 
 
+## The frozen tint on another canvas item (HD art, scripts/hd/hd_draw.gd actor_art).
+func _draw_frozen_on(ci: CanvasItem) -> void:
+	if frozen > 0.0:
+		var s := body_size()
+		ci.draw_rect(Rect2(-s.x / 2.0 - 1, -s.y - 1, s.x + 2, s.y + 2), Color(0.57, 0.85, 0.98, 0.55))
+
+
 func _draw_frozen() -> void:
 	if frozen > 0.0:
 		var s := body_size()
