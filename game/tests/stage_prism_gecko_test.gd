@@ -31,6 +31,8 @@ const Physics = preload("res://tools/levels/physics.gd")
 const Checks = preload("res://tools/levels/checks_lint.gd")
 const Config = preload("res://tools/levels/config.gd")
 const Replay = preload("res://tools/levels/replay.gd")
+const BlinkPlatform = preload("res://scripts/level/blink_platform.gd")
+const Mover = preload("res://scripts/level/mover.gd")
 
 const PATH := "res://levels/prism_gecko.txt"
 const T := 16.0
@@ -43,7 +45,6 @@ const VAULT_FACE_X := 75.0 * T   # the crack's sump-side face
 var _pass := 0
 var _fail := 0
 var _done := 0
-const FUNCS := 7
 
 
 func _initialize() -> void:
@@ -52,14 +53,20 @@ func _initialize() -> void:
 
 
 func _run() -> void:
-	await test_contents()
-	await test_vault_keys()
-	await test_vault_non_keys()
-	await test_vault_echo_crawl()
-	await test_shortcut_gate()
-	await test_brave_1_replay()
-	await test_alcove_replay()
-	_check(_done == FUNCS, "all %d test functions ran to their end (%d did)" % [FUNCS, _done])
+	# `-- --only=vault,alcove` runs the tests whose names contain one of the words.
+	var only: Array = []
+	for a in OS.get_cmdline_user_args():
+		if a.begins_with("--only="):
+			only = a.trim_prefix("--only=").split(",")
+	var tests := ["test_contents", "test_vault_keys", "test_vault_non_keys", "test_vault_echo_crawl",
+			"test_shortcut_gate", "test_brave_1_replay", "test_alcove_replay", "test_bridge_replay"]
+	var ran := 0
+	for t in tests:
+		if not only.is_empty() and only.filter(func(w): return t.contains(w)).is_empty():
+			continue
+		ran += 1
+		await call(t)
+	_check(_done == ran, "all %d test functions run ran to their end (%d did)" % [ran, _done])
 	print("\nstage_prism_gecko_test: %d passed, %d failed" % [_pass, _fail])
 	quit(1 if _fail > 0 else 0)
 
@@ -305,8 +312,12 @@ func test_vault_non_keys() -> void:
 		var tank = _pickup(lv, "prism_gecko_vault")
 		var got := [false]
 		tank.collected.connect(func(_pk): got[0] = true)
+		# Leftmost x the body reaches at the vault's rows (feet below row 33): the vault
+		# (c70-72) and the crack (c73-74) lie left of the face.
 		var min_x := [INF]
-		var track := func(): min_x[0] = minf(min_x[0], p.global_position.x)
+		var track := func():
+			if p.global_position.y > 34.0 * T:
+				min_x[0] = minf(min_x[0], p.global_position.x)
 		physics_frame.connect(track)
 		await _non_key_attempts(p)
 		physics_frame.disconnect(track)
@@ -366,6 +377,16 @@ func test_shortcut_gate() -> void:
 
 # --- ANY routes: replayed on the real bodies --------------------------------------------------------
 
+var _ck = null
+
+
+func _planner():
+	if _ck == null:
+		var metrics: Dictionary = JSON.parse_string(FileAccess.get_file_as_string("res://tools/level_metrics.json"))
+		_ck = Checks.new(LevelMap.load_file(PATH), metrics, Physics.new(metrics), {"tree": self})
+	return _ck.state_planner({})
+
+
 func _replay_to(target: Vector2i, start: Vector2i, id: String, ch: String) -> Dictionary:
 	var metrics: Dictionary = JSON.parse_string(FileAccess.get_file_as_string("res://tools/level_metrics.json"))
 	var phys = Physics.new(metrics)
@@ -380,6 +401,21 @@ func _replay_to(target: Vector2i, start: Vector2i, id: String, ch: String) -> Di
 	var route: Array = res.planner.route(res, tn)
 	var rp = Replay.new()
 	rp.setup(self, PATH, "prism_gecko", {}, [ch], "neutral", Vector2(start.x * 16 + 8, (start.y + 1) * 16), ck.state_planner({}))
+	# The planner writes a step from one timed platform onto another (bridge holograms,
+	# the mover) as a walk, and the replay merges consecutive walks into one, which walks
+	# blindly across the timing. Such a step is replayed as a hop that waits for its landing
+	# (Replay._wait_platforms), the way a player crosses it.
+	var hops := 0
+	for i in route.size():
+		var e: Dictionary = route[i]
+		if e.kind != "walk" or not e.has("from"):
+			continue
+		var a: Dictionary = rp._platform(e.from)
+		var b: Dictionary = rp._platform(e.to)
+		if (not a.is_empty() or not b.is_empty()) and str(a) != str(b):
+			e.kind = "jump"
+			e["node_kind"] = "stand"
+			hops += 1
 	var pk = _pickup(rp.lv, id)
 	if pk != null:
 		pk.collected.connect(func(_p): rp.fired = "reward")
@@ -387,6 +423,7 @@ func _replay_to(target: Vector2i, start: Vector2i, id: String, ch: String) -> Di
 	rp.teardown()
 	await _frames(2)
 	r["route"] = route
+	r["hops"] = hops
 	return r
 
 
@@ -400,7 +437,96 @@ func test_brave_1_replay() -> void:
 
 func test_alcove_replay() -> void:
 	for ch in ["ix", "sable", "echo"]:
-		var r := await _replay_to(Vector2i(167, 12), Vector2i(130, 12), "prism_gecko_alcove", ch)
-		_check(r.ok, "prism_gecko_alcove (ANY): %s crosses the bridge, walks through the balcony's light-lie and takes the tank (%d steps%s)"
+		# From CP3b on the atrium floor: the east stair of catwalks, the balcony, the fake
+		# wall beside it, the tank.
+		var r := await _replay_to(Vector2i(167, 12), Vector2i(131, 30), "prism_gecko_alcove", ch)
+		_check(r.ok, "prism_gecko_alcove (ANY): %s climbs the east stair, walks through the balcony's light-lie and takes the tank (%d steps%s)"
 				% [ch.to_upper(), r.route.size(), ("; " + "; ".join(r.log.slice(maxi(0, r.log.size() - 2)))) if not r.ok else ""])
 	_done += 1
+
+
+## The upper road's bridge (not required: the floor road is): from CP3 over the holograms,
+## the mover and the last holograms to the balcony, hop by hop, each hop waiting for its
+## landing the way a player does: a hologram must be solid with 0.7 s left, the mover must
+## be at the end of its sweep nearest the take-off. The replay controller merges walks over
+## timed platforms (see contract notes), so this test drives the hops itself.
+func test_bridge_replay() -> void:
+	var hops := [Vector2i(134, 12), Vector2i(137, 12), Vector2i(140, 12), Vector2i(142, 12), Vector2i(151, 12), Vector2i(157, 12)]
+	for ch in ["ix", "sable", "echo"]:
+		var lv = _stage()
+		var p = await _player(lv, Vector2i(131, 12), [ch])
+		p.god_mode = false
+		var ok := true
+		var log := []
+		for to in hops:
+			if not await _hop(lv, p, to):
+				ok = false
+				log.append("hop to %s failed (feet %s)" % [to, p.global_position])
+				break
+		_check(ok, "bridge: %s crosses holograms and mover from CP3 to the balcony%s" % [ch.to_upper(), (": " + "; ".join(log)) if not log.is_empty() else ""])
+		await _free(lv)
+	_done += 1
+
+
+func _platform_at(lv, cell: Vector2i):
+	var pt := Vector2(cell.x * T + T / 2.0, (cell.y + 1) * T + T / 2.0)
+	for n in lv.get_children():
+		if n is BlinkPlatform:
+			for r in n.rects:
+				if r.grow(0.5).has_point(pt):
+					return n
+		elif n is Mover:
+			var sw: Rect2 = n.rect.grow_individual(n.amplitude, 0, n.amplitude, 0) if n.axis.x != 0.0 else n.rect
+			if sw.grow(0.5).has_point(pt):
+				return n
+	return null
+
+
+func _hop(lv, p, to: Vector2i) -> bool:
+	var plat = _platform_at(lv, to)
+	var feet_y := (to.y + 1) * T
+	# Wait for the landing (at most one full cycle and a bit).
+	for k in 300:
+		if plat is BlinkPlatform:
+			if plat.solid and plat._time_left_on() >= 0.7:
+				break
+		elif plat is Mover:
+			var cx: float = plat.position.x + plat.rect.size.x / 2.0
+			# Leave as the platform reaches the end of its sweep nearest the take-off.
+			if absf(cx - p.global_position.x) < 3.8 * T:
+				break
+		else:
+			break
+		await physics_frame
+	var tx := to.x * T + T / 2.0
+	if absf(tx - p.global_position.x) > 3.5 * T:
+		# A long hop is a dash jump.
+		p.in_dir = int(signf(tx - p.global_position.x))
+		p.in_dash = true
+		await physics_frame
+	p.in_jump = true
+	var air := 0
+	for k in 120:
+		if plat is Mover:
+			tx = plat.position.x + plat.rect.size.x / 2.0
+		var d: float = tx - p.global_position.x
+		p.in_dir = 0 if absf(d) < 2.0 else int(signf(d))
+		await physics_frame
+		if k > 14:
+			p.in_jump = false
+		if not p.is_on_floor():
+			air += 1
+		elif air > 3:
+			break
+	_clear(p)
+	await _frames(4)
+	if plat is Mover:
+		# Ride to the east end of the sweep before the next hop.
+		var best := -INF
+		for k in 240:
+			var x: float = p.global_position.x
+			if x < best - 0.5:
+				break
+			best = maxf(best, x)
+			await physics_frame
+	return p.is_on_floor() and absf(p.global_position.y - feet_y) < 6.0 and p.hp > 0
