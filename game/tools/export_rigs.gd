@@ -219,7 +219,10 @@ static func _bare_helmet(model, v: String, size: Vector2i) -> Rect2i:
 
 ## Animations that play one after the other (settle() eases accessories along them).
 const PLAY_ORDERS := [["knockback", "down", "getup", "idle"], ["down_wall", "getup", "idle"], ["idle", "crouch", "idle"],
-		["hurt", "idle"]]
+		["hurt", "idle"], ["fall", "land", "idle"], ["land", "run"], ["run", "dash_start", "dash", "dash_end", "idle"],
+		["idle", "dash_start"], ["idle", "slash1", "slash2", "slash3", "idle"], ["slash1", "idle"], ["slash2", "idle"],
+		["warp_in", "idle"], ["crouch", "crouch_slash", "crouch", "idle"], ["crouch", "crouch_shoot", "crouch"],
+		["dash", "slash_dash", "idle"]]
 
 
 ## Frame indices in play order: every animation (looping ones back to their start) and

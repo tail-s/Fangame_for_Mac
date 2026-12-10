@@ -264,6 +264,11 @@ const FOLD_STEP := 0.05
 ## Radians a cleared accessory turns at most between neighbouring frames of a play order
 ## (settle()'s `chains`), and the most its fold grows or shrinks between them (ratio).
 const CLEAR_STEP := 1.0
+## The same between two frames that both stand or kneel (not REST_ANIMS lying frames):
+## the junctions of everyday play (land, dash, slash, crouch) stay this smooth.
+const STAND_STEP := 0.5
+## The same from a piece laid in a lying frame to the next lying or sitting frame.
+const REST_STEP := 2.0
 const FOLD_RATIO := 1.25
 ## Share of each idle frame's own floor correction kept on top of the frames' mean (see
 ## settle()).
@@ -371,9 +376,9 @@ func settle(v: String, joints: Array, frames: Array, idle_frames: Array, ground:
 						if planted.has(side) or lowest_of(v, j, [side + "_thigh", side + "_boot"]) > SOLE_SINK:
 							_stand(v, j, side)
 				_clear_arms(v, j, near)
-			_clear_floor(v, j, not (rest[fi] and planted.is_empty()), near)
+			_clear_floor(v, j, not (rest[fi] and planted.is_empty()), near, rest[fi] and planted.is_empty())
 		out.append(j)
-	_ease_clears(v, out, ground, idle_frames, chains)
+	_ease_clears(v, out, ground, idle_frames, chains, rest)
 	return out
 
 
@@ -440,7 +445,7 @@ func _accessory_turns(v: String, j: Dictionary) -> Dictionary:
 ## between two frames and one of them was cleared, the other (not an idle frame) takes
 ## part of the turn (fold), as long as it stays clear of the floor where it is on it.
 ## A few passes both ways; whatever is left is the least the floor allows.
-func _ease_clears(v: String, out: Array, ground: Array, idle_frames: Array, chains: Array) -> void:
+func _ease_clears(v: String, out: Array, ground: Array, idle_frames: Array, chains: Array, rest := []) -> void:
 	var acc: Dictionary = data(v).get("accessories", {})
 	var names := []
 	for name in acc:
@@ -460,8 +465,23 @@ func _ease_clears(v: String, out: Array, ground: Array, idle_frames: Array, chai
 					var b: int = order[i]
 					if a == b or idle_frames.has(b):
 						continue
+					var step := CLEAR_STEP
+					var both_rest := false
+					if a < rest.size() and b < rest.size():
+						both_rest = rest[a] and rest[b]
+						if not (rest[a] or rest[b]):
+							step = STAND_STEP
 					for name in names:
-						if _ease_one(v, out, ground, a, b, name):
+						# A piece _lying_aim laid in a lying frame stays there: the fall into
+						# it (knockback, in the air) turns towards it instead, and the next
+						# lying or sitting frame (the body itself turns over) follows it by
+						# up to REST_STEP.
+						if (out[b].get("laid", {}) as Dictionary).has(name):
+							continue
+						var at := step
+						if both_rest and (out[a].get("laid", {}) as Dictionary).has(name):
+							at = REST_STEP
+						if _ease_one(v, out, ground, a, b, name, at):
 							changed = true
 		if not changed:
 			break
@@ -469,7 +489,7 @@ func _ease_clears(v: String, out: Array, ground: Array, idle_frames: Array, chai
 
 ## Frame b's piece `name` brought within CLEAR_STEP / FOLD_RATIO of frame a's, where one
 ## of the two was cleared. Returns whether b changed.
-func _ease_one(v: String, out: Array, ground: Array, a: int, b: int, name: String) -> bool:
+func _ease_one(v: String, out: Array, ground: Array, a: int, b: int, name: String, step := CLEAR_STEP) -> bool:
 	var ja: Dictionary = out[a]
 	var jb: Dictionary = out[b]
 	var cleared := func(j: Dictionary) -> bool:
@@ -483,8 +503,8 @@ func _ease_one(v: String, out: Array, ground: Array, a: int, b: int, name: Strin
 	var fold_b := float((jb.get("fold", {}) as Dictionary).get(name, 1.0))
 	var d := wrapf(rot_b - rot_a, -PI, PI)
 	var want_turn := 0.0
-	if absf(d) > CLEAR_STEP + 0.001:
-		want_turn = (signf(d) * CLEAR_STEP) - d
+	if absf(d) > step + 0.001:
+		want_turn = (signf(d) * step) - d
 	var want_fold := fold_b
 	if fold_b > fold_a * FOLD_RATIO:
 		want_fold = fold_a * FOLD_RATIO
@@ -675,20 +695,31 @@ func _reach(j: Dictionary, side: String, target: Vector2, bend := 0.0, a := 0.0,
 ## _accessory_turns) or else the least turn, and folds in only where no turn clears it;
 ## a held one is lifted straight up (`lift_held`: not in a lying frame, which rests on
 ## them).
-func _clear_floor(v: String, j: Dictionary, lift_held := true, near := {}) -> void:
+func _clear_floor(v: String, j: Dictionary, lift_held := true, near := {}, lying := false) -> void:
 	var acc: Dictionary = data(v).get("accessories", {})
 	var clear: Dictionary = (j.get("clear", {}) as Dictionary).duplicate()
 	var lift: Dictionary = (j.get("lift", {}) as Dictionary).duplicate()
 	var folds: Dictionary = (j.get("fold", {}) as Dictionary).duplicate()
 	for name in acc:
 		var under := lowest_of(v, j, [name])
-		if under <= CLEAR_OVER:
+		# In a lying frame every swinging piece is laid (_lying_aim), on the floor or not,
+		# so the frames of one knockdown agree on where it lies.
+		var swings := String(acc[name].get("move", "")) != ""
+		var lays := lying and swings and String(acc[name].get("attach", "")) != "head"
+		if under <= CLEAR_OVER and not lays:
 			continue
-		if String(acc[name].get("move", "")) == "":
+		if not swings:
 			if not lift_held:
 				continue
 			lift[name] = under - SOLE_SINK
 			j["lift"] = lift
+			continue
+		# Standing and kneeling frames: a small turn, fold and (wings) lift first, so the
+		# piece stays near the pose idle and run play it in.
+		if lift_held and not lying and _soft_clear(v, j, name, String(acc[name].move) == "wing"):
+			clear = (j.get("clear", {}) as Dictionary).duplicate()
+			lift = (j.get("lift", {}) as Dictionary).duplicate()
+			folds = (j.get("fold", {}) as Dictionary).duplicate()
 			continue
 		# The clearing turn nearest the frame before (or the least turn); where no turn
 		# clears it the piece also folds in, scaled down about its hinge.
@@ -697,10 +728,17 @@ func _clear_floor(v: String, j: Dictionary, lift_held := true, near := {}) -> vo
 		j["clear"] = clear
 		var rot0: float = part_xform(name, art_joints(j, v), v)[1]
 		var aim: float = wrapf(float(near.get(name, rot0)) - rot0, -PI, PI)
+		if lays:
+			# Lying or sitting: the piece lies where it reads as behind the body, not across it (see
+			# _lying_aim), rather than nearest the frame before.
+			aim = _lying_aim(v, j, name, String(acc[name].move) == "wing", rot0)
 		var lowest := [INF, 0.0, 1.0]
 		var best := [INF, 0.0, 1.0]
 		var fold := 1.0
-		while fold >= MIN_FOLD - 0.001 and best[0] == INF:
+		# Lying: every fold down to LYING_FOLD is tried, a shorter piece that lies flatter
+		# along the floor costing LYING_FOLD_COST radians per unit folded.
+		var least_fold := LYING_FOLD if lying else MIN_FOLD
+		while fold >= least_fold - 0.001 and (lying or best[0] == INF):
 			folds[name] = fold
 			j["fold"] = folds
 			for step in range(-MAX_CLEAR_TURN, MAX_CLEAR_TURN + 1):
@@ -712,15 +750,122 @@ func _clear_floor(v: String, j: Dictionary, lift_held := true, near := {}) -> vo
 					lowest = [low, turn, fold]
 				if low <= SOLE_SINK:
 					var cost := absf(wrapf(turn - aim, -PI, PI))
+					if lying:
+						cost += (1.0 - fold) * LYING_FOLD_COST
 					if cost < best[0]:
 						best = [cost, turn, fold]
 			fold -= FOLD_STEP
+		if best[0] == INF and lying:
+			# Nothing clears it down to LYING_FOLD: the old way, folding further.
+			while fold >= MIN_FOLD - 0.001 and best[0] == INF:
+				folds[name] = fold
+				j["fold"] = folds
+				for step in range(-MAX_CLEAR_TURN, MAX_CLEAR_TURN + 1):
+					clear[name] = base + deg_to_rad(step)
+					j["clear"] = clear
+					var low := lowest_of(v, j, [name])
+					if low < lowest[0]:
+						lowest = [low, deg_to_rad(step), fold]
+					if low <= SOLE_SINK:
+						var cost := absf(wrapf(deg_to_rad(step) - aim, -PI, PI))
+						if cost < best[0]:
+							best = [cost, deg_to_rad(step), fold]
+				fold -= FOLD_STEP
 		if best[0] == INF:
 			best = lowest
 		clear[name] = base + float(best[1])
 		folds[name] = best[2]
 		j["clear"] = clear
 		j["fold"] = folds
+		if lays:
+			var laid: Dictionary = (j.get("laid", {}) as Dictionary).duplicate()
+			laid[name] = true
+			j["laid"] = laid
+
+
+## Turn (from the frame's own, radians) that points a swinging piece of a lying frame
+## where it reads as lying behind the body: its longest reach (hinge -> farthest texel)
+## along the body towards the head and LYING_WING_UP up off it for wings (a fan behind
+## the shoulders, not a blade out of the chest), along the body towards the feet for a
+## cape or coat (cloth spread on the floor, not a sail standing up behind the hips).
+const LYING_WING_UP := 0.5
+const LYING_FOLD := 0.6
+const LYING_FOLD_COST := 1.5
+
+
+func _lying_aim(v: String, j: Dictionary, name: String, wing: bool, rot0: float) -> float:
+	var pts: PackedVector2Array = _part_edges(v).get(name, PackedVector2Array())
+	if pts.is_empty():
+		return 0.0
+	var piv: Vector2 = _cutout(v).parts[name].pivot
+	var tip := piv
+	for p in pts:
+		if p.distance_squared_to(piv) > tip.distance_squared_to(piv):
+			tip = p
+	var mass: Vector2 = (tip - piv).rotated(rot0)
+	var axis := ((j.neck as Vector2) - (j.pelvis as Vector2)).normalized()
+	var want := -axis
+	if absf(want.y) > absf(want.x):
+		# Sitting up: cloth lies on the floor under the legs, the way it lay under the
+		# body a frame before (the rig faces +x, the legs stretch out forward).
+		want = Vector2(1.0, 0.15).normalized()
+	if wing:
+		var a := axis.rotated(LYING_WING_UP)
+		var b := axis.rotated(-LYING_WING_UP)
+		want = a if a.y < b.y else b
+	return wrapf(want.angle() - mass.angle(), -PI, PI)
+
+
+## Clears a swinging accessory of the floor in a standing or kneeling frame with the
+## least visible change: a turn about its hinge, a fold (scale about the hinge) and, for
+## wings fanned out behind the back (`can_lift`), a lift, within the first of SOFT_TIERS
+## ([turn radians, least fold, lift world units]) that clears it, the mix with the least
+## sum of squares of each over the first tier's limits (so no one of them does it all).
+## Returns false (j unchanged) where even the last tier does not clear it.
+const SOFT_TIERS := [[0.35, 0.8, 3.0], [0.6, 0.7, 4.5], [0.9, 0.6, 6.0]]
+
+
+func _soft_clear(v: String, j: Dictionary, name: String, can_lift: bool) -> bool:
+	var clear: Dictionary = (j.get("clear", {}) as Dictionary).duplicate()
+	var folds: Dictionary = (j.get("fold", {}) as Dictionary).duplicate()
+	var lift: Dictionary = (j.get("lift", {}) as Dictionary).duplicate()
+	var base := float(clear.get(name, 0.0))
+	var fold0 := float(folds.get(name, 1.0))
+	var lift0 := float(lift.get(name, 0.0))
+	var unit: Array = SOFT_TIERS[0]
+	var t := j.duplicate()
+	var best := [INF, 0.0, 1.0, 0.0]
+	for tier in SOFT_TIERS:
+		var max_lift: float = float(tier[2]) if can_lift else 0.0
+		var steps := int(round(rad_to_deg(float(tier[0]))))
+		var fold := 1.0
+		while fold >= float(tier[1]) - 0.001:
+			folds[name] = fold0 * fold
+			t["fold"] = folds
+			for step in range(-steps, steps + 1):
+				var turn := deg_to_rad(step)
+				clear[name] = base + turn
+				t["clear"] = clear
+				var need := maxf(0.0, lowest_of(v, t, [name]) - SOLE_SINK)
+				if need > max_lift + 0.0001:
+					continue
+				var cost := pow(turn / float(unit[0]), 2) + pow((1.0 - fold) / (1.0 - float(unit[1])), 2) \
+						+ pow(need / float(unit[2]), 2)
+				if cost < best[0]:
+					best = [cost, turn, fold, need]
+			fold -= 0.025
+		if best[0] < INF:
+			break
+	if best[0] == INF:
+		return false
+	clear[name] = base + float(best[1])
+	folds[name] = fold0 * float(best[2])
+	lift[name] = lift0 + float(best[3])
+	j["clear"] = clear
+	j["fold"] = folds
+	if float(best[3]) > 0.0:
+		j["lift"] = lift
+	return true
 
 
 ## Pose-space joints (round the feet origin, see variant_joints with origin ZERO) in
