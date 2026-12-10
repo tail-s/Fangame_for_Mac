@@ -11,8 +11,12 @@ const HdPalette = preload("res://scripts/hd/hd_palette.gd")
 const HdTex = preload("res://scripts/hd/hd_tex.gd")
 const HdDraw = preload("res://scripts/hd/hd_draw.gd")
 const TRACK_TABLES := ["devices_t2", "fx_t3", "enemies_t4", "bosses_t5", "ui_t6", "backdrops_t7"]
-## Keys of a palette that are "signal" colours (saturated ones may not clash).
-const SIGNAL_KEYS := ["cap", "cap_dark", "accent"]
+## Keys of a palette that are "signal" colours (saturated ones may not clash). "fill" is
+## here too: shots fly across it, so a saturated fill may not sit in a reserved hue.
+const SIGNAL_KEYS := ["cap", "cap_dark", "accent", "fill"]
+## Key prefixes in track tables that are checked like signal colours: lights in the
+## backdrop (windows, beacons) must not look like player tech or harm either.
+const TRACK_SIGNAL_PREFIXES := ["signal", "window", "beacon", "cap", "accent", "trim"]
 ## Hairline highlights (under 1 unit wide): only their hue is checked, near-white is
 ## allowed (HD_WORLD.md §2.5).
 const HAIRLINE_KEYS := ["cap_light"]
@@ -29,7 +33,11 @@ func _run() -> void:
 	test_reserved_hues()
 	test_track_tables()
 	test_value_bands()
+	test_no_void_edge()
+	test_backdrop_lights()
 	test_atlases()
+	test_new_shapes()
+	test_eviction_and_prewarm()
 	await test_cached_mesh()
 	print("hd_kit_test: %d passed, %d failed" % [_pass, _fail])
 	quit(1 if _fail > 0 else 0)
@@ -69,13 +77,17 @@ func test_track_tables() -> void:
 			var entry: Dictionary = table[theme]
 			for k in entry:
 				var v = entry[k]
-				if v is String and String(v).is_valid_html_color() and (k in SIGNAL_KEYS or String(k).begins_with("signal")):
+				var is_sig := k in SIGNAL_KEYS
+				for pre in TRACK_SIGNAL_PREFIXES:
+					is_sig = is_sig or String(k).begins_with(pre)
+				if v is String and String(v).is_valid_html_color() and is_sig:
 					var r := HdStyle.reserved_clash(Color(v))
 					_check(r.ok, "%s[%s].%s clashes with reserved %s" % [t, theme, k, r.name])
 
 
+## Bands for EVERY theme in the table (the starting data T1 restyles must be legal too).
 func test_value_bands() -> void:
-	for theme in HdPalette.HD_STAGES:
+	for theme in HdPalette.P:
 		var pal := HdPalette.get_palette(theme)
 		var fill: float = (pal.fill as Color).get_luminance()
 		var back: float = (pal.back as Color).get_luminance()
@@ -84,6 +96,45 @@ func test_value_bands() -> void:
 		_check(back <= HdStyle.BAND_BACKWALL_MAX, "%s back wall luminance %.3f <= %.2f" % [theme, back, HdStyle.BAND_BACKWALL_MAX])
 		_check(fill - back >= HdStyle.FILL_OVER_BACK, "%s fill over back wall %.3f >= %.2f" % [theme, fill - back, HdStyle.FILL_OVER_BACK])
 		_check(cap - fill >= HdStyle.CAP_OVER_FILL, "%s cap over fill %.3f >= %.2f" % [theme, cap - fill, HdStyle.CAP_OVER_FILL])
+
+
+## The kill-zone lip is HOT on every stage: no palette carries its own lip colour.
+func test_no_void_edge() -> void:
+	for theme in HdPalette.P:
+		_check(not (HdPalette.P[theme] as Dictionary).has("void_edge"), "%s has no void_edge key (the lip is always HOT)" % theme)
+
+
+## The training backdrop's lit windows (backdrop.gd light) and beacons stay out of the
+## reserved hues (cyan is player tech).
+func test_backdrop_lights() -> void:
+	var Towers = load("res://scripts/level/backdrop.gd")
+	var t = Towers.new()
+	var r := HdStyle.reserved_clash(t.light)
+	_check(r.ok, "backdrop window light #%s clashes with reserved %s" % [t.light.to_html(false), r.name])
+	t.free()
+
+
+## radial / ring_grad / strip / haze build meshes (shapes the explosion and aura use).
+func test_new_shapes() -> void:
+	var m := HdDraw.bake_mesh(func() -> void:
+		HdDraw.radial(null, Vector2.ZERO, 4.0, [[0.0, Color.WHITE], [0.5, Color.YELLOW], [1.0, Color(1, 0, 0, 0)]])
+		HdDraw.ring_grad(null, Vector2.ZERO, 6.0, 2.0, Color.WHITE)
+		HdDraw.strip(null, HdDraw.arc_pts(Vector2.ZERO, 5.0, 3.0, 0.0, TAU), 1.0, Color.WHITE, true)
+		HdDraw.haze(null, HdDraw.ngon(Vector2.ZERO, 3.0), HdStyle.CYAN, 3.0))
+	_check(m.get_surface_count() == 1 and m.surface_get_array_len(0) > 100, "new shapes bake into one mesh")
+
+
+## LRU eviction keeps recently drawn meshes; prewarm bakes queued keys in budgeted steps.
+func test_eviction_and_prewarm() -> void:
+	var painter := func() -> void: HdDraw.disc(null, Vector2.ZERO, 1.0, Color.WHITE)
+	var key := ["hd_kit_prewarm", randi()]
+	HdDraw.prewarm([[key, painter]])
+	_check(not HdDraw.is_cached(key), "prewarm only queues")
+	var left := HdDraw.prewarm_step(100000)
+	_check(left == 0 and HdDraw.is_cached(key), "prewarm_step bakes the queue")
+	var before := HdDraw.cache_size()
+	HdDraw._evict()
+	_check(HdDraw.cache_size() == before - before / 4, "eviction drops a quarter (%d -> %d)" % [before, HdDraw.cache_size()])
 
 
 func test_atlases() -> void:

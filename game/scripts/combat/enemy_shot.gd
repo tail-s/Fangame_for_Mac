@@ -98,12 +98,10 @@ func _draw_hd() -> void:
 static func paint_pellet(f: int) -> void:
 	var e: Array = HdStyle.ENEMY
 	var spin := f * (PI * 0.5) / HD_LOOP
-	HdDraw.trail(null, PackedVector2Array([Vector2(-10, 0), Vector2(-6, 0), Vector2(-3, 0), Vector2(-1, 0)]),
-			3.4, Color(e[1], 0.8))
 	var star := PackedVector2Array()
 	for i in 8:
 		star.append(Vector2.from_angle(spin + i * PI * 0.25) * (4.4 if i % 2 == 0 else 2.2))
-	HdDraw.disc(null, Vector2.ZERO, 3.8, Color(e[0], 0.45), 1.6)
+	HdDraw.disc(null, Vector2.ZERO, 3.4, Color(e[0], 0.9), 0.8)
 	HdDraw.poly(null, star, e[0])
 	HdDraw.disc(null, Vector2.ZERO, 2.7, e[1])
 	HdDraw.disc(null, Vector2(-0.35, -0.35), 1.75, e[2], 0.5)
@@ -113,3 +111,13 @@ static func paint_pellet(f: int) -> void:
 func _draw_halo(ci: CanvasItem) -> void:
 	var tier: Array = HdStyle.ENERGY_TIER[0]
 	HdDraw.glow(ci, Vector2.ZERO, tier[1] * 1.2, HdStyle.ENEMY[1], HdStyle.GLOW_SHOT)
+	# Ribbon trail on the additive layer (rule E1), against the flight direction.
+	var ang := velocity.angle() if velocity.length_squared() > 0.01 else 0.0
+	HdDraw.cached(ci, ["eshot_trail"], paint_trail, Transform2D(ang, Vector2.ZERO))
+
+
+static func paint_trail() -> void:
+	var e: Array = HdStyle.ENEMY
+	HdDraw.trail(null, PackedVector2Array([Vector2(-11, 0), Vector2(-6, 0), Vector2(-3, 0), Vector2(0, 0)]),
+			3.6, Color(e[1], 0.9))
+	HdDraw.trail(null, PackedVector2Array([Vector2(-7, 0), Vector2(-3, 0), Vector2(0, 0)]), 1.2, Color(e[2], 0.8))

@@ -40,6 +40,7 @@ func build() -> void:
 		towers.base_y = spec[5]
 		towers.window_rows = spec[6]
 		towers.lit_share = spec[7]
+		towers.hero = spec[3] == 3  # the mid layer carries the landmark tower
 		layer.add_child(towers)
 
 

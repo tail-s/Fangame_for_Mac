@@ -213,8 +213,11 @@ static func _reset() -> void:
 # frame index in the key (tools/hd/hd_bench.gd measures it).
 
 static var _meshes := {}
-## Safety valve: the cache is cleared when it grows past this many meshes (a key that
-## carries a float by mistake would otherwise grow it for ever).
+## Frame each cached key was last drawn (Engine.get_frames_drawn), for LRU eviction.
+static var _stamp := {}
+## Safety valve: past this many meshes the least recently drawn quarter is dropped (a key
+## that carries a float by mistake would otherwise grow the cache for ever). Never a
+## clear-all: the meshes on screen stay.
 const MESH_CACHE_MAX := 6000
 
 
@@ -229,10 +232,58 @@ static func cached(ci: CanvasItem, key, painter: Callable, xform := Transform2D.
 	if m == null:
 		m = bake_mesh(painter)
 		if _meshes.size() >= MESH_CACHE_MAX:
-			_meshes.clear()
+			_evict()
 		_meshes[key] = m
+	_stamp[key] = Engine.get_frames_drawn()
 	if m.get_surface_count() > 0:
 		ci.draw_mesh(m, null, xform, modulate)
+
+
+## Drops the least recently drawn quarter of the mesh cache.
+static func _evict() -> void:
+	var keys := _meshes.keys()
+	keys.sort_custom(func(a, b) -> bool: return int(_stamp.get(a, -1)) < int(_stamp.get(b, -1)))
+	for i in keys.size() / 4:
+		_meshes.erase(keys[i])
+		_stamp.erase(keys[i])
+	evictions += 1
+
+
+## How many times the cache evicted (tools/hd/hd_bench.gd and tests read it).
+static var evictions := 0
+
+
+# --- prewarm -------------------------------------------------------------------------------
+# Cached meshes bake the first time a key is drawn (1-3 ms each on a quiet M-series
+# machine, much more under load). Painters that a stage will certainly use register
+# [key, painter] pairs here at stage build (scripts/hd/hd_prewarm.gd collects them);
+# HdPrewarm bakes the queue a few milliseconds per frame so no bake lands in a fight.
+
+static var _queue: Array = []
+
+
+## Queues [key, painter] pairs to bake ahead of use (keys already cached are skipped).
+static func prewarm(entries: Array) -> void:
+	for e in entries:
+		if not _meshes.has(e[0]):
+			_queue.append(e)
+
+
+## Bakes queued meshes until `budget_usec` is spent; returns how many are left.
+static func prewarm_step(budget_usec := 3000) -> int:
+	var t0 := Time.get_ticks_usec()
+	while not _queue.is_empty() and Time.get_ticks_usec() - t0 < budget_usec:
+		var e: Array = _queue.pop_front()
+		if not _meshes.has(e[0]):
+			if _meshes.size() >= MESH_CACHE_MAX:
+				_evict()
+			_meshes[e[0]] = bake_mesh(e[1])
+			_stamp[e[0]] = Engine.get_frames_drawn()
+	return _queue.size()
+
+
+static func is_cached(key) -> bool:
+	return _meshes.has(key)
 
 
 ## Builds an ArrayMesh from the HdDraw shapes `painter.call()` makes (no canvas item:
@@ -442,6 +493,77 @@ static func rrect_points(r: Rect2, radius: float, steps := 3) -> PackedVector2Ar
 	return out
 
 
+## Radial gradient disc: `stops` = [[t, Color], ...] with t from 0 (centre) to 1 (rim)
+## ascending; colours (alpha included) interpolate smoothly between rings, so a fire
+## puff goes white -> yellow -> orange inside one shape with no hard tone steps. A rim
+## stop with alpha > 0 gets the AA feather outside it.
+static func radial(ci: CanvasItem, pos: Vector2, r: float, stops: Array, squash := Vector2.ONE) -> void:
+	if r <= 0.0 or stops.size() < 2:
+		return
+	var segs := clampi(int(sqrt(r) * 8.0) + 8, 12, 48)
+	var base := _mp.size()
+	var c0: Color = stops[0][1]
+	_mp.append(pos)
+	_mc.append(c0)
+	var rings := []
+	for s in stops:
+		if float(s[0]) > 0.0:
+			rings.append(s)
+	var last: Color = stops[stops.size() - 1][1]
+	if last.a > 0.0:
+		rings.append([1.0 + AA / r, Color(last, 0.0)])
+	for ri in rings.size():
+		var t: float = rings[ri][0]
+		var col: Color = rings[ri][1]
+		for i in segs:
+			_mp.append(pos + (Vector2.from_angle(i * TAU / segs) * r * t) * squash)
+			_mc.append(col)
+	for i in segs:
+		_mi.append_array([base, base + 1 + i, base + 1 + (i + 1) % segs])
+	for ri in range(1, rings.size()):
+		var a := base + 1 + (ri - 1) * segs
+		var b := base + 1 + ri * segs
+		for i in segs:
+			var j := (i + 1) % segs
+			_mi.append_array([a + i, b + i, b + j, a + i, b + j, a + j])
+	_emit(ci)
+
+
+## Soft ring (shock front): full `col` at radius r, fading to 0 over `inner` inward and
+## over `outer` outward. Thick inside and thin outside reads as a wave moving out (never
+## a reticle: no ticks, no hard inner edge).
+static func ring_grad(ci: CanvasItem, pos: Vector2, r: float, inner: float, col: Color, outer := AA * 2.0) -> void:
+	if r <= 0.0 or col.a <= 0.0:
+		return
+	var segs := clampi(int(r * 5.0) + 16, 16, 96)
+	var radii := [maxf(r - inner, 0.0), r, r + outer]
+	var alphas := [0.0, col.a, 0.0]
+	var base := _mp.size()
+	for i in segs:
+		var u := Vector2.from_angle(i * TAU / segs)
+		for k in 3:
+			_mp.append(pos + u * radii[k])
+			_mc.append(Color(col, alphas[k]))
+	for i in segs:
+		var a := base + i * 3
+		var b := base + ((i + 1) % segs) * 3
+		for k in 2:
+			_mi.append_array([a + k, b + k, b + k + 1, a + k, b + k + 1, a + k + 1])
+	_emit(ci)
+
+
+## The haze of an energy body (§2.6 layer 1) on its own: the silhouette at 0.92 scale in
+## ramp[1], feathered over half the size. ADDITIVE layer only (rule E1: every energy
+## layer under 0.6 alpha is additive, or it greys out over dark walls).
+static func haze(ci: CanvasItem, pts: PackedVector2Array, ramp: Array, size: float, alpha := 0.33) -> void:
+	var c := Vector2.ZERO
+	for p in pts:
+		c += p
+	c /= maxf(pts.size(), 1)
+	_fill(_scaled(pts, c, 0.92), Color(ramp[1], alpha), size * 0.55)
+	_emit(ci)
+
+
 # --- energy --------------------------------------------------------------------------------
 
 ## Energy core: a rim of ramp[1], a lit body of ramp[2] off-centre towards the light,
@@ -466,6 +588,41 @@ static func streak(ci: CanvasItem, tail: Vector2, head: Vector2, w: float, col: 
 	if centre.a > 0.0:
 		_fill(_capsule_pts(tail.lerp(head, 0.35), head, maxf(w * 0.35, AA) * 0.5), centre)
 	_emit(ci)
+
+
+## Constant-width band along `pts` (open, or closed when `closed`), feathered on both
+## sides, one triangle strip with no overlaps: safe on an ADDITIVE layer (overlapping
+## capsules would add up into bright dots at every joint). Rings, orbits, beams.
+static func strip(ci: CanvasItem, pts: PackedVector2Array, w: float, col: Color, closed := false, feather := AA) -> void:
+	var n := pts.size()
+	if n < 2 or col.a <= 0.0:
+		return
+	var base := _mp.size()
+	var clear := Color(col, 0.0)
+	var half := w * 0.5
+	for i in n:
+		var a := pts[(i - 1 + n) % n] if closed or i > 0 else pts[i]
+		var b := pts[(i + 1) % n] if closed or i < n - 1 else pts[i]
+		var d := (b - a).normalized()
+		var nrm := Vector2(-d.y, d.x)
+		_mp.append_array([pts[i] + nrm * (half + feather), pts[i] + nrm * half, pts[i] - nrm * half, pts[i] - nrm * (half + feather)])
+		_mc.append_array([clear, col, col, clear])
+	var segs := n if closed else n - 1
+	for i in segs:
+		var a := base + i * 4
+		var b := base + ((i + 1) % n) * 4
+		for k in 3:
+			_mi.append_array([a + k, b + k, b + k + 1, a + k, b + k + 1, a + k + 1])
+	_emit(ci)
+
+
+## Points of an ellipse arc (radii `rx`, `ry`, turned by `tilt`) from angle a0 to a1.
+static func arc_pts(pos: Vector2, rx: float, ry: float, a0: float, a1: float, tilt := 0.0, steps := 24) -> PackedVector2Array:
+	var out := PackedVector2Array()
+	for i in steps + 1:
+		var a := lerpf(a0, a1, float(i) / steps)
+		out.append(pos + Vector2(cos(a) * rx, sin(a) * ry).rotated(tilt))
+	return out
 
 
 ## Four-point star (a glint or an impact flash): arms of `r`, waist `w`.
@@ -513,7 +670,7 @@ static func trail(ci: CanvasItem, pts: PackedVector2Array, w: float, col: Color,
 ## inner layers are the silhouette scaled toward `heart` (default: the centre pushed
 ## toward the shot's nose, +x). `size` is the silhouette's radius, for feathers.
 static func energy(ci: CanvasItem, pts: PackedVector2Array, ramp: Array, size: float,
-		heart := Vector2.INF, haze := 0.55) -> void:
+		heart := Vector2.INF, haze := 0.0) -> void:
 	var c := Vector2.ZERO
 	for p in pts:
 		c += p

@@ -13,14 +13,16 @@ extends RefCounted
 ##                           never red / magenta (reserved for harm) and never in a
 ##                           reserved hue band (HdStyle.RESERVED; tests/hd_kit_test.gd)
 ##   back                    tint multiplied over the back wall (darker, bluer than fill)
-##   void / void_edge        kill-zone body and its hazard lip (the glow that hangs DOWN
-##                           from the opening; red is right here: the void kills)
+##   void                    kill-zone body. Its hazard lip (the glow that hangs DOWN
+##                           from the opening) is ALWAYS HdStyle.HOT: harm reads the
+##                           same on every stage, so it is not a palette key.
 ##   glass                   pane tint (alpha = coverage)
 ##   pattern (String)        the material's interior pattern in bake_world.gd
 ##   cap_style (String)      floor surface: trim, glass, hazard, sand, snow, rubble, glow
 ## Only "training" and "trim" are baked at HD so far (HD_STAGES); every other entry is a
-## starting point for track T1, from the 1x tilesets (tools/bake_tiles.gd) with caps and
-## accents moved out of the reserved hue bands.
+## starting point for track T1, from the 1x tilesets (tools/bake_tiles.gd) with caps,
+## accents and saturated fills moved out of the reserved hue bands and every value moved
+## into the §2.4 bands (tests/hd_kit_test.gd checks ALL themes, not only HD_STAGES).
 ##
 ## OWNERSHIP: track T1 alone edits this file. Another track that needs per-stage colours
 ## of its own (device trims, enemy tints, backdrop skies) keeps them in its own file
@@ -32,43 +34,43 @@ const HD_STAGES := ["training", "trim"]
 const P := {
 	"training": {"fill": "1f3b62", "dark": "142a47", "light": "2f5585", "hi": "6f9fd0",
 			"cap": "7ff0a0", "cap_light": "dcffe6", "cap_dark": "2c8a5c", "accent": "5ee89a",
-			"back": "0b1428", "void": "04050b", "void_edge": "ff3b4f", "glass": "8cc8ff",
+			"back": "0b1428", "void": "04050b", "glass": "8cc8ff",
 			"pattern": "panel", "cap_style": "trim"},
 	"trim": {"fill": "3a4458", "dark": "262d3c", "light": "56647e", "hi": "9aaccc",
 			"cap": "9ad8b0", "cap_light": "e2f7ea", "cap_dark": "4a7a62", "accent": "5ee89a",
-			"back": "141824", "void": "05060c", "void_edge": "8fd8ff", "glass": "8cc8ff",
+			"back": "141824", "void": "05060c", "glass": "8cc8ff",
 			"pattern": "girder", "cap_style": "trim"},
 	"prism_gecko": {"fill": "2b2452", "dark": "1d1838", "light": "40377a", "hi": "8c7ad8",
 			"cap": "9d7ae6", "cap_light": "e2d4ff", "cap_dark": "5a3f9e", "accent": "e07af0",
-			"back": "120e26", "void": "0c0a1c", "void_edge": "c8fbff", "glass": "b7a2ff",
+			"back": "120e26", "void": "0c0a1c", "glass": "b7a2ff",
 			"pattern": "crystal", "cap_style": "glass"},
 	"gravity_albatross": {"fill": "2f384c", "dark": "202737", "light": "47536c", "hi": "8ea0bf",
 			"cap": "c8d0dc", "cap_light": "eef2f8", "cap_dark": "7c8798", "accent": "7ee08a",
-			"back": "141a26", "void": "1b1230", "void_edge": "e2d4ff", "glass": "9fc0e0",
+			"back": "131926", "void": "1b1230", "glass": "9fc0e0",
 			"pattern": "hull", "cap_style": "hazard"},
-	"solar_fennec": {"fill": "8a5a3c", "dark": "684230", "light": "ad7a52", "hi": "e0b083",
+	"solar_fennec": {"fill": "54423a", "dark": "3c302a", "light": "7a6c65", "hi": "c9b29a",
 			"cap": "e0cfa6", "cap_light": "f7ead0", "cap_dark": "86785f", "accent": "b48cf0",
-			"back": "3a2418", "void": "4a1408", "void_edge": "fff0b0", "glass": "ffd9a0",
+			"back": "22160f", "void": "4a1408", "glass": "ffd9a0",
 			"pattern": "sandstone", "cap_style": "sand"},
-	"cryo_narwhal": {"fill": "2f4b70", "dark": "22385a", "light": "4a6f98", "hi": "a8cde8",
+	"cryo_narwhal": {"fill": "2a4466", "dark": "1e3149", "light": "596d88", "hi": "a8c4e0",
 			"cap": "9fc0dc", "cap_light": "e4f2fc", "cap_dark": "5f78a8", "accent": "8ea4ff",
-			"back": "121e33", "void": "05060c", "void_edge": "8fd8ff", "glass": "c4e8ff",
+			"back": "0f192c", "void": "05060c", "glass": "c4e8ff",
 			"pattern": "frost", "cap_style": "snow"},
-	"terra_pangolin": {"fill": "4c3e35", "dark": "382d27", "light": "6a574b", "hi": "a88f7a",
-			"cap": "927d66", "cap_light": "c7ae90", "cap_dark": "5c4c3e", "accent": "8fe07a",
-			"back": "1e1814", "void": "12151d", "void_edge": "e34f5b", "glass": "9a8a78",
+	"terra_pangolin": {"fill": "3e332c", "dark": "2d2520", "light": "68605a", "hi": "a8998a",
+			"cap": "9c8770", "cap_light": "cdb898", "cap_dark": "5c4c3e", "accent": "8fe07a",
+			"back": "1e1814", "void": "12151d", "glass": "9a8a78",
 			"pattern": "rock", "cap_style": "rubble"},
 	"pulse_cicada": {"fill": "283045", "dark": "1a2030", "light": "3d4760", "hi": "7c88a8",
 			"cap": "b8f04a", "cap_light": "eaffc0", "cap_dark": "5e8a20", "accent": "8a9cff",
-			"back": "10141f", "void": "141a28", "void_edge": "fff3a8", "glass": "a0e8e8",
+			"back": "10141f", "void": "141a28", "glass": "a0e8e8",
 			"pattern": "grate", "cap_style": "trim"},
 	"final_eden_core": {"fill": "1c1634", "dark": "120e24", "light": "2c2350", "hi": "6a5aa8",
 			"cap": "b08cff", "cap_light": "e6dcff", "cap_dark": "5a3fa0", "accent": "b78af3",
-			"back": "0a0818", "void": "0c0a1c", "void_edge": "c8fbff", "glass": "c8b4ff",
+			"back": "0a0818", "void": "0c0a1c", "glass": "c8b4ff",
 			"pattern": "circuit", "cap_style": "glow"},
-	"ice": {"fill": "5a8ab5", "dark": "466f99", "light": "86b2d8", "hi": "d4ecff",
+	"ice": {"fill": "2c4a6e", "dark": "20354f", "light": "5a728e", "hi": "b4cce6",
 			"cap": "9cbcd8", "cap_light": "e4f2fc", "cap_dark": "5f78a8", "accent": "98a8ff",
-			"back": "1c2c44", "void": "05060c", "void_edge": "8fd8ff", "glass": "e0f4ff",
+			"back": "0f192a", "void": "05060c", "glass": "e0f4ff",
 			"pattern": "ice", "cap_style": "snow"},
 }
 

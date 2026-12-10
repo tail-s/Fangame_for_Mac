@@ -131,8 +131,11 @@ func _panel(r, variant: int) -> void:
 		r.rect(Rect2(0, py + 7.75, T, HdStyle.DETAIL), INK, 0.75)
 	r.rect(Rect2(0, 0, HdStyle.HAIR * 3.0, T), _p.light, 0.8)
 	r.rect(Rect2(T - HdStyle.DETAIL, 0, HdStyle.DETAIL, T), INK, 0.6)
-	for c in [Vector2(2.2, 2.4), Vector2(13.8, 2.4), Vector2(2.2, 10.4), Vector2(13.8, 10.4)]:
-		_rivet(r, c)
+	# Rivets (G3) only on detail variants, and only at the plate corners beside the
+	# mid seam: the plain plate (55 % of cells, and the base of every macro) is quiet.
+	if variant > 0:
+		for c in [Vector2(2.2, 6.4), Vector2(13.8, 6.4)]:
+			_rivet(r, c)
 	match variant:
 		1:
 			# Vent: inset slot with four slats.
@@ -176,10 +179,13 @@ func _girder(r, variant: int) -> void:
 			r.rect(Rect2(0.6, 7.6, T - 1.35, HdStyle.DETAIL), INK, 0.8)
 			r.rect(Rect2(0.6, 7.85, T - 1.35, 0.4), _p.light)
 		2:
-			for seg in [[Vector2(2.5, 2.5), Vector2(13.5, 13.5)], [Vector2(13.5, 2.5), Vector2(2.5, 13.5)]]:
-				r.line(seg[0], seg[1], 1.6, INK, 0.85)
-				r.line(seg[0], seg[1], 1.0, _p.light)
-				r.line(seg[0] + Vector2(0, -0.2), seg[1] + Vector2(0, -0.2), 0.3, _p.hi, 0.6)
+			# Corner gusset: a short diagonal knee brace in the lower-left corner (never a
+			# full-cell X: an X-braced crate reads as "breakable", §2.3 G9).
+			var gus := PackedVector2Array([Vector2(1.0, 8.0), Vector2(1.0, 14.6), Vector2(7.6, 14.6)])
+			r.poly_o(gus, _p.fill.lerp(_p.light, 0.3), INK, HdStyle.DETAIL)
+			r.line(Vector2(1.6, 9.2), Vector2(6.4, 14.0), 0.3, _p.hi, 0.6)
+			r.line(Vector2(1.0, 8.0), Vector2(7.6, 14.6), 0.9, INK, 0.85)
+			r.line(Vector2(1.3, 8.0), Vector2(7.9, 14.6), 0.4, _p.light)
 		3:
 			r.rrect(Rect2(5.5, 5.5, 5.0, 5.0), 1.0, INK)
 			r.rrect(Rect2(6.0, 6.0, 4.0, 4.0), 0.8, _p.dark)
@@ -232,12 +238,22 @@ func _macros() -> Array:
 ## 2 x 2 machinery bay: inked recess, two pipes with flanges and a riser, a gauge, a
 ## grille and a status light (accent).
 func _macro_bay(r) -> void:
-	var bay := Rect2(3.0, 3.0, 26.0, 26.0)
-	r.rrect(bay.grow(OW), 1.6, INK)
-	r.rrect(bay, 1.2, VecRaster.vgrad(_p.dark.darkened(0.45), _p.dark.darkened(0.2), 3.0, 29.0))
-	r.rect(Rect2(bay.position.x, bay.position.y, bay.size.x, 1.0), INK, 0.55)
-	r.rect(Rect2(bay.position.x, bay.position.y, 0.8, bay.size.y), INK, 0.4)
-	r.rect(Rect2(bay.position.x, bay.end.y - 0.4, bay.size.x, 0.4), _p.light, 0.5)
+	# A framed service panel, not a hole: a raised lit frame (light top / left, shadow
+	# bottom / right) around an inset no darker than fill.darkened(0.28) (§2.3 G5).
+	var frame := Rect2(2.0, 2.0, 28.0, 28.0)
+	r.rrect(frame.grow(OW), 2.0, INK)
+	r.rrect(frame, 1.6, _p.fill.lerp(_p.light, 0.35))
+	r.rect(Rect2(frame.position.x, frame.position.y, frame.size.x, 0.5), _p.hi, 0.7)
+	r.rect(Rect2(frame.position.x, frame.position.y, 0.5, frame.size.y), _p.hi, 0.5)
+	r.rect(Rect2(frame.position.x, frame.end.y - 0.8, frame.size.x, 0.8), _p.dark)
+	r.rect(Rect2(frame.end.x - 0.8, frame.position.y, 0.8, frame.size.y), _p.dark)
+	var bay := Rect2(3.5, 3.5, 25.0, 25.0)
+	r.rrect(bay.grow(HdStyle.DETAIL), 1.2, INK)
+	r.rrect(bay, 1.0, VecRaster.vgrad(_p.fill.darkened(0.28), _p.fill.darkened(0.16), 3.5, 28.5))
+	r.rect(Rect2(bay.position.x, bay.position.y, bay.size.x, 0.8), _p.dark, 0.8)
+	r.rect(Rect2(bay.position.x, bay.end.y - 0.4, bay.size.x, 0.4), _p.light, 0.6)
+	for c in [Vector2(3.0, 3.0), Vector2(29.0, 3.0), Vector2(3.0, 29.0), Vector2(29.0, 29.0)]:
+		_rivet(r, c)
 	for py in [10.0, 16.5]:
 		r.line(Vector2(3.5, py), Vector2(28.5, py), 3.4, INK)
 		r.line(Vector2(3.5, py), Vector2(28.5, py), 2.4, _p.light.lerp(_p.fill, 0.35))

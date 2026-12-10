@@ -10,7 +10,13 @@ const Batch = preload("res://scripts/level/backdrops/batch.gd")
 const WIDTH := 384.0
 
 var color := Color("142a47")
-var light := Color("00b8be")
+## Window light: a pale desaturated blue-white (cyan is reserved for player tech,
+## HD_WORLD.md §2.5; tests/hd_kit_test.gd checks it).
+var light := Color("aab4dc")
+## One HERO tower per tile (the tallest): setbacks, rooftop plant, an antenna with a
+## beacon and a lit crown edge, the reference for how much a backdrop landmark carries.
+var hero := false
+var _hero := -1
 var seed_value := 1
 var max_height := 200.0
 ## Screen y of the tower feet (below the bottom edge so they never end in view).
@@ -44,6 +50,13 @@ func _ready() -> void:
 			if rng.randf() < 0.6:
 				_masts.append([crown.get_center().x, crown.position.y, rng.randf_range(6.0, 16.0)])
 		x += w + rng.randf_range(4.0, 22.0)
+	if hero:
+		var best := 0.0
+		for i in _towers.size():
+			var t := _towers[i]
+			if t.size.x >= 26.0 and t.size.y > best and t.end.x < WIDTH - 4.0:
+				best = t.size.y
+				_hero = i
 
 
 func _draw() -> void:
@@ -65,7 +78,51 @@ func _draw() -> void:
 		b.rect(Rect2(r.end.x - 1.2, r.position.y, 1.2, r.size.y), Color(color.darkened(0.25), 0.8))
 		b.rect(Rect2(r.position.x, r.position.y, r.size.x, 0.6), Color(rim, 0.35))
 		_windows(b, r)
+	if _hero >= 0:
+		_hero_tower(b, _towers[_hero])
 	b.flush(self)
+
+
+## The landmark: the tower rises in two setbacks above its roof, each with a lit crown
+## edge (rim on top and on the lit left side), rooftop plant boxes, a lattice antenna
+## with a soft beacon, and a vertical light seam down the face. Stays within the
+## backdrop band: the brightest part is the thin crown edge.
+func _hero_tower(b: Batch, r: Rect2) -> void:
+	var rim := color.lerp(light, 0.55)
+	var top_c := color.lightened(0.09)
+	var tiers := [Rect2(r.position.x + r.size.x * 0.12, r.position.y - 16.0, r.size.x * 0.76, 16.0),
+			Rect2(r.position.x + r.size.x * 0.27, r.position.y - 30.0, r.size.x * 0.46, 14.0)]
+	for t in tiers:
+		b.vgradient(t, top_c, color)
+		b.rect(Rect2(t.position, Vector2(0.6, t.size.y)), Color(rim, 0.6))
+		b.rect(Rect2(t.end.x - 1.0, t.position.y, 1.0, t.size.y), Color(color.darkened(0.25), 0.8))
+	# Lit crown edges: the roof and both setbacks, a chamfered corner on the lit side.
+	for t in [r, tiers[0], tiers[1]]:
+		b.rect(Rect2(t.position.x, t.position.y, t.size.x, 0.5), Color(rim, 0.85))
+		b.tri(t.position, t.position + Vector2(2.0, 0), t.position + Vector2(0, 2.0), Color(rim, 0.5))
+	# Rooftop plant on the first setback's ledge and on the roof.
+	for box in [Rect2(r.position.x + 2.0, r.position.y - 3.0, 4.0, 3.0), Rect2(tiers[0].end.x - 6.0, tiers[0].position.y - 2.4, 4.5, 2.4),
+			Rect2(tiers[0].position.x + 1.5, tiers[0].position.y - 1.8, 2.6, 1.8)]:
+		b.rect(box, color)
+		b.rect(Rect2(box.position, Vector2(box.size.x, 0.4)), Color(rim, 0.5))
+	# Lattice antenna on the top tier, guy wires, beacon (soft, under GLOW_AMBIENT).
+	var ax := tiers[1].get_center().x
+	var at := tiers[1].position.y - 22.0
+	b.quad(Vector2(ax - 1.6, tiers[1].position.y), Vector2(ax - 0.3, at), Vector2(ax + 0.3, at), Vector2(ax + 1.6, tiers[1].position.y), color)
+	for k in 5:
+		var y := tiers[1].position.y - 4.0 - k * 3.6
+		var hw := lerpf(1.5, 0.4, (tiers[1].position.y - y) / 22.0)
+		b.line(Vector2(ax - hw, y), Vector2(ax + hw, y - 1.8), Color(rim, 0.35), 0.25)
+	b.line(Vector2(ax, at + 4.0), Vector2(tiers[1].position.x - 2.0, tiers[1].position.y), Color(color, 0.9), 0.3)
+	b.line(Vector2(ax, at + 4.0), Vector2(tiers[1].end.x + 2.0, tiers[1].position.y), Color(color, 0.9), 0.3)
+	b.circle(Vector2(ax, at - 0.6), 2.4, Color(light, 0.1), 12)
+	b.circle(Vector2(ax, at - 0.6), 0.6, Color(light.lightened(0.4), 0.8), 10)
+	# Light seam down the face (lit share of a strip, broken by floors).
+	var sx := r.position.x + r.size.x * 0.5 - 0.3
+	var y := r.position.y + 4.0
+	while y < base_y - 12.0:
+		b.rect(Rect2(sx, y, 0.6, 7.0), Color(light, 0.22))
+		y += 9.0
 
 
 ## Window slits in columns: most dim, a few lit (with a faint glow under the slit).

@@ -20,7 +20,9 @@ const ROW_BACK := 5
 ## (same table as bake_world.gd MACROS, plus the frequency). A piece is placed only where
 ## every one of its cells is a wall interior (no exposed side), on a grid aligned to its
 ## own size, chosen by a hash of the block: frequency rules in HD_WORLD.md §2.3.
-const MACROS := [["bay", 2, 2, 0, 7], ["rib", 1, 3, 4, 6], ["plate", 3, 2, 7, 9], ["strip", 1, 2, 13, 8]]
+## Checked in this order (the first piece that fits wins): the big plate and the rib
+## carry the structure, the machinery bay is the rarest accent.
+const MACROS := [["plate", 3, 2, 7, 5], ["rib", 1, 3, 4, 5], ["strip", 1, 2, 13, 8], ["bay", 2, 2, 0, 10]]
 ## Depth shading of wall interiors: alpha of the dark overlay per cell of distance from
 ## the nearest exposed surface (1..DEPTH_MAX), so the cap band stays the brightest
 ## walkable read and deep rock recedes.
@@ -364,7 +366,7 @@ func _draw_lights() -> void:
 ## chevrons, never a light line on top (that would read as a ledge).
 func draw_void(ci: CanvasItem, x: int, y: int, pos: Vector2) -> void:
 	var void_c: Color = lv._hd_pal.get("void", Color("04050b"))
-	var edge: Color = lv._hd_pal.get("void_edge", HdStyle.HOT[1])
+	var edge: Color = HdStyle.HOT[1]  # harm reads the same on every stage (§2.8)
 	var d := 0
 	while d < 3 and lv.cell(x, y - d - 1) == "*":
 		d += 1

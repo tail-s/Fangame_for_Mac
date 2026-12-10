@@ -18,6 +18,7 @@ var reach := 12.0
 var _t := 0.0
 var _seed := 0
 var _halo: Node2D
+var _add: Node2D
 
 const HdDraw = preload("res://scripts/hd/hd_draw.gd")
 const HdStyle = preload("res://scripts/hd/hd_style.gd")
@@ -27,6 +28,7 @@ func _ready() -> void:
 	z_index = 20
 	_seed = hash(Vector2i(position.round()))
 	_halo = HdDraw.glow_layer(self, _draw_halo, true)
+	_add = HdDraw.glow_layer(self, _draw_add, false)
 
 
 func _process(delta: float) -> void:
@@ -55,28 +57,47 @@ const FRAMES := 10
 func _draw() -> void:
 	if _halo != null:
 		_halo.queue_redraw()
+		_add.queue_redraw()
 	var k := clampf(_t / duration, 0.0, 0.999)
 	var f := int(k * FRAMES)
 	var v := _seed % 3
 	var tones := _tones()
 	var xf := Transform2D(normal.angle(), Vector2.ZERO)
-	HdDraw.cached(self, ["spark", tones[1].to_rgba32(), v, streaks, int(reach), f],
-			paint.bind(tones, v, f, streaks, reach), xf)
+	HdDraw.cached(self, ["spark", tones[1].to_rgba32(), v, f], paint.bind(tones, v, f), xf)
 
 
-## Frame f of a spark facing +x (energy: no ink): a hexagonal flash with a white heart,
-## a thin ring, then hot-headed streaks fanning within 60 degrees, sagging and cooling.
-static func paint(tones: Array, v: int, f: int, n: int, far_max: float) -> void:
+func _draw_add(ci: CanvasItem) -> void:
+	var k := clampf(_t / duration, 0.0, 0.999)
+	var f := int(k * FRAMES)
+	var v := _seed % 3
+	var tones := _tones()
+	var xf := Transform2D(normal.angle(), Vector2.ZERO)
+	HdDraw.cached(ci, ["spark_add", tones[1].to_rgba32(), v, streaks, int(reach), f],
+			paint_add.bind(tones, v, f, streaks, reach), xf)
+
+
+## Frame f of a spark facing +x, opaque part (energy: no ink): the hexagonal flash
+## body with a white heart, first 40 % of the life.
+static func paint(tones: Array, v: int, f: int) -> void:
 	var k := (f + 0.5) / FRAMES
 	var ramp := [tones[3], tones[1], tones[0], Color.WHITE]
 	if k < 0.4:
 		var fl := 1.0 - k / 0.4
-		HdDraw.disc(null, Vector2.ZERO, 4.0 * fl + 1.0, Color(tones[2], 0.45 * fl), 2.0)
-		HdDraw.energy(null, HdDraw.ngon(Vector2.ZERO, 2.6 * (0.5 + fl), 6, v * 0.4), ramp, 2.6, Vector2.ZERO, 0.0)
+		HdDraw.energy(null, HdDraw.ngon(Vector2.ZERO, 2.6 * (0.5 + fl), 6, v * 0.4), ramp, 2.6, Vector2.ZERO)
+
+
+## Additive part (rule E1): flash bloom and glint, a soft shock front (thick inside,
+## fading out), then hot-headed streaks fanning within 60 degrees, sagging and cooling.
+static func paint_add(tones: Array, v: int, f: int, n: int, far_max: float) -> void:
+	var k := (f + 0.5) / FRAMES
+	if k < 0.4:
+		var fl := 1.0 - k / 0.4
+		HdDraw.radial(null, Vector2.ZERO, 4.0 * fl + 2.0, [[0.0, Color(tones[0], fl)], [0.4, Color(tones[1], 0.7 * fl)],
+				[1.0, Color(tones[2], 0.0)]])
 		HdDraw.star(null, Vector2.ZERO, 5.5 * (0.6 + 0.6 * fl), 0.7, Color(tones[0], fl))
 	if k > 0.1 and k < 0.7:
 		var kr := (k - 0.1) / 0.6
-		HdDraw.ring(null, Vector2.ZERO, 2.5 + 5.0 * kr, 0.5 * (1.0 - kr) + 0.15, Color(tones[1], 1.0 - kr))
+		HdDraw.ring_grad(null, Vector2.ZERO, 2.5 + 5.0 * kr, 2.2 * (1.0 - kr * 0.5), Color(tones[1], 0.8 * (1.0 - kr)))
 	var ease := 1.0 - (1.0 - k) * (1.0 - k)
 	for i in n:
 		var r0 := _rnd(v, i)
@@ -85,7 +106,7 @@ static func paint(tones: Array, v: int, f: int, n: int, far_max: float) -> void:
 		var head := d * (2.0 + far * ease)
 		var length := 1.2 + 4.5 * (1.0 - k)
 		var col: Color = tones[1] if k < 0.35 else tones[mini(1 + int(k * 3.0), 3)]
-		HdDraw.streak(null, head - d * length, head, 0.9 * (1.0 - k * 0.5), col, Color(tones[0], 1.0 - k))
+		HdDraw.streak(null, head - d * length, head, 0.9 * (1.0 - k * 0.5), Color(col, 1.0 - k * k), Color(tones[0], 1.0 - k))
 
 
 static func _rnd(v: int, n: int) -> float:
