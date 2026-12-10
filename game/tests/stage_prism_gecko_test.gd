@@ -335,25 +335,89 @@ func test_vault_non_keys() -> void:
 			_check(_crack(lv) != null and not got[0] and min_x[0] > VAULT_FACE_X - 1.0,
 					"vault non-key %s: crack stands, tank untouched, body never past the face (min x %.1f, face %.1f)" % [name, min_x[0], VAULT_FACE_X])
 		await _free(lv)
+	# Full-core specials and tag swaps: Boost Drive and Ultimate Nova into the face with a
+	# dash chain, Ranger's snipe, and IX tagging ECHO in mid-dash (with and without Boost).
+	var specials := [["boost drive", ["ix"], "boost"], ["ultimate nova", ["ix"], "ultimate"],
+			["ranger snipe", ["ix"], "ranger"], ["IX+ECHO tag mid-dash", ["ix", "echo"], "neutral"],
+			["IX boost+ECHO tag with special", ["ix", "echo"], "boost"]]
+	for sp in specials:
+		var lv = _stage()
+		var p = await _player(lv, SUMP_FAR, sp[1], sp[2])
+		var tank = _pickup(lv, "prism_gecko_vault")
+		var got := [false]
+		tank.collected.connect(func(_pk): got[0] = true)
+		var min_x := [INF]
+		var a0 := [p.active]
+		var swaps := [0]
+		var used := [0]
+		var track := func():
+			if p.global_position.y > 34.0 * T:
+				min_x[0] = minf(min_x[0], p.global_position.x)
+			if p.active != a0[0]:
+				swaps[0] += 1
+				a0[0] = p.active
+			if p.core < 50.0:
+				used[0] += 1
+		physics_frame.connect(track)
+		await _face(p, -1)
+		for k in 4:
+			p.set_core(100.0)
+			p.swap_cooldown = 0.0
+			p.in_dir = -1
+			p.in_dash = true
+			await _frames(6)
+			if sp[1].size() > 1:
+				p.in_tag = true
+				await _frames(3)
+				p.in_tag = false
+			p.in_special = true
+			await _frames(4)
+			p.in_special = false
+			p.in_shoot = true
+			await _frames(3)
+			p.in_shoot = false
+			await _frames(24)
+			p.in_dash = false
+			p.in_jump = true
+			await _frames(12)
+			p.in_jump = false
+			await _frames(40)
+		_clear(p)
+		await _frames(60)
+		physics_frame.disconnect(track)
+		var acted: bool = swaps[0] > 0 if sp[1].size() > 1 else used[0] > 0
+		_check(acted and _crack(lv) != null and not got[0] and min_x[0] > VAULT_FACE_X - 1.0,
+				"vault non-key %s at full core: %s, crack stands, tank untouched (min x %.1f, face %.1f)"
+				% [sp[0], ("%d tag swaps" % swaps[0]) if sp[1].size() > 1 else ("special fired (core spent %d frames)" % used[0]), min_x[0], VAULT_FACE_X])
+		await _free(lv)
 	_done += 1
 
 
 ## ECHO's crawler (10 x 12) against the crack and the vault's rock: no 1-tile gap exists.
+## The body really enters the small form (set_mini, what the crawler key does) and then
+## walks and dashes into the face; the test asserts that it moved up to the face.
 func test_vault_echo_crawl() -> void:
 	var lv = _stage()
 	var p = await _player(lv, SUMP_FAR, ["echo"])
 	var tank = _pickup(lv, "prism_gecko_vault")
 	var got := [false]
 	tank.collected.connect(func(_pk): got[0] = true)
-	p.in_down = true
-	await _frames(10)
+	var small: bool = p.set_mini(true)
+	var min_x := [INF]
+	var track := func(): min_x[0] = minf(min_x[0], p.global_position.x)
+	physics_frame.connect(track)
 	p.in_dir = -1
-	await _frames(120)
-	var min_x: float = p.global_position.x
+	await _frames(90)
+	p.in_dash = true
+	await _frames(30)
+	p.in_dash = false
+	await _frames(30)
+	physics_frame.disconnect(track)
 	_clear(p)
 	await _frames(10)
-	_check(_crack(lv) != null and not got[0] and min_x > VAULT_FACE_X - 1.0,
-			"vault non-key ECHO crawling: stops at the crack (x %.1f)" % min_x)
+	_check(small and p.mini, "ECHO is in the crawler form")
+	_check(_crack(lv) != null and not got[0] and min_x[0] <= VAULT_FACE_X + 10.0 and min_x[0] > VAULT_FACE_X - 1.0,
+			"vault non-key ECHO crawler: walks and dashes up to the crack and stops there (min x %.1f, face %.1f)" % [min_x[0], VAULT_FACE_X])
 	await _free(lv)
 	_done += 1
 
