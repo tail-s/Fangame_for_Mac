@@ -111,6 +111,7 @@ func _paint(ci: CanvasItem) -> void:
 	var pulse := 0.5 + 0.5 * sin(_t * 6.0)
 	var c := Vector2(0, -4.5) if hp else Vector2(0, -5.5)
 	HdDraw.glow(ci, c, 8.0 + pulse, ramp[1], 0.3 + 0.1 * pulse)
+	HdDraw.begin()  # one draw command for the body
 	if hp:
 		var body := Rect2(-5.0, -8.2, 10.0, 7.6)
 		HdDraw.poly_o(ci, HdDraw.rrect_points(body, 3.2), Color(ramp[0], a), ink, HdStyle.OUTLINE)
@@ -119,8 +120,8 @@ func _paint(ci: CanvasItem) -> void:
 		# Cross with a dark drop.
 		for off in [Vector2(0.35, 0.35), Vector2.ZERO]:
 			var col := Color(ramp[0].darkened(0.3), a) if off != Vector2.ZERO else Color(ramp[3], a)
-			ci.draw_rect(Rect2(c + off + Vector2(-0.8, -2.6), Vector2(1.6, 5.2)), col)
-			ci.draw_rect(Rect2(c + off + Vector2(-2.6, -0.8), Vector2(5.2, 1.6)), col)
+			HdDraw.rect(ci, Rect2(c + off + Vector2(-0.8, -2.6), Vector2(1.6, 5.2)), col)
+			HdDraw.rect(ci, Rect2(c + off + Vector2(-2.6, -0.8), Vector2(5.2, 1.6)), col)
 	else:
 		var cap := Rect2(-2.6, -11.2, 5.2, 2.0)
 		HdDraw.poly_o(ci, HdDraw.rrect_points(cap, 0.6), Color(HdStyle.STEEL[3], a), ink, 0.4)
@@ -130,6 +131,7 @@ func _paint(ci: CanvasItem) -> void:
 		HdDraw.poly(ci, HdDraw.rrect_points(Rect2(-3.4, -8.8, 1.6, 7.0), 0.7), Color(ramp[2], a))
 		HdDraw.poly(ci, PackedVector2Array([c + Vector2(0.9, -4.0), c + Vector2(-2.0, 0.6), c + Vector2(-0.1, 0.6),
 				c + Vector2(-0.9, 4.0), c + Vector2(2.0, -0.8), c + Vector2(0.1, -0.8)]), Color(ramp[3], a))
+	HdDraw.end(ci)
 	# Travelling glint.
 	if int(_t * 3.0) % 3 == 0:
 		var g := fmod(_t * 3.0, 1.0)

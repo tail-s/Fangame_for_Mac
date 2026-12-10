@@ -111,6 +111,7 @@ func _open() -> void:
 	await _frames(60)
 	_p()
 	await _frames(30)
+	print("hdshots: open idle draw calls %d" % Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME))
 	get_tree().paused = true
 	await _frames(1)
 	_shot("open")

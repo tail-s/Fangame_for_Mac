@@ -320,25 +320,29 @@ func _outline(r: Rect2) -> void:
 
 ## Gauge housing: rounded ink body, steel bezel lit from the upper left, dark well.
 func _housing(r: Rect2) -> void:
+	HdDraw.begin()
 	HdDraw.rrect(_gauges, r, 1.4, C_INK)
 	HdDraw.rrect(_gauges, r.grow(-0.5), 1.0, C_BEZEL_LO)
 	HdDraw.rrect(_gauges, Rect2(r.position + Vector2(0.5, 0.5), r.size - Vector2(1.6, 1.6)), 0.9, C_FRAME)
-	_gauges.draw_rect(Rect2(r.position.x + 1.2, r.position.y + 0.6, r.size.x - 2.6, 0.4), C_BEZEL_HI)
+	HdDraw.rect(_gauges, Rect2(r.position.x + 1.2, r.position.y + 0.6, r.size.x - 2.6, 0.4), C_BEZEL_HI)
 	HdDraw.rrect(_gauges, r.grow(-1.5), 0.6, C_WELL)
-	_gauges.draw_rect(Rect2(r.position.x + 1.5, r.position.y + 1.5, r.size.x - 3.0, 0.35), Color(0, 0, 0, 0.45))
+	HdDraw.rect(_gauges, Rect2(r.position.x + 1.5, r.position.y + 1.5, r.size.x - 3.0, 0.35), Color(0, 0, 0, 0.45))
+	HdDraw.end(_gauges)
 
 
 ## One gauge segment: body, a glossy upper band with a crisp highlight, a shaded
 ## lower edge.
 func _cell(r: Rect2, ramp: Array) -> void:
+	HdDraw.begin()
 	HdDraw.rrect(_gauges, r, minf(0.45, r.size.y * 0.3), ramp[1])
 	if r.size.y >= 1.5:
-		_gauges.draw_rect(Rect2(r.position.x + 0.3, r.position.y + 0.25, r.size.x - 0.6, r.size.y * 0.32), ramp[2])
-		_gauges.draw_rect(Rect2(r.position.x + 0.3, r.end.y - 0.4, r.size.x - 0.6, 0.4), ramp[0])
+		HdDraw.rect(_gauges, Rect2(r.position.x + 0.3, r.position.y + 0.25, r.size.x - 0.6, r.size.y * 0.32), ramp[2])
+		HdDraw.rect(_gauges, Rect2(r.position.x + 0.3, r.end.y - 0.4, r.size.x - 0.6, 0.4), ramp[0])
 	else:
-		_gauges.draw_rect(Rect2(r.position.x + 0.3, r.position.y, r.size.x - 0.6, r.size.y * 0.4), ramp[2])
+		HdDraw.rect(_gauges, Rect2(r.position.x + 0.3, r.position.y, r.size.x - 0.6, r.size.y * 0.4), ramp[2])
 	if r.size.x >= 3.0:
-		_gauges.draw_rect(Rect2(r.end.x - 0.45, r.position.y + 0.2, 0.45, r.size.y - 0.4), ramp[0])
+		HdDraw.rect(_gauges, Rect2(r.end.x - 0.45, r.position.y + 0.2, 0.45, r.size.y - 0.4), ramp[0])
+	HdDraw.end(_gauges)
 
 
 ## Badge housing with a two-tone window for the character head / boss emblem.

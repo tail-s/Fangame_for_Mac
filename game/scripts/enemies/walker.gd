@@ -58,6 +58,7 @@ func _paint(ci: CanvasItem) -> void:
 	var f := float(dir)
 	var ink := Color(HdStyle.INK, PS)
 	var c := func(col: Color) -> Color: return Color(1, 1, 1, PS) if w else Color(col, PS)
+	HdDraw.begin()  # one draw command for the whole body
 	# Three jointed legs (side view), alternating steps: ink under, steel over.
 	for i in 3:
 		var hip := Vector2((-5.0 + i * 5.0) * f, -5.0)
@@ -91,16 +92,19 @@ func _paint(ci: CanvasItem) -> void:
 	# Segment seams and the belly band.
 	for sx in [-3.0, 2.5]:
 		HdDraw.line(ci, Vector2(sx, -11.0 - absf(sx) * -0.1), Vector2(sx - 0.6, -4.2), HdStyle.DETAIL, c.call(SHELL[0]))
-	ci.draw_rect(Rect2(-8.6, -4.6, 17.2, 1.6), c.call(SHELL[0]))
-	ci.draw_rect(Rect2(-8.6, -4.6, 17.2, 0.4), c.call(SHELL[2]))
+	HdDraw.rect(ci, Rect2(-8.6, -4.6, 17.2, 1.6), c.call(SHELL[0]))
+	HdDraw.rect(ci, Rect2(-8.6, -4.6, 17.2, 0.4), c.call(SHELL[2]))
 	# Sensor head at the front, red eye with its own glint and a soft glow.
 	var head := PackedVector2Array([Vector2(5.5 * f, -3.6), Vector2(10.6 * f, -3.6), Vector2(10.6 * f, -8.2),
 			Vector2(7.2 * f, -9.4)])
 	HdDraw.poly_o(ci, head, c.call(LEG[0]), ink, 0.45)
 	HdDraw.poly(ci, PackedVector2Array([Vector2(6.4 * f, -7.6), Vector2(7.3 * f, -8.6), Vector2(10.0 * f, -7.7),
 			Vector2(10.0 * f, -7.0)]), c.call(LEG[1]))
+	HdDraw.end(ci)
 	if not w:
 		HdDraw.glow(ci, Vector2(9.0 * f, -6.0), 4.0, EYE[1], 0.35)
+	HdDraw.begin()
 	HdDraw.disc(ci, Vector2(9.0 * f, -6.0), 1.35, c.call(EYE[1]))
 	HdDraw.disc(ci, Vector2(9.3 * f, -6.4), 0.5, c.call(EYE[2]))
+	HdDraw.end(ci)
 	_draw_frozen_on(ci)

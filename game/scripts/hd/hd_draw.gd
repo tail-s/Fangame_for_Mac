@@ -140,52 +140,182 @@ static func glow_line(ci: CanvasItem, a: Vector2, b: Vector2, radius: float, col
 
 
 # --- solid shapes --------------------------------------------------------------------------
+# Every primitive builds one triangle array (fill + a feather ring that fades to alpha 0
+# over AA) and submits it with one canvas command: no polyline/circle stacks, so a
+# shape costs one draw command and its edge is anti-aliased without MSAA.
+
+static var _mp := PackedVector2Array()
+static var _mc := PackedColorArray()
+static var _mi := PackedInt32Array()
+
+
+static var _hold := false
+
+
+## Batch: between begin() and end(ci) every HdDraw shape (not glows) goes into ONE
+## triangle array, so a whole painter (a gauge, an enemy) is a single draw command.
+## Shapes still paint in call order; do not mix in draw_* / glow calls on the same
+## canvas item inside the pair (they would land before the batch).
+static func begin() -> void:
+	_hold = true
+
+
+static func end(ci: CanvasItem) -> void:
+	_hold = false
+	_emit(ci)
+
+
+## A plain filled rect (no feather: for axis-aligned edges inside a batch).
+static func rect(ci: CanvasItem, r: Rect2, col: Color) -> void:
+	_fill(PackedVector2Array([r.position, Vector2(r.end.x, r.position.y), r.end, Vector2(r.position.x, r.end.y)]), col, 0.0)
+	_emit(ci)
+
+
+static func _emit(ci: CanvasItem) -> void:
+	if _hold:
+		return
+	if not _mi.is_empty():
+		RenderingServer.canvas_item_add_triangle_array(ci.get_canvas_item(), _mi, _mp, _mc)
+	_mp = PackedVector2Array()
+	_mc = PackedColorArray()
+	_mi = PackedInt32Array()
+
+
+## Appends a filled polygon with a feathered edge to the pending mesh.
+static func _fill(pts: PackedVector2Array, col: Color, feather := AA) -> void:
+	var n := pts.size()
+	if n < 3 or col.a <= 0.0:
+		return
+	var area := 0.0
+	for i in n:
+		area += pts[i].cross(pts[(i + 1) % n])
+	if absf(area) < 0.000001:
+		return
+	var s := 1.0 if area > 0.0 else -1.0
+	var base := _mp.size()
+	var clear := Color(col, 0.0)
+	for i in n:
+		_mp.append(pts[i])
+		_mc.append(col)
+	var tris := PackedInt32Array()
+	if not _convex(pts, s):
+		tris = Geometry2D.triangulate_polygon(pts)
+	if tris.is_empty():
+		for i in range(1, n - 1):
+			_mi.append_array([base, base + i, base + i + 1])
+	else:
+		for t in tris:
+			_mi.append(base + t)
+	if feather <= 0.0:
+		return
+	var outer := _mp.size()
+	for i in n:
+		var p0 := pts[(i - 1 + n) % n]
+		var p1 := pts[i]
+		var p2 := pts[(i + 1) % n]
+		var n0 := (p1 - p0).orthogonal().normalized() * -s
+		var n1 := (p2 - p1).orthogonal().normalized() * -s
+		var m := n0 + n1
+		m = m.normalized() if m.length_squared() > 0.0001 else n1
+		_mp.append(p1 + m * feather / maxf(m.dot(n1), 0.35))
+		_mc.append(clear)
+	for i in n:
+		var j := (i + 1) % n
+		_mi.append_array([base + i, base + j, outer + j, base + i, outer + j, outer + i])
+
+
+static func _convex(pts: PackedVector2Array, s: float) -> bool:
+	var n := pts.size()
+	for i in n:
+		var a := pts[(i + 1) % n] - pts[i]
+		var b := pts[(i + 2) % n] - pts[(i + 1) % n]
+		if a.cross(b) * s < -0.000001:
+			return false
+	return true
+
+
+static func _circle_pts(pos: Vector2, r: float) -> PackedVector2Array:
+	var segs := clampi(int(sqrt(r) * 8.0) + 8, 12, 48)
+	var out := PackedVector2Array()
+	out.resize(segs)
+	for i in segs:
+		out[i] = pos + Vector2.from_angle(i * TAU / segs) * r
+	return out
+
+
+static func _capsule_pts(a: Vector2, b: Vector2, r: float) -> PackedVector2Array:
+	var d := b - a
+	if d.length_squared() < 0.000001:
+		return _circle_pts(a, r)
+	var ang := d.angle()
+	var steps := clampi(int(r * 3.0) + 4, 4, 24)
+	var out := PackedVector2Array()
+	for i in steps + 1:
+		out.append(b + Vector2.from_angle(ang - PI * 0.5 + PI * i / steps) * r)
+	for i in steps + 1:
+		out.append(a + Vector2.from_angle(ang + PI * 0.5 + PI * i / steps) * r)
+	return out
+
 
 ## Filled polygon with anti-aliased edges.
 static func poly(ci: CanvasItem, pts: PackedVector2Array, col: Color) -> void:
-	if pts.size() < 3:
-		return
-	ci.draw_colored_polygon(pts, col)
-	var loop := pts.duplicate()
-	loop.append(pts[0])
-	ci.draw_polyline(loop, col, AA, true)
+	_fill(pts, col)
+	_emit(ci)
 
 
-## Polygon with an ink outline of `ow` (HdStyle.OUTLINE) outside its edge.
+## Polygon with an ink outline of `ow` (HdStyle.OUTLINE) outside its edge (round joins).
 static func poly_o(ci: CanvasItem, pts: PackedVector2Array, fill: Color, ink := HdStyle.INK, ow := HdStyle.OUTLINE) -> void:
 	if pts.size() < 3:
 		return
-	var loop := pts.duplicate()
-	loop.append(pts[0])
-	ci.draw_polyline(loop, ink, ow * 2.0, true)
-	for p in pts:
-		ci.draw_circle(p, ow, ink, true, -1.0, true)
-	poly(ci, pts, fill)
+	for o in Geometry2D.offset_polygon(pts, ow, Geometry2D.JOIN_ROUND):
+		_fill(o, ink)
+	_fill(pts, fill, AA * 0.6)
+	_emit(ci)
 
 
 static func disc(ci: CanvasItem, pos: Vector2, r: float, col: Color) -> void:
-	ci.draw_circle(pos, r, col, true, -1.0, true)
+	if r > 0.0:
+		_fill(_circle_pts(pos, r), col)
+		_emit(ci)
 
 
 static func disc_o(ci: CanvasItem, pos: Vector2, r: float, fill: Color, ink := HdStyle.INK, ow := HdStyle.OUTLINE) -> void:
-	ci.draw_circle(pos, r + ow, ink, true, -1.0, true)
-	ci.draw_circle(pos, r, fill, true, -1.0, true)
+	_fill(_circle_pts(pos, r + ow), ink)
+	_fill(_circle_pts(pos, r), fill, AA * 0.6)
+	_emit(ci)
 
 
+## Circle outline of `width` centred on radius r, feathered on both sides.
 static func ring(ci: CanvasItem, pos: Vector2, r: float, width: float, col: Color) -> void:
-	ci.draw_arc(pos, r, 0.0, TAU, maxi(24, int(r * 4.0)), col, width, true)
+	if r <= 0.0 or width <= 0.0 or col.a <= 0.0:
+		return
+	var segs := clampi(int(r * 5.0) + 16, 16, 96)
+	var radii := [r - width * 0.5 - AA, r - width * 0.5, r + width * 0.5, r + width * 0.5 + AA]
+	var alphas := [0.0, col.a, col.a, 0.0]
+	var base := _mp.size()
+	for i in segs:
+		var u := Vector2.from_angle(i * TAU / segs)
+		for k in 4:
+			_mp.append(pos + u * maxf(radii[k], 0.0))
+			_mc.append(Color(col, alphas[k]))
+	for i in segs:
+		var a := base + i * 4
+		var b := base + ((i + 1) % segs) * 4
+		for k in 3:
+			_mi.append_array([a + k, b + k, b + k + 1, a + k, b + k + 1, a + k + 1])
+	_emit(ci)
 
 
 ## Anti-aliased line with round caps.
 static func line(ci: CanvasItem, a: Vector2, b: Vector2, width: float, col: Color) -> void:
-	ci.draw_line(a, b, col, width, true)
-	ci.draw_circle(a, width * 0.5, col, true, -1.0, true)
-	ci.draw_circle(b, width * 0.5, col, true, -1.0, true)
+	_fill(_capsule_pts(a, b, width * 0.5), col)
+	_emit(ci)
 
 
 static func line_o(ci: CanvasItem, a: Vector2, b: Vector2, width: float, col: Color, ink := HdStyle.INK, ow := HdStyle.OUTLINE) -> void:
-	line(ci, a, b, width + ow * 2.0, ink)
-	line(ci, a, b, width, col)
+	_fill(_capsule_pts(a, b, width * 0.5 + ow), ink)
+	_fill(_capsule_pts(a, b, width * 0.5), col, AA * 0.6)
+	_emit(ci)
 
 
 ## Rounded rect (anti-aliased) built from a polygon.
@@ -208,11 +338,12 @@ static func rrect_points(r: Rect2, radius: float, steps := 3) -> PackedVector2Ar
 # --- energy --------------------------------------------------------------------------------
 
 ## Energy core: a rim of ramp[1], a lit body of ramp[2] off-centre towards the light,
-## and a white-hot heart (ramp = [deep, mid, light, core]).
+## and a white-hot heart (ramp = [deep, mid, light, core]). One draw command.
 static func core(ci: CanvasItem, pos: Vector2, r: float, ramp: Array) -> void:
-	disc(ci, pos, r, ramp[1])
-	disc(ci, pos + HdStyle.LIGHT * r * 0.12, r * 0.72, ramp[2])
-	disc(ci, pos + HdStyle.LIGHT * r * 0.2, r * 0.42, ramp[3])
+	_fill(_circle_pts(pos, r), ramp[1])
+	_fill(_circle_pts(pos + HdStyle.LIGHT * r * 0.12, r * 0.72), ramp[2])
+	_fill(_circle_pts(pos + HdStyle.LIGHT * r * 0.2, r * 0.42), ramp[3])
+	_emit(ci)
 
 
 ## Tapered streak from `tail` (thin) to `head` (width w), coloured `col`, with a
@@ -224,9 +355,10 @@ static func streak(ci: CanvasItem, tail: Vector2, head: Vector2, w: float, col: 
 		return
 	var n := Vector2(-d.y, d.x) / len * (w * 0.5)
 	var u := d / len
-	poly(ci, PackedVector2Array([tail, head - u * w * 0.3 + n, head + u * w * 0.5, head - u * w * 0.3 - n]), col)
+	_fill(PackedVector2Array([tail, head - u * w * 0.3 + n, head + u * w * 0.5, head - u * w * 0.3 - n]), col)
 	if centre.a > 0.0:
-		ci.draw_line(tail.lerp(head, 0.35), head, centre, maxf(w * 0.35, AA), true)
+		_fill(_capsule_pts(tail.lerp(head, 0.35), head, maxf(w * 0.35, AA) * 0.5), centre)
+	_emit(ci)
 
 
 ## Four-point star (a glint or an impact flash): arms of `r`, waist `w`.
