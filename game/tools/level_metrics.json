@@ -94,10 +94,10 @@
 	},
 	"measured": {
 		"jump_full_px": 63.32,
-		"jump_apex_frames": 22,
+		"jump_apex_frames": 22.0,
 		"jump_tap_px": 9.25,
 		"wall_climb_px_per_s": 199.6,
-		"wall_kicks_3s": 10,
+		"wall_kicks_3s": 10.0,
 		"kick_rise_px": 57.75,
 		"fall_cap_water": 120.0,
 		"fall_cap_lowg": 110.0,
@@ -190,10 +190,10 @@
 	},
 	"limits": {
 		"lip_max_passable_tiles": 4.0,
-		"lift_fall_through_max_tiles": 2,
+		"lift_fall_through_max_tiles": 2.0,
 		"min_allowance_px": 16.0
 	},
-	"measured_at": "2026-12-09T14:30:52",
+	"measured_at": "2026-12-10T13:52:20",
 	"tables": {
 		"water_jump_px": {
 			"1": 79.1,
@@ -218,7 +218,7 @@
 			"16": 204.5
 		},
 		"gaps": {
-			"note": "widest run of floor spikes crossed (a '^' strip ON a flat floor, same-height lips; not the bible's pit-onto-slab gap); [holding jump, best release frame]",
+			"note": "widest gap crossed, [holding jump, best release frame]. ceilN = N rows of air between the walk row and the ceiling (measure_metrics.gd gap_rows; before 2026-12-10 the stages had N + 1). No prefix: a '^' strip ON a flat floor (same-height lips). pit_: a bottomless hole through the floor, the kill-zone ('*') analogue. Take-offs: on the floor up to 6 px past the lip, 1 px apart, and coyote jumps (run off the lip, jump 1-6 frames later; before review round 4 these were missing and every pit_ceilN row was 1 short).",
 			"open_ix_walk": [
 				3,
 				3
@@ -228,56 +228,92 @@
 				9
 			],
 			"open_sable_dash": [
-				9,
-				9
+				10,
+				10
 			],
 			"open_defense_walk": [
 				3,
 				3
 			],
 			"ceil3_ix_dash": [
-				4,
-				5
+				3,
+				4
 			],
 			"ceil3_sable_dash": [
+				3,
+				4
+			],
+			"ceil4_ix_dash": [
 				5,
 				6
 			],
-			"ceil4_ix_dash": [
-				6,
-				7
-			],
 			"ceil4_sable_dash": [
+				5,
+				6
+			],
+			"ceil5_ix_dash": [
 				7,
 				8
 			],
-			"ceil5_ix_dash": [
-				9,
-				9
-			],
 			"ceil5_sable_dash": [
-				9,
-				9
+				7,
+				8
 			],
 			"ceil3_brave_dash_airdash": [
-				6,
-				6
-			],
-			"ceil3_echo_dash_hover": [
-				13,
-				13
-			],
-			"ceil3_sable_tag_brave_airdash": [
 				5,
 				5
 			],
-			"ceil3_sable_tag_strike": [
+			"ceil3_echo_dash_hover": [
 				11,
-				12
+				11
+			],
+			"ceil3_sable_tag_brave_airdash": [
+				3,
+				4
 			],
 			"ceil3_echo_hover_tag_brave_airdash": [
+				10,
+				10
+			],
+			"pit_open_ix_dash": [
+				10,
+				10
+			],
+			"pit_open_sable_dash": [
 				11,
-				12
+				11
+			],
+			"pit_ceil3_ix_dash": [
+				5,
+				6
+			],
+			"pit_ceil3_sable_dash": [
+				5,
+				6
+			],
+			"pit_ceil4_ix_dash": [
+				7,
+				8
+			],
+			"pit_ceil4_sable_dash": [
+				7,
+				8
+			],
+			"pit_ceil5_ix_dash": [
+				9,
+				10
+			],
+			"pit_ceil5_sable_dash": [
+				10,
+				10
+			],
+			"pit_ceil3_sable_tag_strike": [
+				13,
+				14
+			],
+			"pit_ceil4_sable_tag_strike": [
+				15,
+				16
 			]
 		}
 	},
@@ -395,60 +431,60 @@
 			"ok": true
 		},
 		"open_sable_dash": {
-			"measured_hold": 9,
-			"measured_best": 9,
+			"measured_hold": 10,
+			"measured_best": 10,
 			"model_min": 9,
-			"model_max": 11,
+			"model_max": 12,
 			"ok": true
 		},
 		"ceil3_ix_dash": {
-			"measured_hold": 4,
-			"measured_best": 5,
+			"measured_hold": 3,
+			"measured_best": 4,
 			"model_min": 3,
 			"model_max": 6,
 			"ok": true
 		},
 		"ceil3_sable_dash": {
-			"measured_hold": 5,
-			"measured_best": 6,
+			"measured_hold": 3,
+			"measured_best": 4,
 			"model_min": 3,
 			"model_max": 6,
 			"ok": true
 		},
 		"ceil4_ix_dash": {
-			"measured_hold": 6,
-			"measured_best": 7,
+			"measured_hold": 5,
+			"measured_best": 6,
 			"model_min": 5,
 			"model_max": 8,
 			"ok": true
 		},
 		"ceil4_sable_dash": {
-			"measured_hold": 7,
-			"measured_best": 8,
+			"measured_hold": 5,
+			"measured_best": 6,
 			"model_min": 5,
 			"model_max": 8,
 			"ok": true
 		},
 		"ceil5_ix_dash": {
-			"measured_hold": 9,
-			"measured_best": 9,
+			"measured_hold": 7,
+			"measured_best": 8,
 			"model_min": 7,
 			"model_max": 10,
 			"ok": true
 		},
 		"ceil5_sable_dash": {
-			"measured_hold": 9,
-			"measured_best": 9,
+			"measured_hold": 7,
+			"measured_best": 8,
 			"model_min": 7,
 			"model_max": 10,
 			"ok": true
 		}
 	},
 	"findings": [
-		"under a 3-tile ceiling IX dash-jumps 4 tiles holding jump but 5 with a timed release (bible: 4); BASIC_MAX models the release",
-		"SABLE dash jump + tag to Brave IX + air dash under a 3-tile ceiling: [5, 5] tiles (bible: about 7.6); the tag does not refill the air dash (player.gd air_dashes_left stays at SABLE's 0)",
-		"an armed tag strike under a 3-tile ceiling crosses [11, 12] tiles: a 10-tile band G holds only with no strike source within 12 tiles (bible rule kept)",
-		"ECHO dash jump + hover under a 3-tile ceiling: [13, 13] tiles (bible band 8-12)",
+		"under a 3-tile ceiling IX dash-jumps 3 tiles holding jump but 4 with a timed release (bible: 4); BASIC_MAX models the release",
+		"SABLE dash jump + tag to Brave IX + air dash under a 3-tile ceiling: [3, 4] tiles (bible: about 7.6); the tag does not refill the air dash (player.gd air_dashes_left stays at SABLE's 0)",
+		"SABLE dash jump + hit-armed tag strike over a pit under 3 rows of air crosses [13, 14] tiles (4 rows: [15, 16]): a 10-tile band G holds only with no strike source (enemy, patrol, shot lane or timed hazard) within 12 tiles of its take-off (bible rule kept)",
+		"ECHO dash jump + hover under a 3-tile ceiling: [11, 11] tiles (bible band 8-12)",
 		"tables.gaps open_* are spike strips on a flat floor: walking [3, 3], dash [9, 9] tiles (bible section 2 says 4 and 10 for a pit onto a slab); the planner integrates its own pit arcs, these rows only bracket it",
 		"flush ceiling plug (B.7) with the head against it: Brave shot true, Defense shot true, Core Drill false"
 	],

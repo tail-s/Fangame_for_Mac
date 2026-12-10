@@ -9,7 +9,8 @@ extends SceneTree
 ##       [stage ids or map paths] [--replay] [--json=<path>] [--png=<dir>] [--quiet]
 ##
 ## Add --fixed-fps 60 before --path when using --replay: without it the headless loop
-## paces physics in real time (same result, about 25x slower; the tool says so).
+## paces physics in real time (about 25x slower), so the tool runs itself again with
+## --fixed-fps 60 and prints that run's output when it ends.
 ## No ids: every levels/*.txt with an @id. --replay drives the real player.gd along the
 ## BASIC_MIN route for IX (neutral), SABLE and ECHO alone; a step the real body cannot do
 ## is banned and the route planned again (up to 3 times, each listed in the result and the
@@ -54,8 +55,11 @@ func _run() -> void:
 	var quiet := false
 	var json_path := ""
 	var png_dir := ""
+	var relaunched := false
 	for a in args:
-		if a == "--replay":
+		if a == "--relaunched":
+			relaunched = true
+		elif a == "--replay":
 			replay = true
 		elif a == "--quiet":
 			quiet = true
@@ -70,6 +74,11 @@ func _run() -> void:
 			ids.append(s.id)
 	if replay:
 		await _check_pacing()
+		if real_time and not relaunched:
+			# The replay would run in real time (about 25x slower): run again with
+			# --fixed-fps 60 and pass its output and exit code through.
+			quit(_relaunch_fixed_fps(args))
+			return
 	if png_dir != "":
 		var abs_dir := ProjectSettings.globalize_path(png_dir) if png_dir.begins_with("res://") or png_dir.begins_with("user://") else png_dir
 		DirAccess.make_dir_recursive_absolute(abs_dir)
@@ -176,6 +185,42 @@ static func _jsonable(v):
 var real_time := false
 
 
+## Runs this tool again with --fixed-fps 60 (same arguments, the project path made
+## absolute because Godot changed into it) and prints what it printed. Returns its exit code.
+func _relaunch_fixed_fps(user_args: PackedStringArray) -> int:
+	# Godot keeps only the arguments it did not consume (not --headless or --path).
+	var eargs := ["--fixed-fps", "60"]
+	if DisplayServer.get_name() == "headless":
+		eargs.append("--headless")
+	var cl := OS.get_cmdline_args()
+	var i := 0
+	while i < cl.size():
+		var a: String = cl[i]
+		if a == "--path" and i + 1 < cl.size():
+			eargs.append_array(["--path", ProjectSettings.globalize_path("res://")])
+			i += 2
+			continue
+		if a.begins_with("--path="):
+			eargs.append("--path=" + ProjectSettings.globalize_path("res://"))
+		elif a == "--fixed-fps" and i + 1 < cl.size():
+			i += 2
+			continue
+		elif a != "--":
+			eargs.append(a)
+		i += 1
+	if not eargs.has("--path") and not eargs.any(func(x): return str(x).begins_with("--path=")):
+		eargs.append_array(["--path", ProjectSettings.globalize_path("res://")])
+	eargs.append("--")
+	eargs.append_array(user_args)
+	eargs.append("--relaunched")
+	print("note: --replay without --fixed-fps 60 would run in real time (about 25x slower); running again with --fixed-fps 60 (output follows when it ends)")
+	var output := []
+	var code := OS.execute(OS.get_executable_path(), PackedStringArray(eargs), output, true)
+	for o in output:
+		printraw(o)
+	return code
+
+
 func _check_pacing() -> void:
 	for i in 3:
 		await process_frame
@@ -207,8 +252,24 @@ func _replay_layouts(ck, path: String) -> void:
 				if not findings.has(e):
 					findings[e] = []
 				findings[e].append("%s %s" % [name, ch.to_upper()])
+			var rep_req: Dictionary = ck.report.get("required", {}).get(name, {})
+			if not rep_req.has("replayed_checkpoints"):
+				rep_req["replayed_checkpoints"] = {}
+			rep_req.replayed_checkpoints[ch] = r.get("checkpoints", [])
 			if r.ok:
-				ck._add(1, "replay", "pass", "%s %s: the real player.gd reaches the %s along the %s route (%d steps, %d retried%s)%s" % [name, ch.to_upper(), Replay.fired_name(r.fired), "re-planned" if not replans.is_empty() else "planned", steps, tight.size(), (": " + "; ".join(tight.slice(0, 4))) if not tight.is_empty() else "", rp_txt])
+				var cp_txt := "; checkpoints touched %s" % str(r.get("checkpoints", [])) if not ck.state_planner(met).marks.get("C", []).is_empty() else ""
+				ck._add(1, "replay", "pass", "%s %s: the real player.gd reaches the %s along the %s route (%d steps, %d retried%s)%s%s" % [name, ch.to_upper(), Replay.fired_name(r.fired), "re-planned" if not replans.is_empty() else "planned", steps, tight.size(), (": " + "; ".join(tight.slice(0, 4))) if not tight.is_empty() else "", rp_txt, cp_txt])
+				# The model's "checkpoints passed" (check 1) must be touched by the real body.
+				# Both directions (review round 4): a checkpoint the model counts that the body
+				# missed, and one the body touched that the model does not count (checks 1 and 9
+				# then call it flown over or off the route: read this line before moving it).
+				if replans.is_empty():
+					var missed: Array = rep_req.get("checkpoints", []).filter(func(c): return not r.get("checkpoints", []).has(c))
+					if not missed.is_empty():
+						ck._add(1, "replay checkpoints", "warn", "%s %s: check 1 counts %s as passed, but the real body did not touch %s on the replay" % [name, ch.to_upper(), str(rep_req.get("checkpoints", [])), str(missed)])
+					var extra: Array = r.get("checkpoints", []).filter(func(c): return not rep_req.get("checkpoints", []).has(c))
+					if not extra.is_empty():
+						ck._add(1, "replay checkpoints", "warn", "%s %s: the real body touched %s on the replay, which check 1 does not count as passed (%s): the model's arc is coarser than the body's; check 9's fly-over / gap lines for it are on the stingy side" % [name, ch.to_upper(), str(extra), str(rep_req.get("checkpoints", []))])
 				if not replans.is_empty():
 					# The route the real body took (the report keeps both).
 					var rep: Dictionary = ck.report.get("required", {}).get(name, {})
@@ -217,6 +278,14 @@ func _replay_layouts(ck, path: String) -> void:
 					rep.replayed_route[ch] = ck._steps_json(r.route)
 			else:
 				ck._add(1, "replay", "fail", "%s %s: replay stopped at step %d/%d: %s%s" % [name, ch.to_upper(), r.step, steps, "; ".join(r.log.slice(r.log.size() - 1)), rp_txt])
+		# Checkpoints check 9 counted from a hop (route_cp_events "hopped"): what the bodies did.
+		var hop: Array = ck.report.get("rhythm", {}).get(name, {}).get("hopped_checkpoints", [])
+		var rcp: Dictionary = ck.report.get("required", {}).get(name, {}).get("replayed_checkpoints", {})
+		for c in hop:
+			var who: Array = ["ix", "sable", "echo"].filter(func(x): return rcp.get(x, []).has(c))
+			var hst := "pass" if who.size() == 3 else ("fail" if who.is_empty() else "warn")
+			var how := "IX, SABLE and ECHO all touch it" if who.size() == 3 else ("no real body touches it: it is no rest on this road, and the checkpoint gaps above count it wrongly" if who.is_empty() else "touched by %s only" % str(who.map(func(x): return x.to_upper())))
+			ck._add(9, "route passes its checkpoints", hst, "%sthe hop over checkpoint %s on the replay: %s" % [(name + ": ") if ck.required.size() > 1 else "", c, how])
 	for e in findings:
 		ck._add(1, "BASIC_MIN model finding", "warn", "the planner's BASIC_MIN admits %s, which the replay could not do on the real player.gd with any of its input variants (%s): a model gap or a controller limit; the replay took another route (kept in the JSON report), checks 8-9 read the planned ones" % [e, ", ".join(findings[e])])
 	ck.executed += 1

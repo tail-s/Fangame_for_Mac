@@ -204,7 +204,7 @@ func profile(metrics: Dictionary) -> Dictionary:
 		"hold": 0.0, "bonus": 0.0, "strike": 0.0, "glide": false, "flight_px": 0.0, "dive": false,
 		"crawl": false, "crush": false, "crush_los": false, "shots": [], "drill": false,
 		"t_margin": 0.0, "h_margin": 0.0, "v_scale": 1.0, "party2": party.size() > 1,
-		"jump_shot_rows": int(br.jump_shot_rows), "plug": {},
+		"jump_shot_rows": int(br.jump_shot_rows), "plug": {}, "flight_s": 0.0, "special_px": 0.0,
 	}
 	if base == "min":
 		# BASIC_MIN: Defense / Ranger walk table (80 px/s), the 210 px/s dash of every
@@ -236,14 +236,21 @@ func profile(metrics: Dictionary) -> Dictionary:
 				"IX_DEFENSE":
 					pr.shots = ["defense"]
 				"IX_BOOST":
+					# Flight and Drive need the core: the planner gives them only to floor
+					# launches from a safe floor (core 100), flight time is spent rising (or
+					# pressed under a ceiling), and Drive (core 100) never shares an arc with
+					# flight (planner.gd flood, core_s).
 					pr.v_air = float(sp.armor.boost.dash)
 					pr.glide = true
 					pr.flight_px = float(ab.flight_peak_px.core100) - float(metrics.measured.jump_full_px)
-					pr.hold = float(ab.flight_hold_s)
-					pr.bonus = float(ab.air_dash_px.boost) + float(ab.drive_px)
+					pr.flight_s = float(ab.flight_hold_s)
+					pr.special_px = maxf(float(pr.get("special_px", 0.0)), float(ab.drive_px))
+					pr.bonus = maxf(pr.bonus, float(ab.air_dash_px.boost))
 				"IX_ULT":
-					pr.hold = float(ab.hover_s.ultimate)
-					pr.bonus = float(ab.air_dash_px.ultimate) + float(ab.nova_px)
+					# Nova needs the full core like Drive (planner.gd flood, core_s).
+					pr.hold = maxf(pr.hold, float(ab.hover_s.ultimate))
+					pr.special_px = maxf(float(pr.get("special_px", 0.0)), float(ab.nova_px))
+					pr.bonus = maxf(pr.bonus, float(ab.air_dash_px.ultimate))
 				"IX_DRILL":
 					pr.drill = true
 		pr.plug = br.ceiling_plug_min
@@ -292,6 +299,18 @@ func profile(metrics: Dictionary) -> Dictionary:
 		elif ix_armor("ultimate"):
 			hover += float(ab.hover_s.ultimate)
 		pr.strike = float(ab.tag_strike_px)
+		if base == "max":
+			# The adversary's strike: at least what the real body gains with it over a pit
+			# under a low ceiling (tables.gaps pit_ceilN_sable_tag_strike minus the plain dash
+			# jump), plus one tile. The 101 px measured from a still apex in open air is short
+			# under a ceiling, where the strike also holds the body up while the arc would fall
+			# (review round 4: real SABLE + strike crosses 14 / 16 under 3 / 4 rows).
+			var gt: Dictionary = metrics.get("tables", {}).get("gaps", {})
+			for n in [3, 4, 5]:
+				var tk := "pit_ceil%d_sable_tag_strike" % n
+				var pk := "pit_ceil%d_sable_dash" % n
+				if gt.has(tk) and gt.has(pk):
+					pr.strike = maxf(pr.strike, float(int(gt[tk][1]) - int(gt[pk][1]) + 1) * 16.0)
 	pr.hold = hover
 	pr.plug = br.ceiling_plug_max
 	return pr
@@ -299,6 +318,6 @@ func profile(metrics: Dictionary) -> Dictionary:
 
 ## Stable text key of everything that changes reachability (cache key).
 static func profile_sig(pr: Dictionary) -> String:
-	return "%s|%.1f|%.1f|%d|%.3f|%.1f|%.1f|%s|%.1f|%s|%s|%s|%s|%s|%s" % [pr.base, pr.v_air, pr.allowance,
+	return "%s|%.1f|%.1f|%d|%.3f|%.1f|%.1f|%s|%.1f|%s|%s|%s|%s|%s|%s|%.3f|%.1f" % [pr.base, pr.v_air, pr.allowance,
 			pr.lip_max, pr.hold, pr.bonus, pr.strike, pr.glide, pr.flight_px, pr.dive, pr.crawl, pr.crush,
-			pr.crush_los, ",".join(pr.shots), pr.drill]
+			pr.crush_los, ",".join(pr.shots), pr.drill, pr.flight_s, pr.special_px]

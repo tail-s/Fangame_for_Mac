@@ -85,6 +85,14 @@ var enemy_cells: Array = []
 ## Patrol cell -> the walker / flyer spawn that patrols it (messages name the spawn).
 var patrol_of := {}
 var hazard_cells: Array = []
+## Cells where a hit can be registered away from an enemy (BIBLE 4.3 PARTY: "an enemy-shot
+## lane or timed hazard touching the approach (a SABLE parry arms it)"): every laser / vent
+## beam lane (traced through mirrors, up to reach=, through openable stops: the generous
+## side), the cell above an electric floor, and turret shot lanes (cells in line of sight
+## of a turret within its shot's range). Each is a tag-strike source like an enemy cell.
+var lane_cells: Array = []
+## lane cell -> the emitter / turret it belongs to (messages name the source).
+var lane_of := {}
 var marks := {}   # glyph -> [Vector2i]
 
 # --- dynamic state (fixpoint) -----------------------------------------------------------------
@@ -118,12 +126,25 @@ var ghost_keys: Array = []         # ghost id -> stable key ("x12", "ga", "c3")
 var ghost_cells: Array = []        # ghost id -> [cell idx]
 var _ghost_ids := {}
 var ftop := [PackedInt32Array(), PackedInt32Array()]   # per body mode: feet top px, -1 invalid
+## Skim slots over floor spikes: a '^' cell is lethal only in its bottom 8 px (level.gd), so a
+## body whose feet stay above that strip may pass through the cell. Per body mode: feet top
+## px of such a slot (-1: none). The flood lets a path through them (never a landing, a
+## wall contact or a lift entry); everything else still sees the cell as lethal.
+var skim := [PackedInt32Array(), PackedInt32Array()]
+const SPIKE_STRIP := 8
+## Source index bits in a flood bucket entry (a launch's sources: one floor segment, at
+## most the map width; asserted in flood()).
+const SRC_BITS := 16
+const SRC_MASK := (1 << SRC_BITS) - 1
 var strike := PackedByteArray()
 var grid_version := 0
 
 # --- flood scratch ---------------------------------------------------------------------------
 var _stamp := PackedInt32Array()
 var _bestA := PackedInt32Array()
+## Steps (columns travelled) of the state that set _bestA (BASIC_MAX dominance is Pareto
+## in apex and steps: a higher apex reached later does not dominate an earlier source).
+var _bestS := PackedInt32Array()
 var _bestE := PackedInt32Array()
 var _cstamp := PackedInt32Array()
 var _bestEh := PackedInt32Array()
@@ -303,6 +324,7 @@ func _analyse() -> void:
 					break
 				enemy_cells.append(c)
 				patrol_of[c] = fc
+	_strike_lanes()
 	# Walker patrols count as strike sources along their floor run.
 	for wc in walkers:
 		var r: int = wc.y
@@ -312,6 +334,123 @@ func _analyse() -> void:
 				xx += dir
 				enemy_cells.append(Vector2i(xx, r))
 				patrol_of[Vector2i(xx, r)] = wc
+
+
+## Beam lanes, electric floor tops and turret shot lanes (lane_cells), from the layout as
+## loaded, generous: openable stops (gates with a group, cracks, crumble, doors, movers)
+## let a lane through, since a player may open them first.
+func _strike_lanes() -> void:
+	var seen := {}
+	for at in hazard_cells:
+		var gg := g(at.x, at.y)
+		if gg == "e":
+			var up := Vector2i(at.x, at.y - 1)
+			if inside(up.x, up.y) and not seen.has(up):
+				seen[up] = true
+				lane_cells.append(up)
+				lane_of[up] = at
+			continue
+		for c in trace_beam(at, true).cells:
+			if not seen.has(c):
+				seen[c] = true
+				lane_cells.append(c)
+				lane_of[c] = at
+	# Turret shots fly straight for their life (enemy_shot.gd), aimed at a player within
+	# sight: any cell in line of sight within shot range can be the parry point.
+	var Turret = load("res://scripts/enemies/turret.gd")
+	var EShot = load("res://scripts/combat/enemy_shot.gd")
+	var t = Turret.new()
+	var sh = EShot.new()
+	var rng_px: float = float(t.shot_speed) * float(sh.life)
+	t.free()
+	sh.free()
+	var rt := int(ceil(rng_px / T))
+	for at in enemy_cells:
+		var gg := g(at.x, at.y)
+		if gg != "t" and gg != "r":
+			continue
+		for yy in range(maxi(0, at.y - rt), mini(H, at.y + rt + 1)):
+			for xx in range(maxi(0, at.x - rt), mini(W, at.x + rt + 1)):
+				var c := Vector2i(xx, yy)
+				if seen.has(c) or Vector2(xx - at.x, yy - at.y).length() * T > rng_px:
+					continue
+				if _static_solid(xx, yy) or not _sight(at, c):
+					continue
+				seen[c] = true
+				lane_cells.append(c)
+				lane_of[c] = at
+
+
+## Solid for strike lanes: never opens (plain solid, emitters, sealed gates).
+func _static_solid(x: int, y: int) -> bool:
+	if not inside(x, y):
+		return true
+	var gg := g(x, y)
+	var role := Glyphs.role(gg)
+	return role == "solid" or (role == "gate" and gate_group(x, y) == "")
+
+
+## Straight line of non-solid cells between the centres of a and b (Bresenham).
+func _sight(a: Vector2i, b: Vector2i) -> bool:
+	var dx := absi(b.x - a.x)
+	var dy := -absi(b.y - a.y)
+	var sx := 1 if a.x < b.x else -1
+	var sy := 1 if a.y < b.y else -1
+	var err := dx + dy
+	var x := a.x
+	var y := a.y
+	while true:
+		if (x != a.x or y != a.y) and _static_solid(x, y):
+			return false
+		if x == b.x and y == b.y:
+			return true
+		var e2 := 2 * err
+		if e2 >= dy:
+			err += dy
+			x += sx
+		if e2 <= dx:
+			err += dx
+			y += sy
+	return true
+
+
+## The cells an emitter's beam lights (level.gd _trace: stops at solids, gates and
+## BEAM_STOPS, turns at mirrors, ends after reach= cells). `generous`: closed openable
+## stops (gates with a group, cracks, crumble, doors, movers) do not stop it.
+func trace_beam(at: Vector2i, generous := false) -> Dictionary:
+	var gg := g(at.x, at.y)
+	var pr: Dictionary = lay.p(at.x, at.y)
+	var d: Vector2i = Glyphs.EMITTER_DIR.get(gg, Vector2i.ZERO)
+	if pr.has("dir"):
+		d = Glyphs.DIR_NAMES.get(pr.dir, d)
+	var reach := int(ceilf(float(pr.get("reach", "400"))))
+	var pos := at
+	var cells := []
+	var mirrors := []
+	var end := "edge"
+	if d == Vector2i.ZERO:
+		return {"cells": cells, "mirrors": mirrors, "end": end, "last": at}
+	for i in 400:
+		pos += d
+		if not inside(pos.x, pos.y):
+			end = "edge"
+			break
+		var c := g(pos.x, pos.y)
+		if generous:
+			if _static_solid(pos.x, pos.y):
+				end = "solid"
+				break
+		elif Glyphs.role(c) in ["solid", "gate"] or c in Level.BEAM_STOPS:
+			end = "solid"
+			break
+		cells.append(pos)
+		if c == "/" or c == "\\":
+			mirrors.append([pos, c])
+			d = Vector2i(-d.y, -d.x) if c == "/" else Vector2i(d.y, d.x)
+		if cells.size() >= reach:
+			end = "reach"
+			break
+	return {"cells": cells, "mirrors": mirrors, "end": end, "last": cells[cells.size() - 1] if not cells.is_empty() else at}
 
 
 ## A cell a flyer's patrol may cross (level.gd _flyer_span): not solid, not a beam stop
@@ -422,6 +561,23 @@ func build_grid() -> void:
 				else:
 					ft[idx(x, y)] = T * y if (y >= 1 and _free(x, y - 1)) else T * y + 12
 		ftop[mode] = ft
+		var sk: PackedInt32Array = skim[mode]
+		sk.resize(n)
+		sk.fill(-1)
+		for y in range(1, H):
+			for x in W:
+				var i := idx(x, y)
+				if g(x, y) != "^" or forbid.has(i) or removed.has(i) or blk[i] == 1:
+					continue
+				var top := -1
+				if mode == NORMAL:
+					if _free(x, y - 1):
+						top = T * y if (y >= 2 and _free(x, y - 2)) else T * y + 10
+				else:
+					top = T * y if _free(x, y - 1) else T * y + 12
+				if top >= 0 and top < T * y + SPIKE_STRIP:
+					sk[i] = top
+		skim[mode] = sk
 	# Wall faces are ladders (BIBLE 2: wall kick on any solid face, unlimited): the top row
 	# of the continuous climbable run beside each slot.
 	for mode in [NORMAL, MINI]:
@@ -440,10 +596,10 @@ func build_grid() -> void:
 					else:
 						run_top = -1
 			ctop[mode * 2 + sdi] = top
-	# Tag strike sources (enemy spawns and patrols, timed hazards) within the radius.
+	# Tag strike sources (enemy spawns and patrols, timed hazards, beam / shot lanes) within
+	# the radius.
 	var rad := int(metrics.abilities.strike_radius_tiles)
-	var src := enemy_cells.duplicate()
-	src.append_array(hazard_cells)
+	var src := strike_sources()
 	for c in src:
 		for yy in range(maxi(0, c.y - rad), mini(H, c.y + rad + 1)):
 			for xx in range(maxi(0, c.x - rad), mini(W, c.x + rad + 1)):
@@ -459,6 +615,7 @@ func build_grid() -> void:
 		_stamp.resize(states)
 		_stamp.fill(0)
 		_bestA.resize(states)
+		_bestS.resize(states)
 		_bestE.resize(states)
 		_bestEh.resize(states)
 		_src.resize(states)
@@ -466,6 +623,23 @@ func build_grid() -> void:
 
 
 var ctop := [PackedInt32Array(), PackedInt32Array(), PackedInt32Array(), PackedInt32Array()]
+
+
+## Every cell where a hit can be registered (tag strike arming, BIBLE 4.3 PARTY).
+func strike_sources() -> Array:
+	var src := enemy_cells.duplicate()
+	src.append_array(hazard_cells)
+	src.append_array(lane_cells)
+	return src
+
+
+## Text for a strike source cell: the lane's emitter / turret when it is a lane cell.
+func strike_source_text(c: Vector2i) -> String:
+	if lane_of.has(c) and not enemy_cells.has(c) and not hazard_cells.has(c):
+		var at: Vector2i = lane_of[c]
+		var kind := "shot lane of the turret" if g(at.x, at.y) in ["t", "r"] else ("electric floor" if g(at.x, at.y) == "e" else "beam lane of the emitter")
+		return "%s (%s %s)" % [cell_text(c), kind, cell_text(at)]
+	return cell_text(c)
 
 
 func _ghost(i: int, key: String) -> void:
@@ -553,6 +727,18 @@ func flood(l: Dictionary, pr: Dictionary, trace := false) -> Dictionary:
 	var apex_t: PackedFloat32Array = tab[apex_key]
 	var fall_t: PackedFloat32Array = tab.fall_t
 	var flight: float = pr.flight_px if kind in ["jump", "kick"] and mode == NORMAL else 0.0
+	# BASIC_MIN core (Boost flight, Drive, Nova): the core is full (100) only on a floor
+	# launch from a safe floor (2.5 s of standing refills the spawn's 50; core_regen_air is
+	# 0 for Boost); any other launch may follow a flight that burnt it, so it gets none.
+	# Flight time is spent rising (in _tup above the jump apex) or pressed under a ceiling
+	# (the rest of it, as hold); Drive / Nova need the full core, so they never share an arc
+	# with flight.
+	var core_full: bool = pr.base == "max" or (kind == "jump" and mode == NORMAL and _safe_floor_any(l.sources))
+	if pr.base == "min" and not core_full:
+		flight = 0.0
+	var flight_s: float = float(pr.get("flight_s", 0.0)) if core_full else 0.0
+	var special_px: float = float(pr.get("special_px", 0.0)) if core_full else 0.0
+	var flight_v := float(metrics.constants.flight_speed)
 	var acap := int(floor(tab.max_apex + flight - pr.h_margin))
 	if pr.dive and kind in ["jump", "kick"]:
 		acap += 2
@@ -562,6 +748,15 @@ func flood(l: Dictionary, pr: Dictionary, trace := false) -> Dictionary:
 	var hold: float = pr.hold - pr.t_margin
 	var bonus: float = pr.bonus + (4.0 if pr.base == "max" else 0.0)
 	var allowance: float = pr.allowance
+	# BASIC_MAX coyote dash jump (player.gd F8, review round 4): a body that dashes off the
+	# lip may still jump as a full dash jump for coyote_time (4 airborne frames at 60 fps,
+	# sinking about 2.5 px). The take-off is then up to that many frames of dash travel past
+	# the last floor cell; one frame more covers the sink (the arc starts lower, so it lasts
+	# slightly longer). Floor launches only (a kick or a lift has no coyote time), and only
+	# off an end of the take-off floor into a free body slot: running off onto a '^' strip
+	# (the strip is on the walk row) or into a wall gives no coyote frames.
+	if maxk_launch(pr, kind) and _coyote_end(l.sources, mode):
+		allowance += coyote_px(v_launch(pr, mode))
 	var feet0: int = l.feet0
 	var own_lift: int = l.get("own_lift", -1)
 	# The row a lift launch leaves its own column from (feet row of the body slot).
@@ -569,6 +764,9 @@ func flood(l: Dictionary, pr: Dictionary, trace := false) -> Dictionary:
 	var run_own: Dictionary = lift_runs[own_lift] if own_lift >= 0 else {}
 	var thru: Dictionary = l.get("pass", {})
 	var ft: PackedInt32Array = ftop[mode]
+	var skm: PackedInt32Array = skim[mode]
+	# A skim cell's lowest feet: above the spike strip (BASIC_MIN keeps its margin too).
+	var skim_low := SPIKE_STRIP + int(pr.h_margin)
 	var lip_max: int = pr.lip_max
 	var fall_through := int(metrics.limits.lift_fall_through_max_tiles)
 	# Tag strike: armed where a strike source is near any source cell.
@@ -606,9 +804,11 @@ func flood(l: Dictionary, pr: Dictionary, trace := false) -> Dictionary:
 	var fps := float(metrics.constants.fps)
 	var step_f := T / v * fps if v > 0.0 else 9999.0
 	var hold_eff: float = pr.hold + (bonus / v if v > 0.0 else 0.0)
+	var special_s: float = special_px / v if v > 0.0 else 0.0
 	var kside: int = l.get("side", 0)
 	var kick_back_f := 2 * int(ceil(float(metrics.constants.wall_kick_lock) * fps))
-	var buckets := [PackedInt32Array()]
+	# Bucket entries: (state key << SRC_BITS) | source index, then the packed (A, Eh, E).
+	var buckets := [PackedInt64Array()]
 	var out_land := {}
 	var out_contact := {}
 	var out_lift := {}
@@ -640,6 +840,7 @@ func flood(l: Dictionary, pr: Dictionary, trace := false) -> Dictionary:
 	var trace_par := {}
 	var n := W * H
 	var src_cells := {}
+	assert(l.sources.size() <= SRC_MASK, "flood: more launch sources than the bucket packing holds")
 	for si in l.sources.size():
 		var s: Vector2i = l.sources[si]
 		var si_idx := idx(s.x, s.y)
@@ -650,27 +851,31 @@ func flood(l: Dictionary, pr: Dictionary, trace := false) -> Dictionary:
 		var key: int = ((si_idx * 2 + int(l.phase)) * DUCKS) * 2 + mode
 		_stamp[key] = fid
 		_bestA[key] = 0
+		_bestS[key] = 0
 		_bestE[key] = 0
 		_bestEh[key] = 0
 		_src[key] = si
 		_par[key] = -1
-		buckets[0].append(key * 256 + si)
+		buckets[0].append((key << SRC_BITS) | si)
 		buckets[0].append(0)
 	var steps := 0
 	while steps < buckets.size():
-		var bucket: PackedInt32Array = buckets[steps]
+		var bucket: PackedInt64Array = buckets[steps]
 		var bi := 0
 		while bi < bucket.size():
 			var k0: int = bucket[bi]
 			var ae: int = bucket[bi + 1]
 			bi += 2
 			pops += 1
-			var key := k0 >> 8
-			var srcid := k0 & 255
+			var key := k0 >> SRC_BITS
+			var srcid := k0 & SRC_MASK
 			var A := ae >> 22
 			var Eh := (ae >> 11) & 2047
 			var E := ae & 2047
-			if not timed and _stamp[key] == fid and _bestA[key] > A:
+			# BASIC_MAX: skip a state only when a recorded one is higher AND no later (Pareto
+			# in apex and steps; a source cell at steps 0 is never lost to a neighbour's
+			# higher state one column later).
+			if not timed and _stamp[key] == fid and _bestA[key] > A and _bestS[key] <= steps:
 				continue
 			var m_ := key & 1
 			var rest := key >> 1
@@ -723,7 +928,8 @@ func flood(l: Dictionary, pr: Dictionary, trace := false) -> Dictionary:
 					lift_hold = true
 			# The foot of an updraft is no landing (it lifts the body): a dive or fall-through
 			# that reaches it was recorded as a lift entry above.
-			var is_stand := y + 1 < H and std[ci + W] == 1 and not (has_thru and thru.has(ci + W)) and lift_at(mode, x, y) < 0
+			var on_skim := skm[ci] >= 0 and ft[ci] < 0
+			var is_stand := y + 1 < H and std[ci + W] == 1 and not (has_thru and thru.has(ci + W)) and lift_at(mode, x, y) < 0 and not on_skim
 			# A launch's own cells (steps 0, no rise yet) can still be walked off.
 			var at_source := steps == 0 and A == 0 and src_cells.has(ci)
 			if is_stand and not at_source:
@@ -741,7 +947,9 @@ func flood(l: Dictionary, pr: Dictionary, trace := false) -> Dictionary:
 			var can_rise: bool = phase == RISE and duck <= lip_max
 			var hi_feet := maxi(ftop_px, feet0 - (acap if can_rise else A))
 			var eval_contacts := false
-			if _chs[ci] != fid or hi_feet < _chf[ci]:
+			if on_skim:
+				pass
+			elif _chs[ci] != fid or hi_feet < _chf[ci]:
 				_chs[ci] = fid
 				_chf[ci] = hi_feet
 				eval_contacts = true
@@ -798,12 +1006,13 @@ func flood(l: Dictionary, pr: Dictionary, trace := false) -> Dictionary:
 				if nx < 0 or nx >= W:
 					continue
 				ni = ny * W + nx
-				if ft[ni] < 0 and not (has_thru and thru.has(ni)):
+				var n_skim := ft[ni] < 0 and skm[ni] >= 0
+				if ft[ni] < 0 and not n_skim and not (has_thru and thru.has(ni)):
 					continue
 				if dir >= 3:
 					var c1 := y * W + nx
 					var c2 := ny * W + x
-					if (ft[c1] < 0 and not (has_thru and thru.has(c1))) or (ft[c2] < 0 and not (has_thru and thru.has(c2))):
+					if (ft[c1] < 0 and skm[c1] < 0 and not (has_thru and thru.has(c1))) or (ft[c2] < 0 and skm[c2] < 0 and not (has_thru and thru.has(c2))):
 						continue
 				var tr: float = travel_now if dir == 0 else travel_next
 				# Tables for the target cell (BASIC_MIN zone rule).
@@ -823,6 +1032,8 @@ func flood(l: Dictionary, pr: Dictionary, trace := false) -> Dictionary:
 						ac = acap_n
 						at = acap_n + int(pr.h_margin)
 				var hlow := feet0 - (T * ny + T)
+				if n_skim:
+					hlow = feet0 - (T * ny + T - skim_low)
 				# Horizontal step on the MIN clock (the first step is edge to edge: free).
 				# Two clocks: E = time of the last event (row or column crossing), Eh = time of
 				# the last column crossing. Columns are crossed at most every 16 px / v, rows at
@@ -854,7 +1065,10 @@ func flood(l: Dictionary, pr: Dictionary, trace := false) -> Dictionary:
 							continue
 						ph = FALL
 				if ph == RISE:
-					var htop := feet0 - (ft[ni] if ft[ni] >= 0 else T * ny)
+					if timed and n_skim and horiz:
+						# Entering a skim cell sideways: the feet must already be above the strip.
+						E2 = maxi(E2, int(ceil(_up(u_t, a_t, hlow, jm, flight) * fps - 0.001)))
+					var htop := feet0 - (ft[ni] if ft[ni] >= 0 else (skm[ni] if n_skim else T * ny))
 					var A2 := maxi(A, mini(htop, at))
 					# A lip pass (BASIC_MAX, lip_max columns pressed under an overhang) is the
 					# measured expert sequence (kick lower, rise under the lip, touch its tip):
@@ -871,13 +1085,17 @@ func flood(l: Dictionary, pr: Dictionary, trace := false) -> Dictionary:
 						continue
 					_push(buckets, steps + (1 if horiz else 0), ((ni * 2 + RISE) * DUCKS + d2) * 2 + mode, A2, E2, Eh2, fid, srcid, key, trace, timed)
 				else:
+					if n_skim and A < hlow:
+						continue
 					var d := clampi(A - hlow, 0, f_t.size() - 1)
 					if timed:
 						if vert:
-							var htop2 := feet0 - (ft[ni] if ft[ni] >= 0 else T * ny)
+							var htop2 := feet0 - (ft[ni] if ft[ni] >= 0 else (skm[ni] if n_skim else T * ny))
 							var dd := clampi(A - htop2, 0, f_t.size() - 1)
 							E2 = maxi(E2, int(ceil((_up(u_t, a_t, A, jm, flight) + f_t[dd]) * fps - 0.001)))
-						if E2 > int(floor((_tup(a_t, A, jm, flight) + hold_eff + f_t[d]) * fps + 0.001)):
+						# Core: the flight time not spent rising to A, or Drive / Nova (no flight).
+						var core_s := maxf(maxf(0.0, flight_s - maxf(0.0, float(A - jm)) / flight_v), special_s if A <= jm else 0.0)
+						if E2 > int(floor((_tup(a_t, A, jm, flight) + hold_eff + core_s + f_t[d]) * fps + 0.001)):
 							continue
 						if horiz:
 							Eh2 = E2
@@ -895,6 +1113,48 @@ func flood(l: Dictionary, pr: Dictionary, trace := false) -> Dictionary:
 		res["par"] = trace_par
 		res["fid"] = fid
 	return res
+
+
+## Some end of a floor launch's sources (a row of cells) runs off into a free body slot.
+func _coyote_end(sources: Array, mode: int) -> bool:
+	var ft: PackedInt32Array = ftop[mode]
+	var have := {}
+	for s in sources:
+		have[s] = true
+	for s in sources:
+		for dx in [-1, 1]:
+			var nb := Vector2i(s.x + dx, s.y)
+			if have.has(nb) or not inside(nb.x, nb.y):
+				continue
+			if ft[idx(nb.x, nb.y)] >= 0 and leth[idx(nb.x, nb.y)] == 0:
+				return true
+	return false
+
+
+func maxk_launch(pr: Dictionary, kind: String) -> bool:
+	return pr.base == "max" and kind == "jump"
+
+
+func v_launch(pr: Dictionary, mode: int) -> float:
+	return (pr.v_air if mode == NORMAL else maxf(pr.v_air, float(metrics.constants.mini_walk))) * pr.v_scale
+
+
+## Horizontal px a coyote jump gains (see flood): ceil(coyote_time * fps) frames at v.
+func coyote_px(v: float) -> float:
+	var fps := float(metrics.constants.fps)
+	return v * ceilf(float(metrics.constants.get("coyote_time", 0.0)) * fps - 0.001) / fps
+
+
+## Some source of a floor launch stands on a safe floor: plain solid (not crumble, mover,
+## hologram, one-way or electric floor), where 2.5 s of standing refills the core.
+func _safe_floor_any(sources: Array) -> bool:
+	for s in sources:
+		if not inside(s.x, s.y + 1):
+			continue
+		var fi := idx(s.x, s.y + 1)
+		if blk[fi] == 1 and crum[fi] == 0 and leth[idx(s.x, s.y)] == 0 and Glyphs.role(g(s.x, s.y + 1)) == "solid" and g(s.x, s.y + 1) != "e":
+			return true
+	return false
 
 
 ## A falling body passes lift column `run` instead of being caught: BASIC_MAX only, a
@@ -947,19 +1207,23 @@ func _push(buckets: Array, s: int, key: int, A: int, E: int, Eh: int, fid: int, 
 			_bestE[key] = mini(_bestE[key], E)
 			_bestEh[key] = mini(_bestEh[key], Eh)
 		else:
-			if _bestA[key] + 2 >= A:
+			# Dominated only by a recorded state at least as high (2 px slack) and no later.
+			if _bestA[key] + 2 >= A and _bestS[key] <= s:
 				return
-			_bestA[key] = A
+			if A > _bestA[key] or s < _bestS[key]:
+				_bestA[key] = A
+				_bestS[key] = s
 	else:
 		_stamp[key] = fid
 		_bestA[key] = A
+		_bestS[key] = s
 		_bestE[key] = E
 		_bestEh[key] = Eh
 	_src[key] = srcid
 	_par[key] = parent
 	while buckets.size() <= s:
-		buckets.append(PackedInt32Array())
-	buckets[s].append(key * 256 + srcid)
+		buckets.append(PackedInt64Array())
+	buckets[s].append((key << SRC_BITS) | srcid)
 	buckets[s].append((A << 22) | (Eh << 11) | E)
 
 
@@ -1187,9 +1451,10 @@ func _snapshot() -> Dictionary:
 
 
 static func sig_of(pr: Dictionary) -> String:
-	return "%s|%.1f|%.1f|%d|%.3f|%.1f|%.1f|%s|%.1f|%s|%s|%.3f|%.2f|%.1f|%s|%s|%s|%s|%s" % [pr.base, pr.v_air, pr.allowance,
+	return "%s|%.1f|%.1f|%d|%.3f|%.1f|%.1f|%s|%.1f|%s|%s|%.3f|%.2f|%.1f|%s|%s|%s|%s|%s|%.3f|%.1f" % [pr.base, pr.v_air, pr.allowance,
 			pr.lip_max, pr.hold, pr.bonus, pr.strike, pr.glide, pr.flight_px, pr.dive, pr.crawl, pr.t_margin,
-			pr.v_scale, pr.h_margin, pr.crush, pr.crush_los, ",".join(pr.shots), pr.drill, str(pr.plug)]
+			pr.v_scale, pr.h_margin, pr.crush, pr.crush_los, ",".join(pr.shots), pr.drill, str(pr.plug),
+			float(pr.get("flight_s", 0.0)), float(pr.get("special_px", 0.0))]
 
 
 ## Reachability of one profile from `starts` (stand cells, NORMAL body) on the current

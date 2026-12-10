@@ -95,15 +95,18 @@ func table(kind: String, zone := "normal", glide := false) -> Dictionary:
 	var apex_t := PackedFloat32Array()
 	apex_t.resize(n)
 	apex_t.fill(0.0)
-	# Latest time to stand still at height A: a profile peaking at or under A (its apex),
-	# or one still rising that bonks a ceiling at A.
+	# Latest time to stand still at height A: a profile peaking at A (anywhere in the
+	# integer pixel [A, A + 1): heights are whole pixels, so the full jump's 63.25 px apex
+	# counts at A = 63 with its own apex time, not one frame early) or under it, or one
+	# still rising that bonks a ceiling at A. This table is BASIC_MAX's (the generous
+	# side); BASIC_MIN uses apex_hold.
 	for A in n:
 		var best := 0.0
 		for pi in profiles.size():
 			var hs: PackedFloat32Array = profiles[pi]
 			var apex: float = apexes[pi][0]
 			var t_apex: float = apexes[pi][1]
-			if apex <= A + 0.001:
+			if apex < A + 1.0:
 				best = maxf(best, t_apex)
 			else:
 				for f in hs.size():

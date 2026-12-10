@@ -334,35 +334,91 @@ func _route_stand_cells(steps: Array) -> Array:
 	return out
 
 
-## Checkpoints a route passes, in order: a step's swept body box (the 12 x 26 body from
-## take-off to landing, up to the arc's apex) overlaps the checkpoint's 16 x 40 area
-## (checkpoint.gd, standing on the C cell's floor).
+## Checkpoints a route certainly passes, in order (cell texts; see route_cp_events).
 func _route_checkpoints(steps: Array, pl) -> Array:
+	return route_cp_events(steps, pl).passed.map(func(ev): return cell_txt(ev[0]))
+
+
+## Body slots (feet cells) whose body overlaps checkpoint c's 16 x 40 area (checkpoint.gd,
+## standing on the C cell's floor): column c.x, feet rows c.y - 2 .. c.y (a body with its
+## feet higher misses the area's top; a neighbouring column's 12 px body misses its 16 px).
+static func cp_slots(c: Vector2i) -> Array:
+	return [c, c - Vector2i(0, 1), c - Vector2i(0, 2)]
+
+
+## Where a route meets each checkpoint (the 16 x 40 area standing on the C cell's floor),
+## judged from the planner's steps, never from a rectangle:
+##   "passed" [[cell, step index]]: a step starts or ends in one of its body slots (walk
+##     steps are cell by cell, so a walk across it always does), or a step crosses its column
+##     with an arc that cannot clear the area: the highest the feet get on that step (its
+##     take-off cell's feet minus the step's apex A, an upper bound on the height) stays
+##     below the area's top;
+##   "hopped" [[cell, step index]] (also in "passed"): the step takes off and lands at the
+##     checkpoint's floor row or lower, crosses the column, and its arc could clear the area
+##     or touch it (a hop in the checkpoint's own corridor; the
+##     planned arc touches it, a player who jumps higher on purpose skips it): counted as a
+##     rest, reported as a WARN, and the replay says whether the real bodies touched it;
+##   "jumped" [[cell, step index]]: the step crosses the column (open air above the C cell,
+##     up to the first solid, 24 rows) and every point of its arc there is above the area
+##     (its lower end, take-off or landing feet, is at or above the area's top), or the arc
+##     could clear it and the step comes from (or goes to) a floor above the checkpoint's:
+##     the route flies over it (stingy), it is no rest.
+## A checkpoint in none of these lies on another road.
+func route_cp_events(steps: Array, pl) -> Dictionary:
 	var cps: Array = pl.marks.get("C", [])
-	var out := []
-	for e in steps:
+	var passed := []
+	var jumped := []
+	var hopped := []
+	var done := {}
+	for i in steps.size():
+		var e: Dictionary = steps[i]
 		if not e.has("to"):
 			continue
-		var box := step_box(e)
 		for c in cps:
-			if not out.has(cell_txt(c)) and box.intersects(checkpoint_area(c)):
-				out.append(cell_txt(c))
-	return out
-
-
-static func checkpoint_area(c: Vector2i) -> Rect2:
-	return Rect2(c.x * T, (c.y + 1) * T - 40, 16, 40)
-
-
-## The box a body sweeps over one route step (px).
-static func step_box(e: Dictionary) -> Rect2:
-	var a: Vector2i = e.get("from", e.to)
-	var b: Vector2i = e.to
-	var x0 := float(mini(a.x, b.x) * T + 2)
-	var x1 := float(maxi(a.x, b.x) * T + 14)
-	var feet_top := minf(float((a.y + 1) * T) - float(e.get("apex", 0)), float((b.y + 1) * T))
-	var bottom := float((maxi(a.y, b.y) + 1) * T)
-	return Rect2(x0, feet_top - 26.0, x1 - x0, bottom - feet_top + 26.0)
+			if done.has(c):
+				continue
+			var sl := cp_slots(c)
+			if sl.has(e.to) or (e.has("from") and sl.has(e.from)):
+				done[c] = true
+				passed.append([c, i])
+	for c in cps:
+		if done.has(c):
+			continue
+		var top: int = c.y
+		while top - 1 >= 0 and top - 1 > c.y - 24 and pl.inside(c.x, top - 1) and pl.blk[pl.idx(c.x, top - 1)] == 0:
+			top -= 1
+		var area_top: int = (c.y + 1) * 16 - 40
+		for i in steps.size():
+			var e: Dictionary = steps[i]
+			if not (e.has("from") and e.has("to")):
+				continue
+			if c.x < mini(e.from.x, e.to.x) or c.x > maxi(e.from.x, e.to.x):
+				continue
+			var apex := float(e.get("apex", 0))
+			var hi := mini(e.from.y, e.to.y) - 2 - int(ceil(apex / T))
+			var lo := maxi(e.from.y, e.to.y)
+			if not (hi <= c.y and lo >= top):
+				continue
+			# Feet (px, y down). A floor jump takes off with its feet on the from cell's floor;
+			# any other launch (kick, lift, drop) somewhere in the from cell: its top.
+			var base_feet: int = (e.from.y + 1) * 16 if String(e.kind).begins_with("jump") else e.from.y * 16
+			var highest := float(base_feet) - apex
+			var lowest: int = maxi((e.from.y + 1) * 16, (e.to.y + 1) * 16)
+			if lowest <= area_top:
+				jumped.append([c, i])
+			elif highest > float(area_top):
+				passed.append([c, i])
+			elif mini(e.from.y, e.to.y) >= c.y:
+				passed.append([c, i])
+				hopped.append([c, i])
+			else:
+				# Ambiguous from above (a jump down from a higher floor across the column): the
+				# body may pass anywhere over the area; stingy, no rest (the replay line says
+				# if the real bodies touched it).
+				jumped.append([c, i])
+			break
+	passed.sort_custom(func(a, b): return a[1] < b[1])
+	return {"passed": passed, "jumped": jumped, "hopped": hopped}
 
 
 ## Cells a route moves through: every step's box from its take-off to its landing, body
@@ -411,11 +467,14 @@ func _term_met(term: Array) -> Dictionary:
 
 func check_routes() -> void:
 	report["routes"] = []
-	_missing_routes()
+	var missing := _missing_routes()
 	var declared: Array = map.routes.filter(func(r): return r.ok)
 	if declared.is_empty():
-		_add(2, "keyed reachability", "skip", "no @route")
-		_add(3, "exclusion", "skip", "no @route")
+		if missing == 0:
+			_add(2, "keyed reachability", "skip", "no @route and no capsule or HP tank with an id")
+			_add(3, "exclusion", "skip", "no @route")
+		else:
+			_add(3, "exclusion", "skip", "no @route declared (see the check 2 failures)")
 	for r in map.routes:
 		if not r.ok:
 			continue
@@ -489,7 +548,7 @@ func check_routes() -> void:
 
 ## Every capsule digit and every HP tank with a stable id needs a @route (its keys and
 ## its exclusion are tested only through one): check 2 fails each one that has none.
-func _missing_routes() -> void:
+func _missing_routes() -> int:
 	var targets := {}
 	for r in map.routes:
 		if r.ok:
@@ -513,6 +572,7 @@ func _missing_routes() -> void:
 				continue
 			said[tid] = true
 			_add(2, "keyed reachability", "fail", "HP tank %s at %s has no @route (declare one with target %s, hidden=open if it is in plain sight)" % [tid, cell_txt(c), tid])
+	return said.size()
 
 
 ## The way back from a route's target (BIBLE 4.5 "exit path"): plain IX movement from
@@ -637,6 +697,9 @@ func check_hidden() -> void:
 		for c in lay.cells_of("+"):
 			if not lay.defglyph.has(c):
 				_add(4, "hiddenness", "warn", pfx + "HP tank '+' at %s has no stable id and no @route (declare hidden=open or a route)" % cell_txt(c))
+		if targets.is_empty():
+			_add(4, "hiddenness", "skip", pfx + "no capsule, HP tank or declared target to hide")
+			continue
 		var view := _view_set(pl, rcells)
 		for t in targets:
 			var what: String = t[0]
