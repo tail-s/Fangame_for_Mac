@@ -65,7 +65,9 @@ extends SceneTree
 ##     far_arm         the far arm posed at run time while shooting, or null (see
 ##                     _far_arm(): parts with their rest angles, bone lengths, the grip
 ##                     on the weapon, ECHO's far pistol tip)
-##     head.rect       atlas crop for the HUD face badge (only head texels inside)
+##     head.rect       atlas crop for the HUD face badge (only head texels inside): the
+##                     model's face window (cutout_model.gd face_rect) moved to hold the
+##                     whole head part where it fits (_badge_window)
 ## Animations named "<base>_shoot" are the shooting stances, "slash*" and
 ## "crouch_slash" play by swing progress (tools/sprites/anims.gd).
 ##   extras.<name>     {file, cell, origin, frames, density}: frame strips
@@ -193,6 +195,44 @@ func _export(id: String, model) -> bool:
 	return true
 
 
+## Animations that play one after the other (settle() eases accessories along them).
+const PLAY_ORDERS := [["knockback", "down", "getup", "idle"], ["down_wall", "getup", "idle"], ["idle", "crouch", "idle"],
+		["hurt", "idle"]]
+
+
+## Frame indices in play order: every animation (looping ones back to their start) and
+## the PLAY_ORDERS sequences.
+static func _play_orders(anims: Dictionary) -> Array:
+	var out := []
+	for name in anims:
+		var fr: Array = (anims[name].frames as Array).duplicate()
+		if anims[name].get("loop", false) and fr.size() > 1:
+			fr.append(fr[0])
+		out.append(fr)
+	for seq in PLAY_ORDERS:
+		var fr := []
+		for name in seq:
+			if anims.has(name):
+				fr.append_array(anims[name].frames)
+		out.append(fr)
+	return out
+
+
+## The HUD badge window (head.rect) for a head whose opaque box is `head`: the model's
+## face window (its size is the badge's scale) moved, no more than it must, so the head's
+## box lies inside it (a taller head: its top inside, the crown and fins over the neck).
+static func _badge_window(face: Rect2i, head: Rect2i) -> Rect2i:
+	var at := face.position
+	for axis in 2:
+		var lo: int = head.position[axis]
+		var hi: int = head.end[axis]
+		if hi > face.end[axis]:
+			at[axis] += hi - face.end[axis]
+		if lo < at[axis]:
+			at[axis] = lo
+	return Rect2i(at, face.size)
+
+
 ## One variant: crops its parts into an atlas and lists every part's transform in
 ## every frame. Returns {rig: the rigs.<variant> entry, atlas: Image, has_weapon_parts}.
 func _export_variant(model, v: String, frames: Array, anims: Dictionary) -> Dictionary:
@@ -218,6 +258,8 @@ func _export_variant(model, v: String, frames: Array, anims: Dictionary) -> Dict
 		var used: Rect2i = (e.img as Image).get_used_rect()
 		if used.size.x <= 0 or used.size.y <= 0:
 			continue
+		if e.name == "head":
+			face = _badge_window(face, used)
 		e["box"] = used.grow(RIM)
 		e["cell"] = e.box.merge(face) if e.name == "head" else e.box
 		kept.append(e)
@@ -311,7 +353,7 @@ func _export_variant(model, v: String, frames: Array, anims: Dictionary) -> Dict
 			for fi in anims[name].frames:
 				ground[fi] = true
 				rest[fi] = CutoutModel.REST_ANIMS.has(name)
-	joints = model.settle(v, joints, posed, idle_frames, ground, rest)
+	joints = model.settle(v, joints, posed, idle_frames, ground, rest, _play_orders(anims))
 	var table := []
 	var shoulder := []
 	var muzzle := []

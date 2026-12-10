@@ -255,11 +255,16 @@ const PLANTED_EPS := 0.05
 ## the floor once it reaches more than CLEAR_OVER below it.
 const SOLE_SINK := 0.0
 const CLEAR_OVER := 0.3
-## Degrees an accessory turns at most to clear the floor, and how far it may fold in
-## (scale about its hinge) where no turn does.
-const MAX_CLEAR_TURN := 90
+## Degrees an accessory turns at most to clear the floor (any way round: big wings under a
+## lying body swing up towards the sky), and how far it may fold in (scale about its
+## hinge) where no turn does.
+const MAX_CLEAR_TURN := 180
 const MIN_FOLD := 0.3
 const FOLD_STEP := 0.05
+## Radians a cleared accessory turns at most between neighbouring frames of a play order
+## (settle()'s `chains`), and the most its fold grows or shrinks between them (ratio).
+const CLEAR_STEP := 1.0
+const FOLD_RATIO := 1.25
 ## Share of each idle frame's own floor correction kept on top of the frames' mean (see
 ## settle()).
 const IDLE_HOLD := 0.6
@@ -282,11 +287,25 @@ const REACH_EPS := 0.1
 ##   a lying or sitting frame (REST_ANIMS with no standing foot) moves as a whole until
 ##   its lowest body part rests on the floor;
 ##   in a frame on the floor, an accessory that reaches below it clears it: a swinging
-##   one (cape, coat, wings: it has a "move") turns about its hinge, the least turn
-##   either way; a held one (Defense's shield) is lifted straight up.
+##   one (cape, coat, wings: it has a "move") turns about its hinge, the turn that keeps
+##   it nearest to where it pointed in the frame played before (`chains`), else the
+##   least turn; a held one (Defense's shield) is lifted straight up;
+##   along every play order in `chains` a swinging accessory then turns at most
+##   CLEAR_STEP and folds by at most FOLD_RATIO between neighbouring frames: the frames
+##   next to a cleared one take part of its turn (staying clear of the floor), so a
+##   piece swung away for a lying frame swings back over the getup, not in one frame.
 ## `frames`: the poses (rig.gd keys), `ground`: per frame true when it is on the floor,
-## `rest`: per frame true when it lies or sits (REST_ANIMS). Returns new joints.
-func settle(v: String, joints: Array, frames: Array, idle_frames: Array, ground: Array, rest: Array) -> Array:
+## `rest`: per frame true when it lies or sits (REST_ANIMS), `chains`: frame indices in
+## the order they play (an animation, or knockback -> down -> getup -> idle). Returns
+## new joints.
+func settle(v: String, joints: Array, frames: Array, idle_frames: Array, ground: Array, rest: Array,
+		chains := []) -> Array:
+	# The frame played before each frame (the first play order that names it).
+	var before := {}
+	for chain in chains:
+		for i in range(1, chain.size()):
+			if not before.has(chain[i]) and chain[i - 1] != chain[i]:
+				before[chain[i]] = chain[i - 1]
 	# One shift per foot over the idle frames (pose units, + down).
 	var idle_shift := {}
 	for side in ["n", "f"]:
@@ -304,10 +323,14 @@ func settle(v: String, joints: Array, frames: Array, idle_frames: Array, ground:
 	var out := []
 	for fi in joints.size():
 		var j: Dictionary = joints[fi].duplicate()
+		# Where each swinging piece pointed in the frame played before (once settled).
+		var near := {}
+		if before.has(fi) and int(before[fi]) < fi:
+			near = _accessory_turns(v, out[before[fi]])
 		if ground[fi] and fi in idle_frames:
 			for side in ["n", "f"]:
 				_reach(j, side, (j[side + "_ankle"] as Vector2) + Vector2(0.0, idle_shift[[side, fi]]))
-			_clear_floor(v, j)
+			_clear_floor(v, j, true, near)
 		elif ground[fi]:
 			var pose: Dictionary = frames[fi]
 			var planted := []
@@ -336,9 +359,162 @@ func settle(v: String, joints: Array, frames: Array, idle_frames: Array, ground:
 				for side in ["n", "f"]:
 					if planted.has(side) or lowest_of(v, j, [side + "_thigh", side + "_boot"]) > SOLE_SINK:
 						_stand(v, j, side)
-			_clear_floor(v, j, not (rest[fi] and planted.is_empty()))
+			# A kneeling knee the ankle cannot lift (a hip too low for the pose's knee,
+			# Defense's crouch slash): the whole frame comes up off it.
+			if not (rest[fi] and planted.is_empty()):
+				var sink := -INF
+				for side in ["n", "f"]:
+					sink = maxf(sink, lowest_of(v, j, [side + "_thigh", side + "_boot"]) - SOLE_SINK)
+				if sink > REACH_EPS:
+					_shift(j, Vector2(0.0, -sink * pose_scale()))
+					for side in ["n", "f"]:
+						if planted.has(side) or lowest_of(v, j, [side + "_thigh", side + "_boot"]) > SOLE_SINK:
+							_stand(v, j, side)
+				_clear_arms(v, j, near)
+			_clear_floor(v, j, not (rest[fi] and planted.is_empty()), near)
 		out.append(j)
+	_ease_clears(v, out, ground, idle_frames, chains)
 	return out
+
+
+## Moves every joint of a frame by `by` (pose units).
+static func _shift(j: Dictionary, by: Vector2) -> void:
+	for key in j:
+		if typeof(j[key]) == TYPE_VECTOR2 and key != "up":
+			j[key] = (j[key] as Vector2) + by
+
+
+## An arm that reaches more than CLEAR_OVER into the floor in a standing or kneeling
+## frame (a crouch slash's low sweep on a figure that has no blade to drive along it)
+## turns about its shoulder (whole degrees, up to 150 either way): of the turns that
+## clear it, the one that leaves the upper arm nearest to `near`[<side>_upper] (its
+## world turn in the frame played before) or else the least.
+func _clear_arms(v: String, j: Dictionary, near := {}) -> void:
+	for side in ["n", "f"]:
+		var parts := [side + "_upper", side + "_fore"]
+		if lowest_of(v, j, parts) <= CLEAR_OVER:
+			continue
+		var sh: Vector2 = j[side + "_shoulder"]
+		var elbow: Vector2 = j[side + "_elbow"]
+		var hand: Vector2 = j[side + "_hand"]
+		var rot0: float = part_xform(side + "_upper", art_joints(j, v), v)[1]
+		var aim: float = wrapf(float(near.get(side + "_upper", rot0)) - rot0, -PI, PI)
+		var lowest := [INF, 0.0]
+		var best := [INF, 0.0]
+		for step in range(-150, 151):
+			var turn: float = deg_to_rad(step)
+			j[side + "_elbow"] = sh + (elbow - sh).rotated(turn)
+			j[side + "_hand"] = sh + (hand - sh).rotated(turn)
+			var low := lowest_of(v, j, parts)
+			if low < lowest[0]:
+				lowest = [low, turn]
+			if low <= SOLE_SINK:
+				var cost := absf(wrapf(turn - aim, -PI, PI))
+				if cost < best[0]:
+					best = [cost, turn]
+		if best[0] == INF:
+			best = lowest
+		j[side + "_elbow"] = sh + (elbow - sh).rotated(best[1])
+		j[side + "_hand"] = sh + (hand - sh).rotated(best[1])
+		# Limb angles are forward of down: turning the arm by t takes t off.
+		if j.has(side + "_fore_angle"):
+			j[side + "_fore_angle"] = float(j[side + "_fore_angle"]) - float(best[1])
+
+
+## World turn (rotation from the drawing's rest, radians) of every swinging accessory
+## and of both upper arms in pose-space joints j.
+func _accessory_turns(v: String, j: Dictionary) -> Dictionary:
+	var acc: Dictionary = data(v).get("accessories", {})
+	var ja := art_joints(j, v)
+	var out := {}
+	for name in acc:
+		if String(acc[name].get("move", "")) != "":
+			out[name] = float(part_xform(name, ja, v)[1])
+	for name in ["n_upper", "f_upper"]:
+		out[name] = float(part_xform(name, ja, v)[1])
+	return out
+
+
+## Spreads the floor clearing of swinging accessories over their neighbours along the
+## play orders: where a piece turns more than CLEAR_STEP (or folds more than FOLD_RATIO)
+## between two frames and one of them was cleared, the other (not an idle frame) takes
+## part of the turn (fold), as long as it stays clear of the floor where it is on it.
+## A few passes both ways; whatever is left is the least the floor allows.
+func _ease_clears(v: String, out: Array, ground: Array, idle_frames: Array, chains: Array) -> void:
+	var acc: Dictionary = data(v).get("accessories", {})
+	var names := []
+	for name in acc:
+		if String(acc[name].get("move", "")) != "":
+			names.append(name)
+	if names.is_empty():
+		return
+	for _pass in 6:
+		var changed := false
+		for chain in chains:
+			for dir in [1, -1]:
+				var order: Array = chain if dir == 1 else chain.duplicate()
+				if dir == -1:
+					order.reverse()
+				for i in range(1, order.size()):
+					var a: int = order[i - 1]
+					var b: int = order[i]
+					if a == b or idle_frames.has(b):
+						continue
+					for name in names:
+						if _ease_one(v, out, ground, a, b, name):
+							changed = true
+		if not changed:
+			break
+
+
+## Frame b's piece `name` brought within CLEAR_STEP / FOLD_RATIO of frame a's, where one
+## of the two was cleared. Returns whether b changed.
+func _ease_one(v: String, out: Array, ground: Array, a: int, b: int, name: String) -> bool:
+	var ja: Dictionary = out[a]
+	var jb: Dictionary = out[b]
+	var cleared := func(j: Dictionary) -> bool:
+		return absf(float((j.get("clear", {}) as Dictionary).get(name, 0.0))) > 0.0001 \
+				or absf(float((j.get("fold", {}) as Dictionary).get(name, 1.0)) - 1.0) > 0.0001
+	if not (cleared.call(ja) or cleared.call(jb)):
+		return false
+	var rot_a: float = part_xform(name, art_joints(ja, v), v)[1]
+	var rot_b: float = part_xform(name, art_joints(jb, v), v)[1]
+	var fold_a := float((ja.get("fold", {}) as Dictionary).get(name, 1.0))
+	var fold_b := float((jb.get("fold", {}) as Dictionary).get(name, 1.0))
+	var d := wrapf(rot_b - rot_a, -PI, PI)
+	var want_turn := 0.0
+	if absf(d) > CLEAR_STEP + 0.001:
+		want_turn = (signf(d) * CLEAR_STEP) - d
+	var want_fold := fold_b
+	if fold_b > fold_a * FOLD_RATIO:
+		want_fold = fold_a * FOLD_RATIO
+	elif fold_b < fold_a / FOLD_RATIO:
+		want_fold = fold_a / FOLD_RATIO
+	want_fold = minf(want_fold, 1.0)
+	if absf(want_turn) < 0.0001 and absf(want_fold - fold_b) < 0.0001:
+		return false
+	var t: Dictionary = jb.duplicate()
+	var clear: Dictionary = (t.get("clear", {}) as Dictionary).duplicate()
+	var folds: Dictionary = (t.get("fold", {}) as Dictionary).duplicate()
+	clear[name] = float(clear.get(name, 0.0)) + want_turn
+	folds[name] = want_fold
+	t["clear"] = clear
+	t["fold"] = folds
+	if ground[b] and lowest_of(v, t, [name]) > CLEAR_OVER:
+		# Not clear of the floor that way: take as much of the turn as stays clear.
+		var best := -1.0
+		for k in range(1, 20):
+			var f := k / 20.0
+			clear[name] = float((jb.get("clear", {}) as Dictionary).get(name, 0.0)) + want_turn * f
+			folds[name] = fold_b + (want_fold - fold_b) * f
+			if lowest_of(v, t, [name]) <= CLEAR_OVER:
+				best = f
+		if best <= 0.0:
+			return false
+		clear[name] = float((jb.get("clear", {}) as Dictionary).get(name, 0.0)) + want_turn * best
+		folds[name] = fold_b + (want_fold - fold_b) * best
+	out[b] = t
+	return true
 
 
 ## Edge texels (canvas coordinates, texel centres) of every part of a variant's drawing.
@@ -494,9 +670,12 @@ func _reach(j: Dictionary, side: String, target: Vector2, bend := 0.0, a := 0.0,
 
 
 ## Accessories that reach more than CLEAR_OVER below the floor clear it: a swinging one
-## turns about its hinge, the least turn either way (whole degrees); a held one is
-## lifted straight up (`lift_held`: not in a lying frame, which rests on them).
-func _clear_floor(v: String, j: Dictionary, lift_held := true) -> void:
+## turns about its hinge (whole degrees, up to MAX_CLEAR_TURN either way), the turn that
+## leaves it nearest to `near`[name] (its world turn in the frame played before, see
+## _accessory_turns) or else the least turn, and folds in only where no turn clears it;
+## a held one is lifted straight up (`lift_held`: not in a lying frame, which rests on
+## them).
+func _clear_floor(v: String, j: Dictionary, lift_held := true, near := {}) -> void:
 	var acc: Dictionary = data(v).get("accessories", {})
 	var clear: Dictionary = (j.get("clear", {}) as Dictionary).duplicate()
 	var lift: Dictionary = (j.get("lift", {}) as Dictionary).duplicate()
@@ -511,30 +690,34 @@ func _clear_floor(v: String, j: Dictionary, lift_held := true) -> void:
 			lift[name] = under - SOLE_SINK
 			j["lift"] = lift
 			continue
-		# The least turn (up to MAX_CLEAR_TURN); where no turn clears it (big wings under
-		# a lying body) the piece also folds in, scaled down about its hinge.
+		# The clearing turn nearest the frame before (or the least turn); where no turn
+		# clears it the piece also folds in, scaled down about its hinge.
+		var base := float(clear.get(name, 0.0))
+		clear[name] = base
+		j["clear"] = clear
+		var rot0: float = part_xform(name, art_joints(j, v), v)[1]
+		var aim: float = wrapf(float(near.get(name, rot0)) - rot0, -PI, PI)
+		var lowest := [INF, 0.0, 1.0]
 		var best := [INF, 0.0, 1.0]
 		var fold := 1.0
-		var found := false
-		while fold >= MIN_FOLD - 0.001 and not found:
+		while fold >= MIN_FOLD - 0.001 and best[0] == INF:
 			folds[name] = fold
 			j["fold"] = folds
-			for step in range(0, MAX_CLEAR_TURN + 1):
-				for sgn in [1.0, -1.0]:
-					var turn: float = deg_to_rad(step) * sgn
-					clear[name] = turn
-					j["clear"] = clear
-					var low := lowest_of(v, j, [name])
-					if low < best[0]:
-						best = [low, turn, fold]
-					if low <= SOLE_SINK:
-						found = true
-						best = [low, turn, fold]
-						break
-				if found:
-					break
+			for step in range(-MAX_CLEAR_TURN, MAX_CLEAR_TURN + 1):
+				var turn := deg_to_rad(step)
+				clear[name] = base + turn
+				j["clear"] = clear
+				var low := lowest_of(v, j, [name])
+				if low < lowest[0]:
+					lowest = [low, turn, fold]
+				if low <= SOLE_SINK:
+					var cost := absf(wrapf(turn - aim, -PI, PI))
+					if cost < best[0]:
+						best = [cost, turn, fold]
 			fold -= FOLD_STEP
-		clear[name] = best[1]
+		if best[0] == INF:
+			best = lowest
+		clear[name] = base + float(best[1])
 		folds[name] = best[2]
 		j["clear"] = clear
 		j["fold"] = folds

@@ -54,6 +54,14 @@ const CHIN := Vector2(1.5, 4.9)
 const WARP_X := -3.0
 const WARP_Y := -6.5
 const PAD := Vector2(0.62, 0.52)
+## Least share of face_unit()'s face size place() keeps (the fit takes the rest).
+const FACE_KEEP := 0.975
+
+
+## Texels per head unit of a head sized by its box's area alone (HELMET_BOX over the
+## sheet head's box, no fit): the face size place() keeps to within FACE_KEEP.
+static func face_unit(head_box: Rect2) -> float:
+	return sqrt(head_box.size.x * head_box.size.y / (HELMET_BOX.size.x * HELMET_BOX.size.y))
 
 ## Fit of the head being drawn: [origin (raster units), scale, kx, ky]; set by draw().
 static var _fit := [Vector2.ZERO, 1.0, 1.0, 1.0]
@@ -172,9 +180,11 @@ static func _line(r: HdRaster, o: Vector2, s: float, pts: Array, width, col, opt
 
 ## Where the head goes on a drawing: texels per head unit, the helmet's fit and the face
 ## origin. The drawn helmet (outline included) gets exactly the sheet head's box, size
-## and place: of the scales that allow the size, the one that stretches the dome and the
-## back of the helmet least (in ratio) is taken, and the head sits with its box on the
-## sheet head's (the chin then lands within about half a world unit of head_at, the
+## and place: of the scales that allow the size and keep the face at least FACE_KEEP of
+## its size before the fit (face_unit(): one scale from the box's area, as phase 17 first
+## drew it; a smaller face reads as a boxy helmet), the one that stretches the dome and
+## the back of the helmet least (in ratio) is taken, and the head sits with its box on
+## the sheet head's (the chin then lands within about half a world unit of head_at, the
 ## point under the sheet's chin, which the neck covers). Returns {"o": Vector2 (texels),
 ## "s_px": float, "warp": Vector2(kx, ky)}.
 static func place(head_box: Rect2, head_at: Vector2) -> Dictionary:
@@ -182,10 +192,13 @@ static func place(head_box: Rect2, head_at: Vector2) -> Dictionary:
 	var back := WARP_X - HELMET_BOX.position.x
 	var low := HELMET_BOX.end.y - WARP_Y + PAD.y
 	var dome := WARP_Y - HELMET_BOX.position.y
+	var s_min := face_unit(head_box) * FACE_KEEP
 	var best := [INF, 1.0, 1.0, 1.0]
 	# Texels per head unit from 2 to 12 in steps of 0.001 (the sheet heads need 4 to 6).
 	for i in range(2000, 12000):
 		var s := i / 1000.0
+		if s < s_min:
+			continue
 		var kx := (head_box.size.x / s - front - PAD.x) / back
 		var ky := (head_box.size.y / s - low - PAD.y) / dome
 		if kx <= 0.0 or ky <= 0.0:
