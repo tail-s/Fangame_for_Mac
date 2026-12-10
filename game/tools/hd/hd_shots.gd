@@ -243,7 +243,7 @@ func _perf() -> void:
 		var total := 0.0
 		for v in times:
 			total += v
-		var line := "hdperf %s view=%s frames=%d avg=%.2fms p50=%.2fms p95=%.2fms p99=%.2fms worst=%.2fms vram_tex=%.1fMB draw_calls=%d" % [
+		var line := "hdperf %s | wall (vsync off; GPU timer queries read 0 on gl_compatibility): view=%s frames=%d avg=%.2fms p50=%.2fms p95=%.2fms p99=%.2fms worst=%.2fms vram_tex=%.1fMB draw_calls=%d" % [
 				scene, str(Game.view_size()), times.size(), total / times.size(), sorted[times.size() / 2],
 				sorted[int(times.size() * 0.95)], sorted[int(times.size() * 0.99)], sorted[-1],
 				Performance.get_monitor(Performance.RENDER_TEXTURE_MEM_USED) / 1048576.0,
@@ -253,3 +253,4 @@ func _perf() -> void:
 	var f := FileAccess.open(out_dir.path_join("perf.txt"), FileAccess.WRITE)
 	f.store_string("\n".join(lines) + "\n")
 	f.close()
+

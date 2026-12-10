@@ -39,6 +39,10 @@ const Switch = preload("res://scripts/level/switch.gd")
 const Gate = preload("res://scripts/level/gate.gd")
 const Cover = preload("res://scripts/level/cover.gd")
 const LevelChunk = preload("res://scripts/level/level_chunk.gd")
+const HdTex = preload("res://scripts/hd/hd_tex.gd")
+const HdDraw = preload("res://scripts/hd/hd_draw.gd")
+const HdStyle = preload("res://scripts/hd/hd_style.gd")
+const HdPalette = preload("res://scripts/hd/hd_palette.gd")
 ## Tiles are drawn in CHUNK x CHUNK blocks so off-screen blocks are culled.
 const CHUNK := 16
 const TILESET_DIR := "res://art/tiles/"
@@ -146,6 +150,11 @@ var actors: CanvasGroup
 var _tileset: Texture2D
 var _ice_tiles: Texture2D
 var _trim_tiles: Texture2D
+## HD WORLD (scripts/hd/): the stage's tileset is baked at HD, so its trim, spikes,
+## catwalks, panes and void are drawn with the HD kit too. Stages not converted yet keep
+## every 1x drawing path exactly as before.
+var _hd := false
+var _hd_pal := {}
 static var _tilesets := {}
 ## `func(req: String) -> bool` used for `; @alt` / `; @change` lines (GDD §5-4
 ## cross-stage changes). Unset = every requirement unmet (original layout).
@@ -698,6 +707,14 @@ func _build() -> void:
 	_tileset = tileset(theme)
 	_ice_tiles = tileset("ice")
 	_trim_tiles = tileset(meta.get("trim", "trim"))
+	var hd_set := HdTex.tileset(theme)
+	_hd = hd_set != null
+	if _hd:
+		_tileset = hd_set
+		_hd_pal = HdPalette.get_palette(theme)
+		var hd_trim := HdTex.tileset(meta.get("trim", "trim"))
+		if hd_trim != null:
+			_trim_tiles = hd_trim
 	_index_spans()
 	# Switch groups open at load (E6): known before anything is built, so beams pass
 	# opened gates, gates start open and cut devices start off.
@@ -1522,7 +1539,7 @@ func _draw_tile(tex: Texture2D, x: int, y: int, pos: Vector2) -> void:
 			| (4 if not _looks_solid(x, y + 1) else 0) | (8 if not _looks_solid(x - 1, y) else 0)
 	var hsh := absi((x * 73856093) ^ (y * 19349663)) % 20
 	var v := 0 if hsh < 11 else (1 if hsh < 15 else (2 if hsh < 18 else 3))
-	_ci.draw_texture_rect_region(tex, Rect2(pos, Vector2(TILE, TILE)), Rect2(m * TILE, v * TILE, TILE, TILE))
+	_ci.draw_texture_rect_region(tex, Rect2(pos, Vector2(TILE, TILE)), _tile_src(tex, m, v))
 	# Deep inside a wall: darker, so the surfaces read first.
 	if m == 0:
 		var depth := 1 if _surrounded(x, y, 1) else 0
@@ -1530,6 +1547,14 @@ func _draw_tile(tex: Texture2D, x: int, y: int, pos: Vector2) -> void:
 			depth = 2
 		if depth > 0:
 			_ci.draw_rect(Rect2(pos, Vector2(TILE, TILE)), Color(0.02, 0.03, 0.09, 0.2 * depth))
+
+
+## Source rect of atlas cell (col, row): the 16-px grid of a 1x set or the padded grid
+## of an HD one (HdTex).
+static func _tile_src(tex: Texture2D, col: int, row: int) -> Rect2:
+	if HdTex.is_hd(tex):
+		return HdTex.cell_src(col, row)
+	return Rect2(col * TILE, row * TILE, TILE, TILE)
 
 
 func _surrounded(x: int, y: int, r: int) -> bool:
@@ -1620,6 +1645,9 @@ func _draw_gate(x: int, y: int, pos: Vector2) -> void:
 ## Two steel spikes with red tips on a bolted base, turned so the base sits on the
 ## solid the strip is attached to (E7: floor, ceiling, left or right wall).
 func _draw_spikes(pos: Vector2, side: Vector2i) -> void:
+	if _hd:
+		_draw_spikes_hd(pos, side)
+		return
 	if side == Vector2i.DOWN:
 		_ci.draw_texture(SPIKES_TEX, pos)
 		return
@@ -1639,6 +1667,9 @@ func _draw_mirror(pos: Vector2, slash: bool) -> void:
 ## against a wall a bracket holds it; at a free end a post runs down to the ground when
 ## there is ground within POST_REACH cells, else the truss just ends in a short cap.
 func _draw_catwalk(x: int, y: int, pos: Vector2) -> void:
+	if _hd:
+		_draw_catwalk_hd(x, y, pos)
+		return
 	_ci.draw_rect(Rect2(pos, Vector2(TILE, 4)), STEEL[0])
 	_ci.draw_rect(Rect2(pos + Vector2(0, 0), Vector2(TILE, 1)), STEEL[4])
 	_ci.draw_rect(Rect2(pos + Vector2(0, 1), Vector2(TILE, 2)), STEEL[3])
@@ -1692,6 +1723,9 @@ func _post_ground(x: int, y: int) -> int:
 ## another pane.
 func _draw_pane(x: int, y: int, pos: Vector2) -> void:
 	var look: String = PANES.get(meta.get("id", ""), "glass")
+	if _hd and look == "glass":
+		_draw_pane_hd(x, y, pos)
+		return
 	var cell_rect := Rect2(pos, Vector2(TILE, TILE))
 	var h := absi((x * 73856093) ^ (y * 19349663))
 	match look:
@@ -1762,7 +1796,7 @@ func draw_back(ci: CanvasItem, r: Rect2i) -> void:
 					var hsh := absi((x * 73856093) ^ (y * 19349663)) % 20
 					var v := 0 if hsh < 11 else (1 if hsh < 15 else (2 if hsh < 18 else 3))
 					_ci.draw_texture_rect_region(_tileset, Rect2(x * TILE, y * TILE, TILE, TILE),
-							Rect2(0, v * TILE, TILE, TILE))
+							_tile_src(_tileset, 0, v))
 	if _spans.has("*"):
 		for y in range(r.position.y, r.end.y):
 			for x in range(r.position.x, r.end.x):
@@ -1858,6 +1892,9 @@ func _draw_window_frame(x: int, y: int, pos: Vector2) -> void:
 ## where its surface is open.
 func _draw_void(x: int, y: int, pos: Vector2) -> void:
 	var style: String = VOIDS.get(meta.get("id", ""), "vacuum")
+	if _hd and style == "vacuum":
+		_draw_void_hd(x, y, pos)
+		return
 	var h := absi((x * 73856093) ^ (y * 19349663))
 	var top := cell(x, y - 1) != "*" and not is_solid(x, y - 1)
 	var cell_rect := Rect2(pos, Vector2(TILE, TILE))
@@ -1962,3 +1999,92 @@ func _draw_prop(b: String, x: int, y: int, pos: Vector2) -> void:
 				_ci.draw_rect(Rect2(pos + Vector2(3, 5), Vector2(10, 5)), Color("8a6d2a") * dim)
 				_ci.draw_rect(Rect2(pos + Vector2(5, 7), Vector2(5, 1)), Color("f0b84a"))
 				_ci.draw_rect(Rect2(pos + Vector2(9, 6), Vector2(1, 3)), Color("f0b84a"))
+
+
+# --- HD WORLD drawing (stages whose tileset is HD: HdPalette.HD_STAGES) ---------------------
+
+## Spikes: the baked HD cell (pointing up from the cell's bottom), turned for the other
+## sides like the 1x sprite.
+func _draw_spikes_hd(pos: Vector2, side: Vector2i) -> void:
+	var tex := HdTex.get_tex("res://art/hd/devices/spikes.png")
+	var angle: float = {Vector2i.DOWN: 0.0, Vector2i.UP: PI, Vector2i.LEFT: PI * 0.5, Vector2i.RIGHT: -PI * 0.5}[side]
+	_ci.draw_set_transform(pos + Vector2(TILE, TILE) / 2.0, angle)
+	_ci.draw_texture_rect_region(tex, Rect2(-Vector2(TILE, TILE) / 2.0, Vector2(TILE, TILE)), HdTex.cell_src(0, 0))
+	_ci.draw_set_transform(Vector2.ZERO)
+
+
+## Catwalk: the baked deck and truss, then the ends (same rules as the 1x one: a wall
+## bracket against a solid, else a post down to the ground within POST_REACH).
+func _draw_catwalk_hd(x: int, y: int, pos: Vector2) -> void:
+	var tex := HdTex.get_tex("res://art/hd/props/catwalk.png")
+	_ci.draw_texture_rect_region(tex, Rect2(pos, Vector2(TILE, TILE)), HdTex.cell_src(0, 0))
+	var s: Array = HdStyle.STEEL
+	var ow := HdStyle.OUTLINE
+	for side in [-1, 1]:
+		var nx: int = x + side
+		if cell(nx, y) == "-":
+			continue
+		var ex: float = pos.x + (0.0 if side < 0 else TILE)
+		if is_solid(nx, y):
+			# Wall bracket: a plate on the wall and a strut under the deck.
+			var inx: float = ex - side * 3.5
+			HdDraw.line_o(_ci, Vector2(ex - side * 0.6, pos.y + 8.5), Vector2(inx, pos.y + 4.2), 1.0, s[2])
+			HdDraw.poly_o(_ci, HdDraw.rrect_points(Rect2(ex - (1.6 if side > 0 else 0.0), pos.y - 0.2, 1.6, 9.8), 0.4), s[2])
+			_ci.draw_rect(Rect2(ex - (1.6 if side > 0 else 0.0) + 0.3, pos.y + 0.4, 0.4, 8.6), s[3])
+		else:
+			# Deck end cap, then a post (or a short stub) under it.
+			var cx: float = ex - side * 1.4
+			var ground := _post_ground(x, y)
+			var length := float(ground * TILE) - 4.0 if ground > 0 else 6.0
+			var top := pos.y + 4.0
+			HdDraw.poly_o(_ci, HdDraw.rrect_points(Rect2(cx - 0.9, top, 1.8, length), 0.3), s[2])
+			_ci.draw_rect(Rect2(cx - 0.9 + (0.25 if side > 0 else 0.95), top + 0.3, 0.45, length - 0.6), s[3])
+			if ground > 0:
+				HdDraw.poly_o(_ci, HdDraw.rrect_points(Rect2(cx - 2.2, pos.y + ground * TILE - 1.4, 4.4, 1.4), 0.3), s[3])
+			_ci.draw_rect(Rect2(ex - (ow if side > 0 else 0.0), pos.y, ow, 4.6), HdStyle.INK)
+
+
+## Glass pane: tinted glass over the cell's back layer, a soft reflection gradient, a
+## diagonal glint on some cells, and a steel frame with an ink line where the pane ends.
+func _draw_pane_hd(x: int, y: int, pos: Vector2) -> void:
+	var glass: Color = _hd_pal.get("glass", Color("8cc8ff"))
+	var h := absi((x * 73856093) ^ (y * 19349663))
+	var cell_rect := Rect2(pos, Vector2(TILE, TILE))
+	_ci.draw_rect(cell_rect, Color(glass, 0.14))
+	_ci.draw_rect(Rect2(pos, Vector2(TILE, 5)), Color(glass, 0.08))
+	if h % 3 == 0:
+		HdDraw.poly(_ci, PackedVector2Array([pos + Vector2(2, 14), pos + Vector2(11, 3), pos + Vector2(13.5, 3),
+				pos + Vector2(4.5, 14)]), Color(1, 1, 1, 0.13))
+		HdDraw.line(_ci, pos + Vector2(9.5, 13), pos + Vector2(14, 7.5), 0.6, Color(1, 1, 1, 0.16))
+	var s: Array = HdStyle.STEEL
+	for d in [Vector2i.UP, Vector2i.DOWN, Vector2i.LEFT, Vector2i.RIGHT]:
+		if cell(x + d.x, y + d.y) == "W":
+			continue
+		var r := Rect2(pos, Vector2(TILE, 2))
+		match d:
+			Vector2i.DOWN:
+				r = Rect2(pos + Vector2(0, TILE - 2), Vector2(TILE, 2))
+			Vector2i.LEFT:
+				r = Rect2(pos, Vector2(2, TILE))
+			Vector2i.RIGHT:
+				r = Rect2(pos + Vector2(TILE - 2, 0), Vector2(2, TILE))
+		_ci.draw_rect(r, HdStyle.INK)
+		_ci.draw_rect(r.grow(-0.4), s[2])
+		_ci.draw_rect(Rect2(r.position + Vector2(0.4, 0.4), Vector2(r.size.x - 0.8, 0.35) if d.y != 0 else Vector2(0.35, r.size.y - 0.8)), s[3])
+
+
+## Kill zone ("vacuum"): a deep gradient void with faint motes, and a glowing edge line
+## where its surface is open (the danger line reads on every backdrop).
+func _draw_void_hd(x: int, y: int, pos: Vector2) -> void:
+	var void_c: Color = _hd_pal.get("void", Color("05060c"))
+	var edge: Color = _hd_pal.get("void_edge", Color("8fd8ff"))
+	var h := absi((x * 73856093) ^ (y * 19349663))
+	var top := cell(x, y - 1) != "*" and not is_solid(x, y - 1)
+	_ci.draw_rect(Rect2(pos, Vector2(TILE, TILE)), void_c)
+	if h % 3 == 0:
+		HdDraw.disc(_ci, pos + Vector2(2.5 + h % 11, 3.5 + (h >> 5) % 10), 0.35, Color(edge, 0.45))
+	if top:
+		_ci.draw_rect(Rect2(pos, Vector2(TILE, 5)), Color(edge, 0.08))
+		_ci.draw_rect(Rect2(pos, Vector2(TILE, 2)), Color(edge, 0.18))
+		_ci.draw_rect(Rect2(pos, Vector2(TILE, 0.6)), edge)
+		_ci.draw_rect(Rect2(pos, Vector2(TILE, 0.25)), Color(1, 1, 1, 0.8))
