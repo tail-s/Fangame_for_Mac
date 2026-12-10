@@ -16,7 +16,12 @@ extends SceneTree
 ##     line, recorded in MASTER_MUZZLE;
 ##   - joints: limb joints (elbows, knees) open less than GAP_TOL in every frame;
 ##   - head.full_rect holds every head texel, full_extras every texel of the pieces worn
-##     on the head.
+##     on the head;
+##   - accessory steps: a swinging piece (wings, cape, coat, scarf, ponytail) turns, against
+##     the torso, at most ACC_STEP[piece] between neighbouring frames of every animation and
+##     at the play junctions of everyday play (JUNCTIONS: landing, dashing, slashing,
+##     crouching, warp-in); the knockdown (knockback, down, getup, down_wall), where the
+##     body itself turns over and the cloth is laid on the floor, is left out.
 ## Run: godot --headless --path game -s res://tests/rig_quality_test.gd
 
 const Metrics = preload("res://tools/sprites/rig_metrics.gd")
@@ -36,6 +41,20 @@ const HEAD_AT := 0.5
 const SPAWN_TOL := 2.0
 const GAP_TOL := 0.8
 const HEAD_SCALE_TOL := 0.01
+## Radians, against the torso (see test_accessory_steps). Wings fan out from the back and
+## barely move with it; cloth swings with the authored flow (a landing flips a cape up).
+const ACC_STEP := {"wings": 0.8, "cape": 1.5, "cape2": 1.5, "cape3": 1.5, "coat": 1.5, "coat2": 1.5,
+		"scarf": 1.5, "ponytail": 1.5}
+const KNOCKDOWN := ["knockback", "down", "getup", "down_wall"]
+## Animation -> the animation sprite_visual.gd plays next in everyday play (from any frame
+## of a looping one, else from its last frame).
+const JUNCTIONS := [["fall", "land"], ["land", "idle"], ["land", "run"], ["run", "dash_start"], ["idle", "dash_start"],
+		["dash_start", "dash"], ["dash", "dash_end"], ["dash_end", "idle"], ["dash_end", "run"], ["idle", "slash1"],
+		["slash1", "slash2"], ["slash2", "slash3"], ["slash1", "idle"], ["slash2", "idle"], ["slash3", "idle"],
+		["idle", "crouch"], ["crouch", "idle"], ["crouch", "crouch_slash"], ["crouch_slash", "crouch"],
+		["crouch", "crouch_shoot"], ["crouch_shoot", "crouch"], ["dash", "slash_dash"], ["slash_dash", "idle"],
+		["warp_in", "idle"], ["idle", "run"], ["run", "idle"], ["jump", "fall"], ["idle", "jump"], ["run", "jump"],
+		["hurt", "idle"]]
 ## IX's planted-foot test: an IK ankle target this close to anims.gd ANKLE_Y.
 const PLANTED_EPS := 0.05
 ## The design sheet's head boxes (refs/sheet6.png, measured without fins; head_box in
@@ -67,8 +86,9 @@ const MASTER_MUZZLE := {
 ## Checks: per variant one per animation on the floor (26 with the ground slashes, 21
 ## without: 5 IX armors and ECHO without, IX Brave and SABLE with), one each for joints,
 ## full_rect and the head's scale; per IX armor one head box, one helmet in the atlas
-## and one muzzle; SABLE's and ECHO's head; one rig loaded per character.
-const EXPECTED_CHECKS := (5 * 21 + 21 + 2 * 26) + 8 * 3 + 6 * 3 + 2 + 3
+## and one muzzle; SABLE's and ECHO's head; one rig loaded per character; per variant
+## one accessory-step check.
+const EXPECTED_CHECKS := (5 * 21 + 21 + 2 * 26) + 8 * 3 + 6 * 3 + 2 + 3 + 8
 
 var _pass := 0
 var _fail := 0
@@ -94,6 +114,7 @@ func _run_all() -> void:
 			test_joints(id, v, entry)
 			test_full_rect(id, v, entry, img)
 			test_head_scale(id, v, rig, entry)
+			test_accessory_steps(id, v, rig, entry)
 			if id == "ix":
 				test_head_box(v, entry)
 				test_helmet_atlas(v, entry, img)
@@ -138,6 +159,58 @@ func test_floor(id: String, v: String, rig: Dictionary, entry: Dictionary, texel
 			if not ok:
 				bad.append([i, snappedf(low, 0.01)])
 		_check(bad.is_empty(), "%s %s %s on the floor (worst %+.2f, + = below; bad %s)" % [id, v, anim, worst, str(bad)])
+
+
+## Turn of part i against the torso in frame f (null where either is not drawn).
+static func _rel_rot(entry: Dictionary, f: int, i: int, torso: int):
+	var p = entry.frames[f][i]
+	var t = entry.frames[f][torso]
+	if p == null or t == null:
+		return null
+	return float(p[2]) - float(t[2])
+
+
+func test_accessory_steps(id: String, v: String, rig: Dictionary, entry: Dictionary) -> void:
+	var names := []
+	for part in entry.parts:
+		names.append(String(part.name))
+	var torso := names.find("torso")
+	var pairs := []
+	for anim in rig.anims:
+		if KNOCKDOWN.has(anim):
+			continue
+		var fr: Array = rig.anims[anim].frames
+		for k in range(1, fr.size()):
+			pairs.append([int(fr[k - 1]), int(fr[k]), "%s[%d]" % [anim, k]])
+	for jn in JUNCTIONS:
+		if not (rig.anims.has(jn[0]) and rig.anims.has(jn[1])):
+			continue
+		var fa: Array = rig.anims[jn[0]].frames
+		var to := int(rig.anims[jn[1]].frames[0])
+		var from: Array = fa if rig.anims[jn[0]].get("loop", false) else [fa[-1]]
+		for f in from:
+			pairs.append([int(f), to, "%s->%s" % [jn[0], jn[1]]])
+	var worst := 0.0
+	var at := "none"
+	var bad := []
+	var counted := 0
+	for i in names.size():
+		if not ACC_STEP.has(names[i]):
+			continue
+		for pr in pairs:
+			var a = _rel_rot(entry, pr[0], i, torso)
+			var b = _rel_rot(entry, pr[1], i, torso)
+			if a == null or b == null:
+				continue
+			counted += 1
+			var d := absf(wrapf(float(b) - float(a), -PI, PI))
+			if d / ACC_STEP[names[i]] > worst:
+				worst = d / ACC_STEP[names[i]]
+				at = "%s %s %.2f" % [names[i], pr[2], d]
+			if d > ACC_STEP[names[i]] and bad.size() < 4:
+				bad.append("%s %s %.2f" % [names[i], pr[2], d])
+	_check(torso >= 0 and bad.is_empty(), "%s %s accessories turn smoothly (%d steps, worst %.0f%% of the limit: %s; bad %s)"
+			% [id, v, counted, worst * 100.0, at, str(bad)])
 
 
 func test_joints(id: String, v: String, entry: Dictionary) -> void:
