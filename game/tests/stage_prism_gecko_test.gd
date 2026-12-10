@@ -66,7 +66,7 @@ func _run() -> void:
 			only = a.trim_prefix("--only=").split(",")
 	var tests := ["test_contents", "test_vault_keys", "test_vault_non_keys", "test_vault_echo_crawl",
 			"test_shortcut_gate", "test_brave_1_replay", "test_alcove_replay", "test_bridge_replay",
-			"test_oneway_drop_model", "test_well_foot_default"]
+			"test_oneway_drop_model", "test_well_foot_default", "test_checkpoint_idle"]
 	var ran := 0
 	for t in tests:
 		if not only.is_empty() and only.filter(func(w): return t.contains(w)).is_empty():
@@ -638,6 +638,28 @@ func test_well_foot_default() -> void:
 		await _frames(60)
 		cell = Vector2i(int(p.global_position.x / T), int((p.global_position.y - 1.0) / T))
 		_check(cell.y == 36, "well foot: %s drops through the lid into the sump with Down + jump (cell %s)" % [ch.to_upper(), cell])
+		await _free(lv)
+	_done += 1
+
+
+# --- respawn safety: standing on each checkpoint with every enemy and device live ---------------------
+## A death reloads the level with its enemies (main.gd), so the respawn cell must not be in
+## a turret's line: IX idles 6 s on each checkpoint, nothing removed, god mode off.
+func test_checkpoint_idle() -> void:
+	var cps := [Vector2i(33, 30), Vector2i(72, 30), Vector2i(90, 12), Vector2i(90, 36), Vector2i(123, 30),
+			Vector2i(130, 12), Vector2i(131, 30), Vector2i(170, 30)]
+	for c in cps:
+		_forget_groups()
+		var lv = Level.new()
+		lv.stage_id = "prism_gecko"
+		lv.condition = func(_req): return false
+		root.add_child(lv)
+		lv.load_from_file(PATH)
+		var p = await _player(lv, c, ["ix"])
+		p.god_mode = false
+		var hp0: int = p.hp
+		await _frames(360)
+		_check(p.hp == hp0, "checkpoint %s: 6 s idle with enemies and beams live costs no HP (%d -> %d)" % [c, hp0, p.hp])
 		await _free(lv)
 	_done += 1
 
