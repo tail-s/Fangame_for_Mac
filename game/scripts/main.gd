@@ -86,6 +86,18 @@ func _ready() -> void:
 			shot.main = self
 			add_child(shot)
 			return
+		if arg.begins_with("--hdshots="):
+			# HD WORLD captures (tools/hd/hd_shots.gd; loaded, not preloaded: tools only).
+			Game.save_enabled = false
+			Game.new_game()
+			Game.silent = true
+			Game.pin_window()
+			Game.apply_settings()
+			var hd: Node = load("res://tools/hd/hd_shots.gd").new()
+			hd.out_dir = arg.split("=", true, 1)[1]
+			hd.main = self
+			add_child(hd)
+			return
 		if arg == "--flowcheck" or arg == "--perfcheck":
 			Game.save_enabled = false
 			Game.new_game()
