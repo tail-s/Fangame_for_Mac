@@ -49,6 +49,7 @@ var _done := 0
 
 func _initialize() -> void:
 	InputSetup.register()
+	_forget_groups()
 	_run.call_deferred()
 
 
@@ -65,7 +66,7 @@ func _run() -> void:
 			only = a.trim_prefix("--only=").split(",")
 	var tests := ["test_contents", "test_vault_keys", "test_vault_non_keys", "test_vault_echo_crawl",
 			"test_shortcut_gate", "test_brave_1_replay", "test_alcove_replay", "test_bridge_replay",
-			"test_oneway_drop_model"]
+			"test_oneway_drop_model", "test_well_foot_default"]
 	var ran := 0
 	for t in tests:
 		if not only.is_empty() and only.filter(func(w): return t.contains(w)).is_empty():
@@ -95,6 +96,7 @@ func _frames(n: int) -> void:
 
 ## The real stage, enemies removed and timed beams off (they would only add damage).
 func _stage(keep_devices := false):
+	_forget_groups()
 	var lv = Level.new()
 	lv.stage_id = "prism_gecko"
 	lv.condition = func(_req): return false
@@ -106,6 +108,17 @@ func _stage(keep_devices := false):
 		elif not keep_devices and (c.get_script() == Laser or c.get_script() == ElectricFloor):
 			c.set_physics_process(false)
 	return lv
+
+
+## Switch memory lives in the Game autoload (sortie) and in the SAVE (persist=1): a test
+## must never write the player's save, and each stage starts with group b closed.
+func _forget_groups() -> void:
+	var g = root.get_node_or_null("Game")
+	if g == null:
+		return
+	g.save_enabled = false
+	g._sortie_groups = {}
+	g.data.erase("shortcuts")
 
 
 func _player(lv, cell: Vector2i, chars: Array, armor := "neutral"):
@@ -469,6 +482,7 @@ func _replay_to(target: Vector2i, start: Vector2i, id: String, ch: String) -> Di
 	if tn < 0:
 		return {"ok": false, "log": ["BASIC_MIN finds no route from %s to %s" % [start, target]], "route": []}
 	var route: Array = res.planner.route(res, tn)
+	_forget_groups()
 	var rp = Replay.new()
 	rp.setup(self, PATH, "prism_gecko", {}, [ch], "neutral", Vector2(start.x * 16 + 8, (start.y + 1) * 16), ck.state_planner({}))
 	# The planner writes a step from one timed platform onto another (bridge holograms,
@@ -602,6 +616,32 @@ func _hop(lv, p, to: Vector2i) -> bool:
 	return p.is_on_floor() and absf(p.global_position.y - feet_y) < 6.0 and p.hp > 0
 
 
+# --- the well foot: walking on is the well, dropping is the basement --------------------------------
+## Each body, from CP2 holding right for 3 s (the reviewer's run that used to fall into the
+## sump), stays on the sump lid in front of the closed gate Q; Down + jump on the lid then
+## drops it into the sump (the basement road is a choice).
+func test_well_foot_default() -> void:
+	for ch in ["ix", "sable", "echo"]:
+		var lv = _stage()
+		var p = await _player(lv, Vector2i(72, 30), [ch])
+		p.in_dir = 1
+		await _frames(180)
+		_clear(p)
+		await _frames(20)
+		var cell := Vector2i(int(p.global_position.x / T), int((p.global_position.y - 1.0) / T))
+		_check(cell.y == 30 and cell.x >= 84 and cell.x <= 87 and p.is_on_floor(),
+				"well foot: %s walks right from CP2 onto the lid and stops at gate Q (cell %s)" % [ch.to_upper(), cell])
+		p.in_down = true
+		p.in_jump = true
+		await _frames(6)
+		_clear(p)
+		await _frames(60)
+		cell = Vector2i(int(p.global_position.x / T), int((p.global_position.y - 1.0) / T))
+		_check(cell.y == 36, "well foot: %s drops through the lid into the sump with Down + jump (cell %s)" % [ch.to_upper(), cell])
+		await _free(lv)
+	_done += 1
+
+
 # --- validator fix: a one-way floor under a launch ------------------------------------------------
 ## The sump lid is a one-way catwalk wall to wall. Before the pilot's fix the planner let a
 ## launch's own cells "walk off" downward THROUGH the one-way under them (a jump that falls
@@ -635,6 +675,7 @@ func test_oneway_drop_model() -> void:
 	var down := route.filter(func(e): return e.has("from") and e.has("to") and e.from.y == 4 and e.to.y > 5)
 	_check(not route.is_empty() and not down.is_empty() and down.all(func(e): return e.kind == "drop"),
 			"one-way: BASIC_MIN leaves the catwalk only by dropping through it (%s)" % ", ".join(down.map(func(e): return "%s %s->%s" % [e.kind, e.from, e.to])))
+	_forget_groups()
 	var rp = Replay.new()
 	rp.setup(self, path, "", {}, ["ix"], "neutral", Vector2(3 * 16 + 8, 5 * 16), ck.state_planner({}))
 	var r: Dictionary = await rp.run(route, [Vector2i(10, 8)])
@@ -653,13 +694,14 @@ const SHOTS := [
 	["z1_lobby", Vector2i(12, 30)], ["z1_teach_beam", Vector2i(21, 30)], ["cp1_arch", Vector2i(33, 30)],
 	["z2_gallery_floor", Vector2i(46, 30)], ["z2_gallery_r21", Vector2i(50, 20)],
 	["z2_teaser_r16", Vector2i(46, 15)], ["z3_landing_cp2", Vector2i(72, 30)],
-	["z3_tell_w2", Vector2i(71, 20)], ["z3_well_e2", Vector2i(86, 14)], ["z3_well_exit_cp2b", Vector2i(92, 12)],
+	["z3_tell_w2", Vector2i(71, 20)], ["z3_well_e2", Vector2i(86, 14)], ["z3_well_exit_cp2b", Vector2i(90, 12)],
 	["brave1_passage", Vector2i(62, 11)], ["brave1_room_east", Vector2i(52, 11)], ["brave1_exam", Vector2i(33, 11)],
 	["brave1_capsule", Vector2i(39, 4)], ["vault_tell_sump", Vector2i(79, 36)], ["vault_inside", Vector2i(71, 36)],
 	["z4_upper_a", Vector2i(101, 12)], ["z4_upper_b", Vector2i(114, 12)], ["z4_switch", Vector2i(125, 12)],
 	["z4_middle_a", Vector2i(104, 22)], ["z4_middle_shaft", Vector2i(119, 22)],
-	["z4_corridor_gate_far_side", Vector2i(96, 30)], ["z4_corridor_east", Vector2i(117, 30)],
-	["z4b_basement_cp2c", Vector2i(92, 36)], ["z4b_basement_b", Vector2i(112, 36)],
+	["z4_corridor_gate_far_side", Vector2i(96, 30)], ["z4_corridor_east", Vector2i(117, 30)], ["z4_corridor_cp", Vector2i(123, 30)],
+	["z1_reading_pit", Vector2i(10, 32)], ["z2_trench", Vector2i(43, 32)], ["z3_lid_q_closed", Vector2i(85, 30)],
+	["z4b_basement_cp2c", Vector2i(90, 36)], ["z4b_basement_b", Vector2i(112, 36)],
 	["z5_bridge_cp3", Vector2i(130, 12)], ["z5_bridge_pier", Vector2i(140, 12)], ["z5_balcony", Vector2i(157, 12)],
 	["alcove_tell", Vector2i(152, 18)], ["alcove_inside", Vector2i(165, 12)],
 	["z5_gatehouse_cp3b", Vector2i(131, 30)], ["z5_atrium_floor", Vector2i(144, 30)], ["z5_stair", Vector2i(152, 24)],
