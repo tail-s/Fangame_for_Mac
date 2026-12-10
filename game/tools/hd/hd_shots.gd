@@ -34,6 +34,8 @@ func _ready() -> void:
 	for a in OS.get_cmdline_user_args():
 		if a.begins_with("--hd-set="):
 			which = a.trim_prefix("--hd-set=")
+		if a == "--hd-bloom":
+			_bloom.call_deferred()
 	DirAccess.make_dir_recursive_absolute(out_dir)
 	_run.call_deferred()
 
@@ -210,6 +212,22 @@ func _scroll() -> void:
 	get_tree().paused = false
 
 
+## --hd-bloom: real bloom for comparison (2D HDR + WorldEnvironment glow).
+func _bloom() -> void:
+	get_viewport().use_hdr_2d = true
+	var env := Environment.new()
+	env.background_mode = Environment.BG_CANVAS
+	env.glow_enabled = true
+	env.glow_intensity = 0.8
+	env.glow_bloom = 0.1
+	env.glow_hdr_threshold = 0.9
+	env.glow_blend_mode = Environment.GLOW_BLEND_MODE_ADDITIVE
+	var we := WorldEnvironment.new()
+	we.environment = env
+	main.add_child(we)
+	print("hdshots: bloom on (use_hdr_2d, glow)")
+
+
 func _perf() -> void:
 	DisplayServer.window_set_vsync_mode(DisplayServer.VSYNC_DISABLED)
 	var lines: Array[String] = []
@@ -223,6 +241,9 @@ func _perf() -> void:
 		var p = _p()
 		var lv = main.level
 		var times := PackedFloat32Array()
+		var cpu := PackedFloat32Array()
+		var calls := 0.0
+		seed(1)
 		var t_prev := Time.get_ticks_usec()
 		for i in 900:
 			p.in_dir = 1 if (i / 120) % 2 == 0 else -1
@@ -243,8 +264,12 @@ func _perf() -> void:
 				lv.add_child(d)
 			await get_tree().process_frame
 			var t := Time.get_ticks_usec()
+			await RenderingServer.frame_post_draw
+			var t_drawn := Time.get_ticks_usec()
 			if i >= 60:
 				times.append((t - t_prev) / 1000.0)
+				cpu.append((t_drawn - t) / 1000.0)
+				calls += Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME)
 			t_prev = t
 		_release()
 		var sorted := times.duplicate()
@@ -252,11 +277,19 @@ func _perf() -> void:
 		var total := 0.0
 		for v in times:
 			total += v
-		var line := "hdperf %s | wall (vsync off; GPU timer queries read 0 on gl_compatibility): view=%s frames=%d avg=%.2fms p50=%.2fms p95=%.2fms p99=%.2fms worst=%.2fms vram_tex=%.1fMB draw_calls=%d" % [
-				scene, str(Game.view_size()), times.size(), total / times.size(), sorted[times.size() / 2],
-				sorted[int(times.size() * 0.95)], sorted[int(times.size() * 0.99)], sorted[-1],
-				Performance.get_monitor(Performance.RENDER_TEXTURE_MEM_USED) / 1048576.0,
-				int(Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME))]
+		var cs := cpu.duplicate()
+		cs.sort()
+		var ctot := 0.0
+		for v in cpu:
+			ctot += v
+		# cpu = process start -> frame_post_draw (game logic + canvas render submission);
+		# wall = frame to frame (vsync off is not always honoured on macOS: a 144 Hz
+		# display pins it near 6.9 ms). GPU timer queries read 0 on gl_compatibility.
+		var line := "hdperf %s view=%s frames=%d | cpu avg=%.2fms p95=%.2fms p99=%.2fms worst=%.2fms | wall avg=%.2fms p50=%.2fms p95=%.2fms p99=%.2fms | draw_calls avg=%.0f | vram_tex=%.1fMB" % [
+				scene, str(Game.view_size()), times.size(), ctot / cpu.size(), cs[int(cs.size() * 0.95)],
+				cs[int(cs.size() * 0.99)], cs[-1], total / times.size(), sorted[times.size() / 2],
+				sorted[int(times.size() * 0.95)], sorted[int(times.size() * 0.99)], calls / times.size(),
+				Performance.get_monitor(Performance.RENDER_TEXTURE_MEM_USED) / 1048576.0]
 		print(line)
 		lines.append(line)
 	var f := FileAccess.open(out_dir.path_join("perf.txt"), FileAccess.WRITE)
