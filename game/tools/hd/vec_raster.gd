@@ -57,6 +57,18 @@ func image() -> Image:
 	return Image.create_from_data(w, h, false, Image.FORMAT_RGBA8, bytes)
 
 
+## Cuts the canvas into cells of `cell_units` world units (row-major): a multi-cell
+## piece (a 2 x 2 machinery bay) authored on one canvas, packed as atlas cells.
+func split(cell_units: float) -> Array:
+	var c := int(round(cell_units * density))
+	var img := image()
+	var out := []
+	for y in range(0, h, c):
+		for x in range(0, w, c):
+			out.append(img.get_region(Rect2i(x, y, c, c)))
+	return out
+
+
 # --- clip --------------------------------------------------------------------------------
 
 ## Clip to a rounded rect; `radii` = [top-left, top-right, bottom-right, bottom-left].
