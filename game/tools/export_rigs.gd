@@ -169,7 +169,7 @@ func _export(id: String, model) -> bool:
 	var rigs := {}
 	var atlases := {}
 	for v in model.VARIANTS:
-		var out := _export_variant(model, v, frames, built.anims.idle.frames)
+		var out := _export_variant(model, v, frames, built.anims)
 		atlases[v] = out.atlas
 		rigs[v] = out.rig
 		out.atlas.save_png(dir.path_join(out.rig.atlas))
@@ -195,7 +195,8 @@ func _export(id: String, model) -> bool:
 
 ## One variant: crops its parts into an atlas and lists every part's transform in
 ## every frame. Returns {rig: the rigs.<variant> entry, atlas: Image, has_weapon_parts}.
-func _export_variant(model, v: String, frames: Array, idle_frames: Array) -> Dictionary:
+func _export_variant(model, v: String, frames: Array, anims: Dictionary) -> Dictionary:
+	var idle_frames: Array = anims.idle.frames
 	var c = model._cutout(v)
 	var k: float = model.density(v)
 	var s: float = model.pose_scale()
@@ -271,7 +272,22 @@ func _export_variant(model, v: String, frames: Array, idle_frames: Array) -> Dic
 				keep.append(name)
 		arm = {"parts": arm_parts, "keep": keep, "tip": [snappedf(tip.x, POS_STEP), snappedf(tip.y, POS_STEP)]}
 	# Per-frame transforms from the same placement maths the frame sheets were drawn with.
-	var joints: Array = model.variant_joints(v, _stance_frames(model, v, frames), idle_frames, Vector2.ZERO)
+	var posed := _stance_frames(model, v, frames)
+	var joints: Array = model.variant_joints(v, posed, idle_frames, Vector2.ZERO)
+	# On the floor: standing feet, lying bodies and hanging accessories put on it on
+	# this variant's own drawing (cutout_model.gd settle()).
+	var ground := []
+	var rest := []
+	ground.resize(frames.size())
+	rest.resize(frames.size())
+	ground.fill(false)
+	rest.fill(false)
+	for name in anims:
+		if CutoutModel.GROUND_ANIMS.has(name):
+			for fi in anims[name].frames:
+				ground[fi] = true
+				rest[fi] = CutoutModel.REST_ANIMS.has(name)
+	joints = model.settle(v, joints, posed, idle_frames, ground, rest)
 	var table := []
 	var shoulder := []
 	var muzzle := []

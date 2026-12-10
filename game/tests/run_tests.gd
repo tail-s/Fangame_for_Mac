@@ -2598,13 +2598,17 @@ func test_attack_motion_fixes() -> void:
 		var dip := 0.0
 		for li in last.size():
 			jump = maxf(jump, (frames[0][0][li] as Vector2).distance_to(last[li]))
-			var top := INF
 			var floor_y: float = maxf(last[li].y, end_ankles[li].y)
-			for fr in frames:
-				top = minf(top, fr[0][li].y)
-				dip = maxf(dip, fr[0][li].y - floor_y)
 			var travel: float = absf(end_ankles[li].x - last[li].x)
-			lift.append([snappedf(travel, 0.1), snappedf(minf(last[li].y, end_ankles[li].y) - top, 0.1)])
+			# Lift: the most the foot rises above the straight line between where it
+			# starts and ends (a foot that steps up onto a kneel rises with the line).
+			var over := 0.0
+			for fr in frames:
+				dip = maxf(dip, fr[0][li].y - floor_y)
+				if travel > 0.01:
+					var u := clampf(absf(fr[0][li].x - last[li].x) / travel, 0.0, 1.0)
+					over = maxf(over, lerpf(last[li].y, end_ankles[li].y, u) - fr[0][li].y)
+			lift.append([snappedf(travel, 0.1), snappedf(over, 0.1)])
 		var lifted := lift.all(func(l) -> bool: return l[0] < 3.0 or l[1] >= 0.75)
 		v.queue_free()
 		# Joint gaps during the recovery, measured on a fresh visual against the settled locals.

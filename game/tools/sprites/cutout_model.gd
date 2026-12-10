@@ -239,6 +239,257 @@ func variant_joints(v: String, frames: Array, idle_frames: Array, origin: Vector
 	return list
 
 
+## Animations that happen on the floor (base and shooting stances). The lying and
+## sitting ones (REST_ANIMS) rest on whatever part is lowest; in the others the feet
+## stand on it.
+const GROUND_ANIMS := ["idle", "run_start", "run", "land", "crouch", "dash", "dash_start", "dash_end", "victory",
+		"warp_in", "crouch_slash", "slash1", "slash2", "slash3", "slash_dash", "down", "down_wall", "getup",
+		"idle_shoot", "run_start_shoot", "run_shoot", "land_shoot", "crouch_shoot", "dash_shoot", "dash_start_shoot",
+		"dash_end_shoot"]
+const REST_ANIMS := ["down", "down_wall", "getup"]
+## An IK ankle target this close to anims.gd ANKLE_Y (world units) is a foot standing on
+## the floor.
+const PLANTED_EPS := 0.05
+## World units: settle() puts a standing foot's lowest drawn point this far below the
+## floor line (the soles' bottom row overlaps the line), and turns an accessory clear of
+## the floor once it reaches more than CLEAR_OVER below it.
+const SOLE_SINK := 0.0
+const CLEAR_OVER := 0.3
+## Degrees an accessory turns at most to clear the floor, and how far it may fold in
+## (scale about its hinge) where no turn does.
+const MAX_CLEAR_TURN := 90
+const MIN_FOLD := 0.3
+const FOLD_STEP := 0.05
+
+
+## The joints of every frame put on the floor (phase 17 polish; the shared poses were
+## made on the old 2x figures, whose boots were smaller and drawn from the ankle):
+##   a foot standing on the floor (an IK ankle target on anims.gd ANKLE_Y, or a
+##   drawing's own standing pose in the idle frames) has its ankle moved up or down,
+##   the knee following on its own side (two-bone IK from the hip), until the lowest
+##   drawn texel of that leg (boot or thigh: a kneeling knee) is on the floor line; the
+##   drawn boot turns with the shin (no ankle joint), so where it touches depends on
+##   the pose and the armor;
+##   the idle frames (the drawing's breathing) move each foot by one shared amount, the
+##   mean of what each frame needs, so the feet stay put while the body breathes (the
+##   drawn boot's lowest point still moves a little with the shin);
+##   a lying or sitting frame (REST_ANIMS with no standing foot) moves as a whole until
+##   its lowest body part rests on the floor;
+##   in a frame on the floor, an accessory that reaches below it clears it: a swinging
+##   one (cape, coat, wings: it has a "move") turns about its hinge, the least turn
+##   either way; a held one (Defense's shield) is lifted straight up.
+## `frames`: the poses (rig.gd keys), `ground`: per frame true when it is on the floor,
+## `rest`: per frame true when it lies or sits (REST_ANIMS). Returns new joints.
+func settle(v: String, joints: Array, frames: Array, idle_frames: Array, ground: Array, rest: Array) -> Array:
+	# One shift per foot over the idle frames (pose units, + down).
+	var idle_shift := {}
+	for side in ["n", "f"]:
+		var sum := 0.0
+		for fi in idle_frames:
+			var probe: Dictionary = (joints[fi] as Dictionary).duplicate()
+			var was: float = (probe[side + "_ankle"] as Vector2).y
+			_stand(v, probe, side)
+			sum += (probe[side + "_ankle"] as Vector2).y - was
+		idle_shift[side] = sum / maxf(1.0, idle_frames.size())
+	var out := []
+	for fi in joints.size():
+		var j: Dictionary = joints[fi].duplicate()
+		if ground[fi] and fi in idle_frames:
+			for side in ["n", "f"]:
+				_reach(j, side, (j[side + "_ankle"] as Vector2) + Vector2(0.0, idle_shift[side]))
+			_clear_floor(v, j)
+		elif ground[fi]:
+			var pose: Dictionary = frames[fi]
+			var planted := []
+			for side in ["n", "f"]:
+				var key: String = side + "a"
+				if fi in idle_frames or pose.has("idle") \
+						or (pose.has(key) and absf((pose[key] as Vector2).y - Anims.ANKLE_Y) < PLANTED_EPS):
+					planted.append(side)
+			if rest[fi] and planted.is_empty():
+				_rest_on_floor(v, j)
+			for side in ["n", "f"]:
+				# A standing foot goes onto the floor; a lifted one (a step, a kneel) only
+				# comes up out of it.
+				if planted.has(side) or lowest_of(v, j, [side + "_thigh", side + "_boot"]) > SOLE_SINK:
+					_stand(v, j, side)
+			_clear_floor(v, j, not (rest[fi] and planted.is_empty()))
+		out.append(j)
+	return out
+
+
+## Edge texels (canvas coordinates, texel centres) of every part of a variant's drawing.
+var _edges := {}
+
+
+func _part_edges(v: String) -> Dictionary:
+	if _edges.has(v):
+		return _edges[v]
+	var c = _cutout(v)
+	var out := {}
+	for name in c.parts:
+		var img: Image = c.parts[name].img
+		var pts := PackedVector2Array()
+		var used := img.get_used_rect()
+		for y in range(used.position.y, used.end.y):
+			for x in range(used.position.x, used.end.x):
+				if img.get_pixel(x, y).a < 0.5:
+					continue
+				var edge := false
+				for d in [Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1)]:
+					var q: Vector2i = Vector2i(x, y) + d
+					if q.x < 0 or q.y < 0 or q.x >= img.get_width() or q.y >= img.get_height() or img.get_pixel(q.x, q.y).a < 0.5:
+						edge = true
+						break
+				if edge:
+					pts.append(Vector2(x + 0.5, y + 0.5))
+		out[name] = pts
+	_edges[v] = out
+	return out
+
+
+## Lowest drawn point (world units, + = below the floor) of `parts` for pose-space joints j.
+func lowest_of(v: String, j: Dictionary, parts: Array) -> float:
+	var edges := _part_edges(v)
+	var c = _cutout(v)
+	var k := density(v)
+	var ja := art_joints(j, v)
+	var low := -INF
+	for name in parts:
+		if not edges.has(name) or (edges[name] as PackedVector2Array).is_empty():
+			continue
+		var xf := part_xform(name, ja, v)
+		var at: Vector2 = xf[0]
+		var rot: float = xf[1]
+		var sc: float = xf[2]
+		var piv: Vector2 = c.parts[name].pivot
+		var half := 0.5 * sc
+		for p in edges[name]:
+			low = maxf(low, (at + ((p - piv) * sc).rotated(rot)).y + half)
+	return low / k
+
+
+## Every part of the variant that moves with the body: the body parts and the
+## accessories that do not swing (pads, a sheath, a shield, a rifle).
+func _body_parts(v: String) -> Array:
+	var acc: Dictionary = data(v).get("accessories", {})
+	var out := []
+	for pl in rig_parts(v):
+		if not acc.has(pl[0]) or String(acc[pl[0]].get("move", "")) == "":
+			out.append(pl[0])
+	return out
+
+
+## Moves the whole frame up or down so its lowest body part is on the floor.
+func _rest_on_floor(v: String, j: Dictionary) -> void:
+	var low := lowest_of(v, j, _body_parts(v))
+	if not is_finite(low):
+		return
+	var shift := Vector2(0.0, -(low - SOLE_SINK) * pose_scale())
+	for key in j:
+		if typeof(j[key]) == TYPE_VECTOR2 and key != "up":
+			j[key] = (j[key] as Vector2) + shift
+
+
+## Puts one standing leg's lowest drawn point on the floor: the ankle moves straight up
+## or down, the knee stays on its side of hip -> ankle (two-bone IK on the frame's own
+## bone lengths). A target out of reach leaves the leg stretched towards it.
+func _stand(v: String, j: Dictionary, side: String) -> void:
+	var parts := [side + "_thigh", side + "_boot"]
+	var hip: Vector2 = j[side + "_hip"]
+	var a: float = (j[side + "_knee"] as Vector2).distance_to(hip)
+	var b: float = (j[side + "_ankle"] as Vector2).distance_to(j[side + "_knee"])
+	var s := pose_scale()
+	for it in 8:
+		var low := lowest_of(v, j, parts)
+		if not is_finite(low):
+			return
+		var delta := low - SOLE_SINK
+		if absf(delta) < 0.01:
+			return
+		var knee: Vector2 = j[side + "_knee"]
+		var ankle: Vector2 = j[side + "_ankle"]
+		var bend := signf((ankle - hip).cross(knee - hip))
+		if bend == 0.0:
+			bend = 1.0
+		_reach(j, side, ankle - Vector2(0.0, delta * s), bend, a, b)
+
+
+## Two-bone IK for one leg: the ankle onto `target` (pose units) from the hip, the knee
+## on side `bend` (0: the side it bends now), bone lengths `a`, `b` (0: the current).
+func _reach(j: Dictionary, side: String, target: Vector2, bend := 0.0, a := 0.0, b := 0.0) -> void:
+	var hip: Vector2 = j[side + "_hip"]
+	var knee: Vector2 = j[side + "_knee"]
+	var ankle: Vector2 = j[side + "_ankle"]
+	if a <= 0.0:
+		a = knee.distance_to(hip)
+		b = ankle.distance_to(knee)
+	if bend == 0.0:
+		bend = signf((ankle - hip).cross(knee - hip))
+		if bend == 0.0:
+			bend = 1.0
+	var to := target - hip
+	var d := clampf(to.length(), absf(a - b) + 0.01, a + b - 0.01)
+	var base := to.normalized()
+	var cos_h := clampf((a * a + d * d - b * b) / (2.0 * a * d), -1.0, 1.0)
+	var t := base.rotated(acos(cos_h))
+	if signf(base.cross(t)) != bend:
+		t = base.rotated(-acos(cos_h))
+	var new_knee := hip + t * a
+	var new_ankle := hip + base * d
+	j[side + "_knee"] = new_knee
+	j[side + "_ankle"] = new_ankle
+	var sd := (new_ankle - new_knee).normalized()
+	j[side + "_shin_angle"] = atan2(sd.x, sd.y)
+
+
+## Accessories that reach more than CLEAR_OVER below the floor clear it: a swinging one
+## turns about its hinge, the least turn either way (whole degrees); a held one is
+## lifted straight up (`lift_held`: not in a lying frame, which rests on them).
+func _clear_floor(v: String, j: Dictionary, lift_held := true) -> void:
+	var acc: Dictionary = data(v).get("accessories", {})
+	var clear: Dictionary = (j.get("clear", {}) as Dictionary).duplicate()
+	var lift: Dictionary = (j.get("lift", {}) as Dictionary).duplicate()
+	var folds: Dictionary = (j.get("fold", {}) as Dictionary).duplicate()
+	for name in acc:
+		var under := lowest_of(v, j, [name])
+		if under <= CLEAR_OVER:
+			continue
+		if String(acc[name].get("move", "")) == "":
+			if not lift_held:
+				continue
+			lift[name] = under - SOLE_SINK
+			j["lift"] = lift
+			continue
+		# The least turn (up to MAX_CLEAR_TURN); where no turn clears it (big wings under
+		# a lying body) the piece also folds in, scaled down about its hinge.
+		var best := [INF, 0.0, 1.0]
+		var fold := 1.0
+		var found := false
+		while fold >= MIN_FOLD - 0.001 and not found:
+			folds[name] = fold
+			j["fold"] = folds
+			for step in range(0, MAX_CLEAR_TURN + 1):
+				for sgn in [1.0, -1.0]:
+					var turn: float = deg_to_rad(step) * sgn
+					clear[name] = turn
+					j["clear"] = clear
+					var low := lowest_of(v, j, [name])
+					if low < best[0]:
+						best = [low, turn, fold]
+					if low <= SOLE_SINK:
+						found = true
+						best = [low, turn, fold]
+						break
+				if found:
+					break
+			fold -= FOLD_STEP
+		clear[name] = best[1]
+		folds[name] = best[2]
+		j["clear"] = clear
+		j["fold"] = folds
+
+
 ## Pose-space joints (round the feet origin, see variant_joints with origin ZERO) in
 ## the variant's art texels: positions times density / pose scale, angles untouched.
 func art_joints(j: Dictionary, v: String) -> Dictionary:
@@ -276,7 +527,10 @@ func _place(part: String, j: Dictionary, c, d: Dictionary) -> Array:
 		var swing := 0.0
 		if a.get("move", "") != "":
 			swing = float(a.get("amount", 0.0)) * float(j.get(a.move, 0.0))
-		return [xf[1] + (p.pivot - xf[0]).rotated(xf[2]), (p.child - p.pivot).rotated(xf[2] + swing)]
+		# Turned (a swinging piece) or lifted (a held one) clear of the floor (settle()).
+		swing += float((j.get("clear", {}) as Dictionary).get(part, 0.0))
+		var lift := float((j.get("lift", {}) as Dictionary).get(part, 0.0)) * float(d.get("density", 2.0))
+		return [xf[1] + (p.pivot - xf[0]).rotated(xf[2]) - Vector2(0.0, lift), (p.child - p.pivot).rotated(xf[2] + swing)]
 	if rigid.has(part):
 		var xf := _xf("torso", j, c, rigid)
 		return [xf[1] + (p.pivot - xf[0]).rotated(xf[2]), (p.child - p.pivot).rotated(xf[2])]
@@ -321,6 +575,7 @@ func part_xform(part: String, j: Dictionary, v: String) -> Array:
 	var at_dir := _place(part, j, c, d)
 	var acc: Dictionary = d.get("accessories", {})
 	var sc: float = float(acc[part].get("scale", 1.0)) if acc.has(part) else 1.0
+	sc *= float((j.get("fold", {}) as Dictionary).get(part, 1.0))
 	return [at_dir[0], c.part_rotation(part, at_dir[1]), sc]
 
 

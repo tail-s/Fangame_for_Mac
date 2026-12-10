@@ -47,6 +47,11 @@ func _art_name(v: String) -> String:
 ## Buster pose: the upper arm this far (radians) forward from straight down, the
 ## forearm along FORE_DIR.
 const ARM_SWING := 1.25
+## Per armor where its drawing needs another swing: Defense's near shoulder joint sits
+## inside its big pauldron, higher and further back than the 2x drawing's (ix_spec.gd), and
+## its arm is longer, so at 1.25 its shots left 2.1 to 2.8 units from the lines they
+## always left on (commit 60af2a7); with the elbow lower they stay within 1 unit of them.
+const ARM_SWING_OF := {"defense": 0.85}
 const FORE_DIR := Vector2(1, 0.05)
 ## World units: the charge light sits this far past the hand joint, the shot leaves
 ## this far in front of the light, and the light's radius.
@@ -95,7 +100,8 @@ func _arm_layout(v: String, origin: Vector2) -> Dictionary:
 		var j: Dictionary = c.joints
 		var upper: float = j.n_elbow.distance_to(j.n_shoulder)
 		var fore: float = j.n_hand.distance_to(j.n_elbow)
-		var up := Vector2(sin(ARM_SWING), cos(ARM_SWING))
+		var swing: float = ARM_SWING_OF.get(v, ARM_SWING)
+		var up := Vector2(sin(swing), cos(swing))
 		var elbow := origin + up * upper
 		items.append(["n_fore", elbow, FORE_DIR])
 		items.append(["n_upper", origin, up])
