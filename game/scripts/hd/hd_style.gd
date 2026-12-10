@@ -98,8 +98,8 @@ const NEUTRAL_MAX_V := 0.88
 ## the rendered frame (HD_WORLD.md §2.4). Each layer stays inside its band and the gaps
 ## keep "where can I stand" readable in a glance.
 const BAND_BACKDROP_MAX := 0.16
-const BAND_BACKWALL_MAX := 0.08
-const BAND_FILL := Vector2(0.06, 0.2)
+const BAND_BACKWALL_MAX := 0.1
+const BAND_FILL := Vector2(0.08, 0.28)
 ## A cap is at least this much lighter than the fill under it.
 const CAP_OVER_FILL := 0.3
 ## Solid fill is at least this much lighter than the back wall beside it.

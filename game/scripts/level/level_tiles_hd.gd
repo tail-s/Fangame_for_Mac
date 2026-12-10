@@ -38,20 +38,20 @@ var _lamps: Array = []
 
 func _init(level: Node2D) -> void:
 	lv = level
-	# One additive layer for every lamp cone of the level, right above the back layer
-	# (added after the chunks exist).
+
+
+## The additive layer for every lamp cone of the level, right above the back layer.
+## Made on the first lamp (a level without lamps gets none) and added deferred, since
+## lamps are found while chunks draw.
+func _ensure_lights() -> void:
+	if _lights != null or not is_instance_valid(lv):
+		return
 	_lights = Node2D.new()
 	_lights.name = "HdLights"
 	_lights.material = HdDraw.additive()
 	_lights.draw.connect(_draw_lights)
-	_place_lights.call_deferred()
-
-
-func _place_lights() -> void:
-	if not is_instance_valid(lv):
-		return
-	lv.add_child(_lights)
-	lv.move_child(_lights, lv.back_chunks.size())
+	lv.add_child.call_deferred(_lights)
+	lv.move_child.call_deferred(_lights, lv.back_chunks.size())
 
 
 # --- tiles -------------------------------------------------------------------------------
@@ -338,6 +338,7 @@ func _crate(ci: CanvasItem, r: Rect2, col: Color, dim: Callable) -> void:
 func _add_lamp(pos: Vector2) -> void:
 	if not _lamps.has(pos):
 		_lamps.append(pos)
+		_ensure_lights()
 		_lights.queue_redraw()
 
 

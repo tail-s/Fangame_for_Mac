@@ -5,6 +5,10 @@ extends "res://scripts/level/backdrops/theme_base.gd"
 ## fractional units (tapered masts, dish rings, guy lines), beacons as soft glows with a
 ## hot point, and the tower layers of backdrop.gd. Stays darker and lower in contrast
 ## than the tiles (theme_base.gd rules); no bright horizontal lines.
+## Depth: three tower layers in three value steps with atmospheric fade (the farthest
+## is closest to the horizon glow and has the fewest lit windows, the nearest is the
+## darkest silhouette), a cool horizon glow low on the sky, and beacons kept under
+## HdStyle.GLOW_AMBIENT so nothing in the sky competes with shots.
 
 const Towers = preload("res://scripts/level/backdrop.gd")
 const SPIRE_W := 768.0
@@ -22,10 +26,12 @@ func build() -> void:
 		_spires.append([roundf(x), roundf(rng.randf_range(28.0, 70.0)), roundf(rng.randf_range(6.0, 12.0))])
 		x += rng.randf_range(70.0, 130.0)
 	var far := add_layer(Vector2(0.08, 0.03), SPIRE_W, _paint_spires)
-	pulse(painter(far, _paint_beacons), 0.15, 0.9, 1.7)
+	pulse(painter(far, _paint_beacons), 0.15, 0.6, 1.7)
 	# [scroll x, scroll y, colour, seed, max tower height, feet y, window rows, lit share]
-	for spec in [[0.2, 0.06, Color("101f3a"), 3, 210.0, 300.0, 3.0, 0.12],
-			[0.42, 0.12, Color("15294a"), 7, 160.0, 310.0, 4.0, 0.2]]:
+	# far (hazy, lightest), mid, near (darkest silhouette).
+	for spec in [[0.14, 0.04, Color("1c2d52"), 5, 230.0, 296.0, 2.0, 0.05],
+			[0.26, 0.07, Color("14233f"), 3, 200.0, 302.0, 3.0, 0.09],
+			[0.42, 0.12, Color("0d182d"), 7, 150.0, 312.0, 4.0, 0.14]]:
 		var layer := add_layer(Vector2(spec[0], spec[1]), Towers.WIDTH)
 		var towers := Towers.new()
 		towers.color = spec[2]
@@ -52,8 +58,10 @@ func _paint_sky(b: Batch) -> void:
 			b.rect(Rect2(p.x - 1.4, p.y - 0.12, 2.8, 0.24), Color("cfe6ff", a * 0.5))
 			b.rect(Rect2(p.x - 0.12, p.y - 1.4, 0.24, 2.8), Color("cfe6ff", a * 0.5))
 	var c := cover()
-	b.vgradient(Rect2(c.position.x, 120.0, c.size.x, 70.0), Color("2fe0f0", 0.0), Color("2fe0f0", 0.05))
-	b.vgradient(Rect2(c.position.x, 190.0, c.size.x, c.end.y - 190.0 + 40.0), Color("2fe0f0", 0.05), Color("2fe0f0", 0.02))
+	# Horizon glow of the city (cool blue, outside the reserved hues), strongest just
+	# above the far towers' feet.
+	b.vgradient(Rect2(c.position.x, 90.0, c.size.x, 110.0), Color("4a6ab0", 0.0), Color("4a6ab0", 0.14))
+	b.vgradient(Rect2(c.position.x, 200.0, c.size.x, c.end.y - 200.0 + 40.0), Color("4a6ab0", 0.14), Color("4a6ab0", 0.06))
 
 
 func _paint_spires(b: Batch) -> void:
@@ -82,5 +90,5 @@ func _paint_spires(b: Batch) -> void:
 func _paint_beacons(b: Batch) -> void:
 	for s in _spires:
 		var p := Vector2(s[0] + s[2] * 0.5, s[1] - 0.4)
-		glow(b, p, 5.0, Color("9fd8e8", 0.3), 5)
-		b.circle(p, 0.7, Color("e6fbff", 0.9), 12)
+		glow(b, p, 3.5, Color("9fb8e8", 0.16), 5)
+		b.circle(p, 0.55, Color("e6f0ff", 0.65), 12)
