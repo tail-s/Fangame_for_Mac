@@ -13,20 +13,30 @@ extends Node
 ##             small explosion, HP / energy drops, walker, turret)    showcase_a.png, showcase_b.png
 ##   scroll    training opening, the camera moved in 8 sub-unit steps (0.37 units
 ##             each): tile seams or bleeding show up as lines that come and go  scroll_0..7.png
-##   perf      the busiest screen (showcase A while IX runs and fires, drops, sparks
-##             and explosions spawned every few frames), vsync off: ms per frame
-##             printed as "hdperf: ..." and written to perf.txt
+##   perf      900 frames per scene (showcase A, training opening, the solar_fennec
+##             and terra_pangolin boss fights) while IX runs, jumps and fires; stress
+##             adds an explosion + spark every 6 frames and a drop every 30
+##             (`--hd-natural`: none); vsync off. Wall avg/p50/p95/p99, cpu, the
+##             physics / process monitors, draw calls and texture memory are printed
+##             as "hdperf ..." and written to perf.txt. `--hd-nohalo` skips every
+##             halo (to measure the additive fill), `--hd-scenes=a,b` picks scenes.
+##             Run one scene per process: a second boss room after a first one does
+##             not start (main keeps boss state), so the measurement stalls.
 ## Everything is paused before a frame is grabbed, so a tableau is the same in every run.
 
 const PlayerShot = preload("res://scripts/combat/player_shot.gd")
 const Explosion = preload("res://scripts/fx/explosion.gd")
 const HitSpark = preload("res://scripts/fx/hit_spark.gd")
 const Drop = preload("res://scripts/level/drop.gd")
+const HdDraw = preload("res://scripts/hd/hd_draw.gd")
 const SHOWCASE := "res://tools/hd/showcase.txt"
 
 var out_dir := ""
 var main: Node
 var which := "all"
+## perf: no injected explosions / sparks / drops (normal play), and the scenes to run.
+var natural := false
+var perf_scenes := ["showcase", "training", "boss_solar_fennec", "boss_terra_pangolin"]
 
 
 func _ready() -> void:
@@ -36,6 +46,12 @@ func _ready() -> void:
 			which = a.trim_prefix("--hd-set=")
 		if a == "--hd-bloom":
 			_bloom.call_deferred()
+		if a == "--hd-nohalo":
+			HdDraw.halos = false
+		if a == "--hd-natural":
+			natural = true
+		if a.begins_with("--hd-scenes="):
+			perf_scenes = Array(a.trim_prefix("--hd-scenes=").split(","))
 	DirAccess.make_dir_recursive_absolute(out_dir)
 	_run.call_deferred()
 
@@ -229,28 +245,48 @@ func _bloom() -> void:
 	print("hdshots: bloom on (use_hdr_2d, glow)")
 
 
+## Boss room of `stage` with the fight started (every other stage counted as cleared so
+## the boss is the stage's full version).
+func _boss_room(stage: String) -> void:
+	Game.data["cleared"] = []
+	for other in main.stages:
+		if other.id != stage:
+			Game.data["cleared"].append(other.id)
+	main.start_stage(stage)
+	await _frames(30)
+	var arena: Rect2 = main.level.arenas["main"].rect
+	await _place(Vector2(arena.position.x + 48.0, arena.end.y - 2.0))
+	main._on_boss_trigger("main")
+	await _frames(110)
+
+
 func _perf() -> void:
 	DisplayServer.window_set_vsync_mode(DisplayServer.VSYNC_DISABLED)
 	var lines: Array[String] = []
-	for scene in ["showcase", "training"]:
+	for scene: String in perf_scenes:
+		Game.data["cleared"] = []
 		if scene == "showcase":
 			await _start_showcase()
 			await _place(Vector2(3 * 16 + 8, 12 * 16))
+		elif scene.begins_with("boss_"):
+			await _boss_room(scene.trim_prefix("boss_"))
 		else:
-			main.start_stage("training")
+			main.start_stage(scene)
 			await _frames(40)
 		var p = _p()
 		var lv = main.level
 		var times := PackedFloat32Array()
 		var cpu := PackedFloat32Array()
 		var calls := 0.0
+		var phys := 0.0
+		var proc := 0.0
 		seed(1)
 		var t_prev := Time.get_ticks_usec()
 		for i in 900:
 			p.in_dir = 1 if (i / 120) % 2 == 0 else -1
 			p.in_shoot = i % 50 < 40
 			p.in_jump = i % 90 < 10
-			if i % 6 == 0:
+			if i % 6 == 0 and not natural:
 				var fx := Explosion.new()
 				fx.position = p.global_position + Vector2(randf_range(-150, 150), randf_range(-120, -10))
 				fx.size = [5.0, 9.0, 14.0, 22.0][i % 4]
@@ -258,7 +294,7 @@ func _perf() -> void:
 				var sp := HitSpark.new()
 				sp.position = fx.position + Vector2(8, 0)
 				lv.add_child(sp)
-			if i % 30 == 0:
+			if i % 30 == 0 and not natural:
 				var d := Drop.new()
 				d.kind = "hp" if i % 60 == 0 else "energy"
 				d.position = p.global_position + Vector2(randf_range(-80, 80), -60)
@@ -271,8 +307,14 @@ func _perf() -> void:
 				times.append((t - t_prev) / 1000.0)
 				cpu.append((t_drawn - t) / 1000.0)
 				calls += Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME)
+				phys += Performance.get_monitor(Performance.TIME_PHYSICS_PROCESS) * 1000.0
+				proc += Performance.get_monitor(Performance.TIME_PROCESS) * 1000.0
 			t_prev = t
 		_release()
+		if main.boss != null and is_instance_valid(main.boss):
+			main.boss.queue_free()
+		main.boss = null
+		main._in_boss = false
 		var sorted := times.duplicate()
 		sorted.sort()
 		var total := 0.0
@@ -284,13 +326,15 @@ func _perf() -> void:
 		for v in cpu:
 			ctot += v
 		# cpu = process start -> frame_post_draw (game logic + canvas render submission);
-		# wall = frame to frame (vsync off is not always honoured on macOS: a 144 Hz
-		# display pins it near 6.9 ms). GPU timer queries read 0 on gl_compatibility.
-		var line := "hdperf %s view=%s frames=%d | cpu avg=%.2fms p95=%.2fms p99=%.2fms worst=%.2fms | wall avg=%.2fms p50=%.2fms p95=%.2fms p99=%.2fms | draw_calls avg=%.0f | vram_tex=%.1fMB" % [
-				scene, str(Game.view_size()), times.size(), ctot / cpu.size(), cs[int(cs.size() * 0.95)],
-				cs[int(cs.size() * 0.99)], cs[-1], total / times.size(), sorted[times.size() / 2],
-				sorted[int(times.size() * 0.95)], sorted[int(times.size() * 0.99)], calls / times.size(),
-				Performance.get_monitor(Performance.RENDER_TEXTURE_MEM_USED) / 1048576.0]
+		# wall = frame to frame, the number that matters (vsync off is not always honoured
+		# on macOS). phys / proc = the engine's physics / process step monitors (ms).
+		# GPU timer queries read 0 on gl_compatibility.
+		var line := "hdperf %s%s%s view=%s frames=%d | wall avg=%.2fms p50=%.2fms p95=%.2fms p99=%.2fms | cpu avg=%.2fms p95=%.2fms p99=%.2fms | phys=%.2fms proc=%.2fms | draw_calls avg=%.0f | vram_tex=%.1fMB" % [
+				scene, " natural" if natural else " stress", "" if HdDraw.halos else " nohalo",
+				str(Vector2i(get_window().size)), times.size(), total / times.size(), sorted[times.size() / 2],
+				sorted[int(times.size() * 0.95)], sorted[int(times.size() * 0.99)], ctot / cpu.size(),
+				cs[int(cs.size() * 0.95)], cs[int(cs.size() * 0.99)], phys / times.size(), proc / times.size(),
+				calls / times.size(), Performance.get_monitor(Performance.RENDER_TEXTURE_MEM_USED) / 1048576.0]
 		print(line)
 		lines.append(line)
 	var f := FileAccess.open(out_dir.path_join("perf.txt"), FileAccess.WRITE)

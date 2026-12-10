@@ -378,10 +378,13 @@ func draw_void(ci: CanvasItem, x: int, y: int, pos: Vector2) -> void:
 		a1 = 1.0
 	var quad := PackedVector2Array([pos, pos + Vector2(TILE, 0), pos + Vector2(TILE, TILE), pos + Vector2(0, TILE)])
 	ci.draw_polygon(quad, PackedColorArray([Color(void_c, a0), Color(void_c, a0), Color(void_c, a1), Color(void_c, a1)]))
-	if d <= 1 and not under_solid:
-		# Cold haze band low in the first cells.
-		var hz := Color(edge.lerp(Color("2a3050"), 0.75), 0.0)
-		ci.draw_polygon(quad, PackedColorArray([Color(hz, 0.0), Color(hz, 0.0), Color(hz, 0.12), Color(hz, 0.12)]))
+	if d <= 1 and not under_solid and (top or d > 0):
+		# Cold haze: rises over the first cell and fades over the second (continuous
+		# across the cell edge, so no band shows).
+		var hz := edge.lerp(Color("2a3050"), 0.75)
+		var h0 := 0.0 if d == 0 else 0.1
+		var h1 := 0.1 if d == 0 else 0.0
+		ci.draw_polygon(quad, PackedColorArray([Color(hz, h0), Color(hz, h0), Color(hz, h1), Color(hz, h1)]))
 	var h := absi((x * 73856093) ^ (y * 19349663))
 	if h % 3 == 0:
 		HdDraw.disc(ci, pos + Vector2(2.5 + h % 11, 3.5 + (h >> 5) % 10), 0.3, Color(edge.lerp(Color.WHITE, 0.5), 0.35))

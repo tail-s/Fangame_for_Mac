@@ -124,10 +124,14 @@ static func redraw_art(owner: CanvasItem, art: Node2D) -> void:
 
 # --- light ---------------------------------------------------------------------------------
 
+## Measurement switch only (`hd_shots --hd-nohalo`): false skips every halo, to see what
+## the additive fill costs. Never changed by game code.
+static var halos := true
+
 ## Soft round halo of `radius` (world units). On an additive layer it adds light; on a
 ## normal one it is a soft translucent disc.
 static func glow(ci: CanvasItem, pos: Vector2, radius: float, col: Color, alpha := HdStyle.GLOW_SHOT) -> void:
-	if radius <= 0.0 or alpha <= 0.0:
+	if radius <= 0.0 or alpha <= 0.0 or not halos:
 		return
 	ci.draw_texture_rect(soft_tex(), Rect2(pos - Vector2(radius, radius), Vector2(radius, radius) * 2.0), false,
 			Color(col, col.a * alpha))
@@ -135,6 +139,8 @@ static func glow(ci: CanvasItem, pos: Vector2, radius: float, col: Color, alpha 
 
 ## Elongated halo along a -> b (streaks, beams, muzzle flashes).
 static func glow_line(ci: CanvasItem, a: Vector2, b: Vector2, radius: float, col: Color, alpha := HdStyle.GLOW_SHOT) -> void:
+	if not halos:
+		return
 	var d := b - a
 	var len := d.length()
 	if len < 0.001:
