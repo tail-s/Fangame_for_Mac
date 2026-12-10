@@ -32,7 +32,7 @@ const MapFormat = preload("res://scripts/level/map_format.gd")
 const ArmorData = preload("res://scripts/armor/armor_data.gd")
 const Walker = preload("res://scripts/enemies/walker.gd")
 const DIR := "res://tests/level_fixtures/"
-const EXPECTED_CHECKS := 136
+const EXPECTED_CHECKS := 142
 
 var _pass := 0
 var _fail := 0
@@ -62,6 +62,7 @@ func _run_all() -> void:
 	test_boost_core()
 	test_gap_limits()
 	test_strike_lanes()
+	test_long_segment()
 	test_new_syntax()
 	test_configurations()
 	test_lift_is_optional()
@@ -79,6 +80,7 @@ func _run_all() -> void:
 	test_exit_crumble()
 	test_route_lints()
 	test_report_text()
+	test_report_statuses()
 	await test_replay()
 	await test_replay_no_teleport()
 	test_cli_exit_code()
@@ -431,6 +433,25 @@ func test_strike_lanes() -> void:
 	_check(pl.lane_cells.has(Vector2i(18, 11)) and _any(_results(tur, 3), "fail"), "a turret 15 tiles from the take-off: its shot lane reaches it, the strike is armed (check 3 %s)" % str(_statuses(_results(tur, 3))))
 
 
+## A floor segment of more than 255 cells (bible maps reach 320 wide): the flood packs a
+## launch's source index beside its state key, which once had 8 bits. A jump from the far
+## end of a 290-cell floor over a 4-wide pit must keep its take-off cell.
+func test_long_segment() -> void:
+	var rows := []
+	for y in 10:
+		rows.append("#".repeat(300) if y < 2 or y >= 8 else "##" + ".".repeat(296) + "##")
+	rows[7] = rows[7].substr(0, 3) + "P" + rows[7].substr(4)
+	rows[7] = rows[7].substr(0, 294) + "G" + rows[7].substr(295)
+	for y in [8, 9]:
+		rows[y] = rows[y].substr(0, 286) + "*".repeat(4) + rows[y].substr(290)
+	var ck = _checks_text("; @format 2\n" + "\n".join(rows))
+	ck.check_required()
+	var route: Array = ck.required.get("BEFORE", {}).get("route", [])
+	var jump: Array = route.filter(func(e): return e.kind.begins_with("jump"))
+	_check(_all(_results(ck, 1), "pass") and jump.size() == 1 and jump[0].from.x >= 283 and jump[0].from.x <= 285,
+			"a 283-cell floor: BASIC_MIN jumps the pit from its far end (%s)" % str(jump.map(func(e): return "%s->%s" % [e.from, e.to])))
+
+
 func test_new_syntax() -> void:
 	var ck = _checks("new_syntax.txt")
 	ck.check_lint()
@@ -662,6 +683,36 @@ func test_route_lints() -> void:
 
 ## Report text: a walking leak names its walk; lint cells use the one (x,y) format; the roof
 ## strip says SKIP when the engine ceiling cannot be measured.
+## Status lines say what ran (review round 3): check 2 never prints SKIP beside its own
+## failures, check 4 says SKIP when there is nothing to hide, a 1-row space under the map
+## top of a format 1 map is "headroom after E1", not a crawl pipe, and beauty warnings name
+## their cells.
+func test_report_statuses() -> void:
+	var rows := ["##################################.."]
+	rows.append("##................................##")
+	for y in 6:
+		rows.append("##................................##")
+	rows.append("##.P..........1..................G##")
+	rows.append("####################################")
+	rows.append("####################################")
+	var ck = _checks_text("\n".join(rows))
+	ck.check_required()
+	ck.check_routes()
+	ck.check_hidden()
+	ck.check_metrics()
+	ck.check_beauty()
+	_check(_any(_results(ck, 2), "fail") and not _any(_results(ck, 2), "skip") and _results(ck, 3).any(func(r): return r.status == "skip" and r.msg.contains("see the check 2")),
+			"a capsule without @route: check 2 fails it and prints no SKIP; check 3 points at those failures (%s)" % str(_statuses(_results(ck, 2)) + _statuses(_results(ck, 3))))
+	var dip = _checks("cp_dip.txt")
+	dip.check_required()
+	dip.check_hidden()
+	_check(_results(dip, 4).size() == 1 and _results(dip, 4)[0].status == "skip", "no capsule or tank: check 4 prints a SKIP line (%s)" % str(_results(dip, 4).map(func(r): return r.msg)))
+	var head := _results(ck, 8, "headroom after E1")
+	_check(not head.is_empty() and _results(ck, 8, "crawl pipes").is_empty() and head[0].msg.contains("(34-35,0)"), "format 1: one row under the open map top is headroom after E1, not a crawl pipe (%s)" % str(head.map(func(r): return r.msg.left(60))))
+	var flat := _results(ck, 11, "flat ceilings")
+	_check(not flat.is_empty() and flat[0].msg.contains("(2-"), "beauty warnings name their cells (%s)" % str(flat.map(func(r): return r.msg.left(90))))
+
+
 func test_report_text() -> void:
 	var ck = Checks.new(LevelMap.load_file(DIR + "key_gate.txt"), metrics, phys, {})
 	var w: String = ck._witness_text([{"kind": "start", "to": Vector2i(3, 7)}, {"kind": "walk", "from": Vector2i(3, 7), "to": Vector2i(4, 7)},
@@ -726,6 +777,14 @@ func test_cli_exit_code() -> void:
 	var out2 := []
 	var bad_code := OS.execute(exe, ["--headless", "--fixed-fps", "60", "--path", proj, "-s", "res://tools/validate_levels.gd", "--", DIR + "key_gate.txt", "--quiet"], out2, true)
 	_check(ok_code == 0 and bad_code == 1, "CLI: clean.txt exits 0, key_gate.txt (no enemies) exits 1 (got %d, %d)" % [ok_code, bad_code])
+	# --replay without --fixed-fps: the tool runs itself again at a fixed 60 fps (review
+	# round 3: a real-time replay took 110 s on one map) and passes the exit code through.
+	var out3 := []
+	var t0 := Time.get_ticks_msec()
+	var re_code := OS.execute(exe, ["--headless", "--path", proj, "-s", "res://tools/validate_levels.gd", "--", DIR + "clean.txt", "--replay", "--quiet"], out3, true)
+	var txt := "".join(out3)
+	_check(re_code == 0 and txt.contains("running again with --fixed-fps 60") and txt.contains("clean") and Time.get_ticks_msec() - t0 < 60000,
+			"CLI: --replay without --fixed-fps re-runs itself at a fixed 60 fps (exit %d, %d ms)" % [re_code, Time.get_ticks_msec() - t0])
 
 
 ## run_all executes every check function and the summary counts them.

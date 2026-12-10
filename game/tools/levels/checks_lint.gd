@@ -40,6 +40,26 @@ func _clearance(pl, c: Vector2i) -> int:
 	return n
 
 
+## The free rows over a stand cell end at the map's top edge, not at a solid: today's
+## engine leaves 80 px open above row 0 in a format 1 map; the validator's lints read the
+## top edge as the ceiling it becomes once E1 seals the roof (format 2).
+func _top_capped(pl, c: Vector2i) -> bool:
+	var y := c.y
+	while y >= 0 and pl.inside(c.x, y) and pl.blk[pl.idx(c.x, y)] == 0 and pl.leth[pl.idx(c.x, y)] == 0:
+		y -= 1
+	return y < 0
+
+
+## " (...)" note for lint cells whose ceiling is the map top, in a format 1 map.
+func _top_note(pl, cells: Array) -> String:
+	if map.format >= 2:
+		return ""
+	var capped := cells.filter(func(c): return _top_capped(pl, c))
+	if capped.is_empty():
+		return ""
+	return " (the map top is the ceiling of %s: today's engine leaves 80 px open above row 0, E1 / format 2 seals it)" % _runs_text(capped, 4)
+
+
 ## Groups cells into "(x0-x1,y)" runs for short messages (the report's one format).
 static func _runs_text(cells: Array, limit := 8) -> String:
 	return _cells_text(cells, limit)
@@ -125,6 +145,7 @@ func _edge_problem(pl, e: Dictionary) -> Dictionary:
 		return out
 	var gap := 0
 	var ceil := 99
+	var ceil_top := false
 	var over := []
 	var top_row := mini(e.from.y, e.to.y)
 	var bot_row := maxi(e.from.y, e.to.y)
@@ -147,7 +168,9 @@ func _edge_problem(pl, e: Dictionary) -> Dictionary:
 		if ob >= 0 and feet_top <= float(otop * T) + 0.5:
 			over.append(Vector2i(x, ob))
 			continue
-		ceil = mini(ceil, cl)
+		if cl < ceil:
+			ceil = cl
+			ceil_top = map.format < 2 and _top_capped(pl, Vector2i(x, top_row))
 	var lim_gap := int(lim.get("gap_same", 7))
 	if dh <= -2:
 		lim_gap = int(lim.get("gap_drop2", 8))
@@ -157,7 +180,7 @@ func _edge_problem(pl, e: Dictionary) -> Dictionary:
 		lim_gap = int(lim.get("gap_ceiling4", 4))
 	if gap > lim_gap:
 		out.gap = "%s->%s gap %d (limit %d, %s)%s" % [cell_txt(e.from), cell_txt(e.to), gap, lim_gap,
-				"open air" if ceil == 99 else "ceiling %d rows" % ceil,
+				"open air" if ceil == 99 else ("ceiling %d rows" % ceil) + (" (the map top, as after E1; today 80 px are open above row 0)" if ceil_top else ""),
 				(" (the arc passes over the obstacle at %s)" % _cells_text(over, 2)) if not over.is_empty() else ""]
 	return out
 
@@ -256,7 +279,7 @@ func _metrics_layout(lname: String, info: Dictionary, pfx: String) -> void:
 	if low.is_empty():
 		_add(8, "walked spaces 3+ tall", "pass", pfx + "every walked space is 3 rows tall or more")
 	else:
-		_add(8, "walked spaces 3+ tall", "fail", pfx + "%d stand cells under a 2-row ceiling (the 48 px sprite shows through the tiles): %s" % [low.size(), _runs_text(low)])
+		_add(8, "walked spaces 3+ tall", "fail", pfx + "%d stand cells under a 2-row ceiling (the 48 px sprite shows through the tiles): %s%s" % [low.size(), _runs_text(low), _top_note(pl, low)])
 	var pipes := []
 	for y in pl.H:
 		var x := 0
@@ -269,6 +292,11 @@ func _metrics_layout(lname: String, info: Dictionary, pfx: String) -> void:
 			else:
 				x += 1
 	for p in pipes:
+		if p[2] == 0 and map.format < 2:
+			# One row under the map top in a format 1 map: open above today, a crawl space
+			# only once E1 seals the roof.
+			_add(8, "headroom after E1", "warn", pfx + "(%d-%d,0): one row under the map top; today's engine leaves 80 px open above it (format 1), but once E1 seals the roof (format 2) this is a 1-row space (no crawl pipe today)" % [p[0], p[1]])
+			continue
 		var probs := []
 		var n: int = p[1] - p[0] + 1
 		if n < int(lim.get("crawl_min", 6)) or n > int(lim.get("crawl_max", 16)):
@@ -293,7 +321,7 @@ func _metrics_layout(lname: String, info: Dictionary, pfx: String) -> void:
 	if low4.is_empty():
 		_add(8, "required corridors 4+ tall", "pass", pfx + "the required route is 4 rows tall everywhere" + rnote)
 	else:
-		_add(8, "required corridors 4+ tall", "fail", pfx + "%d required-route cells under 4 rows that no route avoids: %s" % [low4.size(), _runs_text(low4)])
+		_add(8, "required corridors 4+ tall", "fail", pfx + "%d required-route cells under 4 rows that no route avoids: %s%s" % [low4.size(), _runs_text(low4), _top_note(pl, low4)])
 	if not waived.is_empty():
 		_add(8, "arena interior waiver", "warn", pfx + "%d low cells inside the boss arena are left to check 7, which keeps the interior as today (ARCA ledges / Narwhal band, BIBLE B.9 and 7.8): %s" % [waived.size(), _runs_text(waived)])
 	# (c) required gaps, (d) blind drops.
@@ -1003,26 +1031,26 @@ func check_roof() -> void:
 func check_beauty() -> void:
 	var pl = state_planner({})
 	var lay = pl.lay
-	var flat := 0
+	var flat := []   # [x0, x1, y]
 	for y in pl.H:
 		var run := 0
 		var last := -1
-		for x in pl.W:
-			if not pl.stand(0, x, y):
-				run = 0
-				last = -1
-				continue
-			var cl := _clearance(pl, Vector2i(x, y))
-			if cl == last and cl < 12:
+		for x in pl.W + 1:
+			var ok: bool = x < pl.W and pl.stand(0, x, y)
+			var cl := _clearance(pl, Vector2i(x, y)) if ok else -1
+			if ok and cl == last and cl < 12:
 				run += 1
 				if run == 12:
-					flat += 1
+					flat.append([x - 12, x, y])
+				elif run > 12:
+					flat[flat.size() - 1][1] = x
 			else:
 				run = 0
 			last = cl
-	if flat > 0:
-		_add(11, "flat ceilings", "warn", "%d flat ceilings longer than 12 columns over walked floor" % flat)
-	var bare := 0
+	if not flat.is_empty():
+		_add(11, "flat ceilings", "warn", "%d flat ceilings longer than 12 columns over walked floor: %s%s" % [flat.size(),
+				", ".join(flat.slice(0, 6).map(func(f): return "(%d-%d,%d)" % f)), ", ..." if flat.size() > 6 else ""])
+	var bare := []
 	for sy in range(0, pl.H, 15):
 		for sx in range(0, pl.W, 24):
 			var air := false
@@ -1035,9 +1063,9 @@ func check_beauty() -> void:
 					if g in ["=", "W"] or (lay.back[y * lay.width + x] != 0 and lay.back[y * lay.width + x] != 46):
 						dressed = true
 			if air and not dressed:
-				bare += 1
-	if bare > 0:
-		_add(11, "interior screens", "warn", "%d interior 24x15 screens below @sky_floor have no prop, window, pane or trim" % bare)
+				bare.append("(%d-%d,%d-%d)" % [sx, mini(sx + 24, pl.W) - 1, sy, mini(sy + 15, pl.H) - 1])
+	if not bare.is_empty():
+		_add(11, "interior screens", "warn", "%d interior 24x15 screens below @sky_floor have no prop, window, pane or trim: %s%s" % [bare.size(), ", ".join(bare.slice(0, 6)), ", ..." if bare.size() > 6 else ""])
 	_add(11, "landmark", "warn", "landmark visibility from two zones is not declared in the map syntax; not checked")
 	executed += 1
 

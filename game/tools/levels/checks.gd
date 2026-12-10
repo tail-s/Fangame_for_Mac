@@ -434,11 +434,14 @@ func _term_met(term: Array) -> Dictionary:
 
 func check_routes() -> void:
 	report["routes"] = []
-	_missing_routes()
+	var missing := _missing_routes()
 	var declared: Array = map.routes.filter(func(r): return r.ok)
 	if declared.is_empty():
-		_add(2, "keyed reachability", "skip", "no @route")
-		_add(3, "exclusion", "skip", "no @route")
+		if missing == 0:
+			_add(2, "keyed reachability", "skip", "no @route and no capsule or HP tank with an id")
+			_add(3, "exclusion", "skip", "no @route")
+		else:
+			_add(3, "exclusion", "skip", "no @route declared (see the check 2 failures)")
 	for r in map.routes:
 		if not r.ok:
 			continue
@@ -512,7 +515,7 @@ func check_routes() -> void:
 
 ## Every capsule digit and every HP tank with a stable id needs a @route (its keys and
 ## its exclusion are tested only through one): check 2 fails each one that has none.
-func _missing_routes() -> void:
+func _missing_routes() -> int:
 	var targets := {}
 	for r in map.routes:
 		if r.ok:
@@ -536,6 +539,7 @@ func _missing_routes() -> void:
 				continue
 			said[tid] = true
 			_add(2, "keyed reachability", "fail", "HP tank %s at %s has no @route (declare one with target %s, hidden=open if it is in plain sight)" % [tid, cell_txt(c), tid])
+	return said.size()
 
 
 ## The way back from a route's target (BIBLE 4.5 "exit path"): plain IX movement from
@@ -660,6 +664,9 @@ func check_hidden() -> void:
 		for c in lay.cells_of("+"):
 			if not lay.defglyph.has(c):
 				_add(4, "hiddenness", "warn", pfx + "HP tank '+' at %s has no stable id and no @route (declare hidden=open or a route)" % cell_txt(c))
+		if targets.is_empty():
+			_add(4, "hiddenness", "skip", pfx + "no capsule, HP tank or declared target to hide")
+			continue
 		var view := _view_set(pl, rcells)
 		for t in targets:
 			var what: String = t[0]

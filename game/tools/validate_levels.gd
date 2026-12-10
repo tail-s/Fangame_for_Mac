@@ -9,7 +9,8 @@ extends SceneTree
 ##       [stage ids or map paths] [--replay] [--json=<path>] [--png=<dir>] [--quiet]
 ##
 ## Add --fixed-fps 60 before --path when using --replay: without it the headless loop
-## paces physics in real time (same result, about 25x slower; the tool says so).
+## paces physics in real time (about 25x slower), so the tool runs itself again with
+## --fixed-fps 60 and prints that run's output when it ends.
 ## No ids: every levels/*.txt with an @id. --replay drives the real player.gd along the
 ## BASIC_MIN route for IX (neutral), SABLE and ECHO alone; a step the real body cannot do
 ## is banned and the route planned again (up to 3 times, each listed in the result and the
@@ -54,8 +55,11 @@ func _run() -> void:
 	var quiet := false
 	var json_path := ""
 	var png_dir := ""
+	var relaunched := false
 	for a in args:
-		if a == "--replay":
+		if a == "--relaunched":
+			relaunched = true
+		elif a == "--replay":
 			replay = true
 		elif a == "--quiet":
 			quiet = true
@@ -70,6 +74,11 @@ func _run() -> void:
 			ids.append(s.id)
 	if replay:
 		await _check_pacing()
+		if real_time and not relaunched:
+			# The replay would run in real time (about 25x slower): run again with
+			# --fixed-fps 60 and pass its output and exit code through.
+			quit(_relaunch_fixed_fps(args))
+			return
 	if png_dir != "":
 		var abs_dir := ProjectSettings.globalize_path(png_dir) if png_dir.begins_with("res://") or png_dir.begins_with("user://") else png_dir
 		DirAccess.make_dir_recursive_absolute(abs_dir)
@@ -174,6 +183,42 @@ static func _jsonable(v):
 ## an option): same result, about 25x slower. Timed before any check runs, so no backlog
 ## of catch-up frames hides it.
 var real_time := false
+
+
+## Runs this tool again with --fixed-fps 60 (same arguments, the project path made
+## absolute because Godot changed into it) and prints what it printed. Returns its exit code.
+func _relaunch_fixed_fps(user_args: PackedStringArray) -> int:
+	# Godot keeps only the arguments it did not consume (not --headless or --path).
+	var eargs := ["--fixed-fps", "60"]
+	if DisplayServer.get_name() == "headless":
+		eargs.append("--headless")
+	var cl := OS.get_cmdline_args()
+	var i := 0
+	while i < cl.size():
+		var a: String = cl[i]
+		if a == "--path" and i + 1 < cl.size():
+			eargs.append_array(["--path", ProjectSettings.globalize_path("res://")])
+			i += 2
+			continue
+		if a.begins_with("--path="):
+			eargs.append("--path=" + ProjectSettings.globalize_path("res://"))
+		elif a == "--fixed-fps" and i + 1 < cl.size():
+			i += 2
+			continue
+		elif a != "--":
+			eargs.append(a)
+		i += 1
+	if not eargs.has("--path") and not eargs.any(func(x): return str(x).begins_with("--path=")):
+		eargs.append_array(["--path", ProjectSettings.globalize_path("res://")])
+	eargs.append("--")
+	eargs.append_array(user_args)
+	eargs.append("--relaunched")
+	print("note: --replay without --fixed-fps 60 would run in real time (about 25x slower); running again with --fixed-fps 60 (output follows when it ends)")
+	var output := []
+	var code := OS.execute(OS.get_executable_path(), PackedStringArray(eargs), output, true)
+	for o in output:
+		printraw(o)
+	return code
 
 
 func _check_pacing() -> void:
