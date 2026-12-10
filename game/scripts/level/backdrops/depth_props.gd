@@ -182,7 +182,10 @@ func _deco(bt: Batch, b: Dictionary, r: Rect2, line: Color, light: Color, top: C
 					if _h(i * 31 + row, col, _seed) < 0.72:
 						continue
 					var wx := r.position.x + 2.0 + col * (r.size.x - 3.0) / cols
-					bt.rect(Rect2(wx, r.position.y + 3.0 + row * 8.0, 2, 3), light)
+					# HD: a slim lit slit in a faint glow (training only uses "windows").
+					var wy := r.position.y + 3.0 + row * 8.0
+					bt.rect(Rect2(wx - 0.5, wy - 0.4, 2.2, 3.4), Color(light, light.a * 0.18))
+					bt.rect(Rect2(wx, wy, 1.2, 2.6), Color(light, light.a * 0.75))
 		"bands":
 			for k in range(1, 6):
 				var y := r.position.y + r.size.y * k / 6.0

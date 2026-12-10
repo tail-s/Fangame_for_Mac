@@ -8,6 +8,8 @@ extends CanvasLayer
 
 const ArmorData = preload("res://scripts/armor/armor_data.gd")
 const PixelArt = preload("res://scripts/fx/pixel_art.gd")
+const HdDraw = preload("res://scripts/hd/hd_draw.gd")
+const HdStyle = preload("res://scripts/hd/hd_style.gd")
 const WeaponShot = preload("res://scripts/combat/weapon_shot.gd")
 const InputSetup = preload("res://scripts/core/input_setup.gd")
 const SpriteVisual = preload("res://scripts/player/sprite_visual.gd")
@@ -224,6 +226,8 @@ func _draw_gauges() -> void:
 		_gauges.draw_rect(Rect2(fx, ty, 3, 1), R_EMPTY[2])
 	if fill > 0.0:
 		_cell(Rect2(fx, bottom - fill, 3, fill), cr)
+		if special_ready:
+			HdDraw.glow(_gauges, Vector2(fx + 1.5, bottom - fill), 6.0, cr[1], HdStyle.GLOW_ACTIVE)
 
 	# Character badge capping both gauges.
 	_badge(Rect2(origin.x - 1, 1, 21, origin.y), false)
@@ -234,6 +238,7 @@ func _draw_gauges() -> void:
 		var wb := Rect2(34, 15, 64, 7)
 		_housing(wb)
 		var wc := _weapon_color()
+		_weapon_emblem(Vector2(wb.position.x - 4.5, wb.get_center().y), wc)
 		var ww := roundf(60.0 * clampf(_status_frac, 0.0, 1.0))
 		if ww > 0.0:
 			_cell(Rect2(wb.position.x + 2, wb.position.y + 2, ww, 3), [wc.darkened(0.42), wc, wc.lightened(0.5)])
@@ -292,52 +297,48 @@ func _draw_chips(origin: Vector2, y0: float) -> void:
 	_gauges.draw_rect(Rect2(origin.x + 11, y0 + 2, 6, 1), c.lightened(0.4))
 
 
-## Bevelled armor-colour tile with a 3x5 pixel letter.
+# --- HD WORLD gauge parts (HdDraw): the same layout as the 1x HUD, drawn at native
+# resolution: rounded ink housings with a lit steel bezel, glossy cells, real-font letters.
+
+## Armor-colour tile with its initial in the HUD font.
 func _chip(r: Rect2, c: Color, letter: String) -> void:
-	var x := r.position.x
-	var y := r.position.y
-	_outline(r)
-	_gauges.draw_rect(r.grow(-1), c)
-	_gauges.draw_rect(Rect2(x + 1, y + 1, 6, 1), c.lightened(0.5))
-	_gauges.draw_rect(Rect2(x + 1, y + 2, 1, 5), c.lightened(0.25))
-	_gauges.draw_rect(Rect2(x + 2, y + 7, 6, 1), c.darkened(0.38))
-	_gauges.draw_rect(Rect2(x + 7, y + 1, 1, 6), c.darkened(0.22))
+	HdDraw.rrect(_gauges, r, 1.6, C_INK)
+	HdDraw.rrect(_gauges, r.grow(-0.5), 1.2, c.darkened(0.3))
+	HdDraw.rrect(_gauges, Rect2(r.position + Vector2(0.5, 0.5), r.size - Vector2(1.5, 1.6)), 1.0, c)
+	HdDraw.rrect(_gauges, Rect2(r.position + Vector2(1.2, 1.0), Vector2(r.size.x - 3.2, 1.4)), 0.6, c.lightened(0.45))
 	var ink := C_BG if c.get_luminance() > 0.6 else Color("f4fbff")
-	PixelArt.tag(_gauges, Rect2(x + 1, y + 2, 7, 5), letter, ink)
+	var font := ThemeDB.fallback_font
+	var fs := 7
+	var tw := font.get_string_size(letter, HORIZONTAL_ALIGNMENT_LEFT, -1, fs).x
+	_gauges.draw_string(font, Vector2(r.get_center().x - tw * 0.5, r.end.y - 2.2), letter, HORIZONTAL_ALIGNMENT_LEFT, -1, fs, ink)
 
 
-## 1 px ink outline with the corner pixels cut.
+## Ink outline (kept for callers of the 1x look): a rounded ink rect.
 func _outline(r: Rect2) -> void:
-	var x := r.position.x
-	var y := r.position.y
-	_gauges.draw_rect(Rect2(x + 1, y, r.size.x - 2, 1), C_INK)
-	_gauges.draw_rect(Rect2(x + 1, r.end.y - 1, r.size.x - 2, 1), C_INK)
-	_gauges.draw_rect(Rect2(x, y + 1, 1, r.size.y - 2), C_INK)
-	_gauges.draw_rect(Rect2(r.end.x - 1, y + 1, 1, r.size.y - 2), C_INK)
+	HdDraw.rrect(_gauges, r, 1.2, C_INK)
 
 
-## Gauge housing: ink outline, steel bevel lit from the upper left, dark well.
+## Gauge housing: rounded ink body, steel bezel lit from the upper left, dark well.
 func _housing(r: Rect2) -> void:
-	var x := r.position.x
-	var y := r.position.y
-	var w := r.size.x
-	var h := r.size.y
-	_outline(r)
-	_gauges.draw_rect(Rect2(x + 1, y + 1, w - 2, 1), C_BEZEL_HI)
-	_gauges.draw_rect(Rect2(x + 1, y + 2, 1, h - 3), C_FRAME)
-	_gauges.draw_rect(Rect2(x + 2, y + h - 2, w - 3, 1), C_BEZEL_LO)
-	_gauges.draw_rect(Rect2(x + w - 2, y + 2, 1, h - 4), C_BEZEL_LO)
-	_gauges.draw_rect(Rect2(x + 2, y + 2, w - 4, h - 4), C_WELL)
+	HdDraw.rrect(_gauges, r, 1.4, C_INK)
+	HdDraw.rrect(_gauges, r.grow(-0.5), 1.0, C_BEZEL_LO)
+	HdDraw.rrect(_gauges, Rect2(r.position + Vector2(0.5, 0.5), r.size - Vector2(1.6, 1.6)), 0.9, C_FRAME)
+	_gauges.draw_rect(Rect2(r.position.x + 1.2, r.position.y + 0.6, r.size.x - 2.6, 0.4), C_BEZEL_HI)
+	HdDraw.rrect(_gauges, r.grow(-1.5), 0.6, C_WELL)
+	_gauges.draw_rect(Rect2(r.position.x + 1.5, r.position.y + 1.5, r.size.x - 3.0, 0.35), Color(0, 0, 0, 0.45))
 
 
-## One gauge segment: lit top row and left column, shaded right column.
+## One gauge segment: body, a glossy upper band with a crisp highlight, a shaded
+## lower edge.
 func _cell(r: Rect2, ramp: Array) -> void:
-	_gauges.draw_rect(r, ramp[1])
-	if r.size.y >= 2.0:
-		_gauges.draw_rect(Rect2(r.position, Vector2(r.size.x - 1, 1)), ramp[2])
-	_gauges.draw_rect(Rect2(r.position, Vector2(1, r.size.y)), ramp[2])
+	HdDraw.rrect(_gauges, r, minf(0.45, r.size.y * 0.3), ramp[1])
+	if r.size.y >= 1.5:
+		_gauges.draw_rect(Rect2(r.position.x + 0.3, r.position.y + 0.25, r.size.x - 0.6, r.size.y * 0.32), ramp[2])
+		_gauges.draw_rect(Rect2(r.position.x + 0.3, r.end.y - 0.4, r.size.x - 0.6, 0.4), ramp[0])
+	else:
+		_gauges.draw_rect(Rect2(r.position.x + 0.3, r.position.y, r.size.x - 0.6, r.size.y * 0.4), ramp[2])
 	if r.size.x >= 3.0:
-		_gauges.draw_rect(Rect2(r.end.x - 1, r.position.y, 1, r.size.y), ramp[0])
+		_gauges.draw_rect(Rect2(r.end.x - 0.45, r.position.y + 0.2, 0.45, r.size.y - 0.4), ramp[0])
 
 
 ## Badge housing with a two-tone window for the character head / boss emblem.
@@ -465,3 +466,18 @@ static func help_text() -> String:
 func set_timer(text: String) -> void:
 	if _timer != null:
 		_timer.text = text
+
+
+## Weapon emblem (HD): an inked hexagon in the weapon's colour with a lit facet and a
+## white core, capping the weapon energy bar.
+func _weapon_emblem(c: Vector2, col: Color) -> void:
+	var pts := PackedVector2Array()
+	for i in 6:
+		pts.append(c + Vector2.from_angle(i * TAU / 6.0 + PI / 6.0) * 4.0)
+	HdDraw.poly_o(_gauges, pts, col.darkened(0.35), C_INK, 0.5)
+	var inner := PackedVector2Array()
+	for i in 6:
+		inner.append(c + Vector2(-0.3, -0.3) + Vector2.from_angle(i * TAU / 6.0 + PI / 6.0) * 2.9)
+	HdDraw.poly(_gauges, inner, col)
+	HdDraw.poly(_gauges, PackedVector2Array([inner[3], inner[4], inner[5], c + Vector2(-0.3, -0.3)]), col.lightened(0.4))
+	HdDraw.disc(_gauges, c + Vector2(-0.2, -0.2), 1.0, Color(1, 1, 1, 0.95))

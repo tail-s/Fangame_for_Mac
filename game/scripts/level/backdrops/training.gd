@@ -1,6 +1,10 @@
 extends "res://scripts/level/backdrops/theme_base.gd"
 ## Training facility: night city of data towers (the original backdrop) with a
 ## far row of thin antenna spires whose beacons blink slowly.
+## HD WORLD exemplar backdrop: fine stars and a low city haze in the sky, spires in
+## fractional units (tapered masts, dish rings, guy lines), beacons as soft glows with a
+## hot point, and the tower layers of backdrop.gd. Stays darker and lower in contrast
+## than the tiles (theme_base.gd rules); no bright horizontal lines.
 
 const Towers = preload("res://scripts/level/backdrop.gd")
 const SPIRE_W := 768.0
@@ -9,7 +13,8 @@ var _spires: Array = []  # [x, top y, width]
 
 
 func build() -> void:
-	add_sky([[0.0, Color("0a1326")], [0.55, Color("13223f")], [1.0, Color("1c2f52")]])
+	var sky := add_sky([[0.0, Color("080f20")], [0.5, Color("12203d")], [0.85, Color("1b2c4f")], [1.0, Color("22365c")]])
+	painter(sky, _paint_sky)
 	var rng := RandomNumberGenerator.new()
 	rng.seed = 11
 	var x := 20.0
@@ -18,32 +23,64 @@ func build() -> void:
 		x += rng.randf_range(70.0, 130.0)
 	var far := add_layer(Vector2(0.08, 0.03), SPIRE_W, _paint_spires)
 	pulse(painter(far, _paint_beacons), 0.15, 0.9, 1.7)
-	# [scroll x, scroll y, colour, seed, max tower height, feet y]
-	for spec in [[0.2, 0.06, Color("101f3a"), 3, 210.0, 300.0],
-			[0.42, 0.12, Color("15294a"), 7, 160.0, 310.0]]:
+	# [scroll x, scroll y, colour, seed, max tower height, feet y, window rows, lit share]
+	for spec in [[0.2, 0.06, Color("101f3a"), 3, 210.0, 300.0, 3.0, 0.12],
+			[0.42, 0.12, Color("15294a"), 7, 160.0, 310.0, 4.0, 0.2]]:
 		var layer := add_layer(Vector2(spec[0], spec[1]), Towers.WIDTH)
 		var towers := Towers.new()
 		towers.color = spec[2]
 		towers.seed_value = spec[3]
 		towers.max_height = spec[4]
 		towers.base_y = spec[5]
+		towers.window_rows = spec[6]
+		towers.lit_share = spec[7]
 		layer.add_child(towers)
+
+
+## Fine stars (fractional sizes, a few with a cross glint) and the city's haze low on
+## the sky, in design coordinates over the whole live sky.
+func _paint_sky(b: Batch) -> void:
+	var area := sky_area(150.0)
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 5
+	for i in scaled(70, area, Rect2(0, 0, W, 150)):
+		var p := Vector2(rng.randf_range(area.position.x, area.end.x), rng.randf_range(area.position.y, area.end.y))
+		var s := rng.randf_range(0.35, 0.8)
+		var a := rng.randf_range(0.25, 0.7) * clampf(1.0 - (p.y - area.position.y) / area.size.y, 0.2, 1.0)
+		b.rect(Rect2(p - Vector2(s, s) * 0.5, Vector2(s, s)), Color("cfe6ff", a))
+		if i % 17 == 0:
+			b.rect(Rect2(p.x - 1.4, p.y - 0.12, 2.8, 0.24), Color("cfe6ff", a * 0.5))
+			b.rect(Rect2(p.x - 0.12, p.y - 1.4, 0.24, 2.8), Color("cfe6ff", a * 0.5))
+	var c := cover()
+	b.vgradient(Rect2(c.position.x, 120.0, c.size.x, 70.0), Color("2fe0f0", 0.0), Color("2fe0f0", 0.05))
+	b.vgradient(Rect2(c.position.x, 190.0, c.size.x, c.end.y - 190.0 + 40.0), Color("2fe0f0", 0.05), Color("2fe0f0", 0.02))
 
 
 func _paint_spires(b: Batch) -> void:
 	var col := Color("0e1b34")
+	var rim := Color("1d3358")
 	for s in _spires:
 		var x: float = s[0]
 		var top: float = s[1]
 		var w: float = s[2]
-		b.rect(Rect2(x, top + 18.0, w, BOTTOM - top), col)
-		b.rect(Rect2(x + floorf(w / 2.0) - 1.0, top + 6.0, 2, 12), col)
-		b.rect(Rect2(x + floorf(w / 2.0), top, 1, 6), col)
-		# Dish / ring halfway up.
-		b.rect(Rect2(x - 3.0, top + 44.0, w + 6.0, 3), col)
+		var cx := x + w * 0.5
+		# Tapered shaft, rim light on the left.
+		b.quad(Vector2(x, BOTTOM), Vector2(x + w * 0.2, top + 18.0), Vector2(x + w * 0.8, top + 18.0),
+				Vector2(x + w, BOTTOM), col)
+		b.quad(Vector2(x, BOTTOM), Vector2(x + w * 0.2, top + 18.0), Vector2(x + w * 0.2 + 0.5, top + 18.0),
+				Vector2(x + 0.5, BOTTOM), rim)
+		# Mast and tip.
+		b.rect(Rect2(cx - 0.8, top + 6.0, 1.6, 12.0), col)
+		b.rect(Rect2(cx - 0.3, top, 0.6, 6.0), col)
+		# Dish ring halfway up and guy lines.
+		b.rect(Rect2(x - 3.0, top + 44.0, w + 6.0, 2.4), col)
+		b.rect(Rect2(x - 3.0, top + 44.0, w + 6.0, 0.5), rim)
+		b.line(Vector2(cx, top + 8.0), Vector2(x - 2.5, top + 44.0), Color(col, 0.9), 0.35)
+		b.line(Vector2(cx, top + 8.0), Vector2(x + w + 2.5, top + 44.0), Color(col, 0.9), 0.35)
 
 
 func _paint_beacons(b: Batch) -> void:
 	for s in _spires:
-		var x: float = s[0] + floorf(s[2] / 2.0)
-		b.rect(Rect2(x - 1.0, s[1] - 1.0, 2, 2), Color("9fd8e8", 0.55))
+		var p := Vector2(s[0] + s[2] * 0.5, s[1] - 0.4)
+		glow(b, p, 5.0, Color("9fd8e8", 0.3), 5)
+		b.circle(p, 0.7, Color("e6fbff", 0.9), 12)

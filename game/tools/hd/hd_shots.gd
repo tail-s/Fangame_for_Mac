@@ -138,7 +138,7 @@ func _showcase() -> void:
 	get_tree().paused = false
 	await _frames(30)
 	# Screen B: outside, by the kill-zone pit.
-	await _place(Vector2(29 * 16 + 8, 12 * 16))
+	await _place(Vector2(26 * 16 + 10, 12 * 16))
 	p.in_shoot = true
 	await _frames(70)
 	_tableau(lv, Vector2(29 * 16, 12 * 16))
@@ -148,6 +148,15 @@ func _showcase() -> void:
 	_shot("showcase_b")
 	get_tree().paused = false
 	_release()
+	# A special weapon selected: the weapon bar and its emblem show in the HUD.
+	if p.weapons.size() > 1:
+		p.weapon_index = 1
+		await _frames(4)
+		get_tree().paused = true
+		await _frames(1)
+		_shot("showcase_hud_weapon")
+		get_tree().paused = false
+		p.weapon_index = 0
 
 
 ## Frozen effects to the right of `feet` (world): three buster levels in flight, a hit
