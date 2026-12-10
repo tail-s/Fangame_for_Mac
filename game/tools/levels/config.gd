@@ -299,6 +299,18 @@ func profile(metrics: Dictionary) -> Dictionary:
 		elif ix_armor("ultimate"):
 			hover += float(ab.hover_s.ultimate)
 		pr.strike = float(ab.tag_strike_px)
+		if base == "max":
+			# The adversary's strike: at least what the real body gains with it over a pit
+			# under a low ceiling (tables.gaps pit_ceilN_sable_tag_strike minus the plain dash
+			# jump), plus one tile. The 101 px measured from a still apex in open air is short
+			# under a ceiling, where the strike also holds the body up while the arc would fall
+			# (review round 4: real SABLE + strike crosses 14 / 16 under 3 / 4 rows).
+			var gt: Dictionary = metrics.get("tables", {}).get("gaps", {})
+			for n in [3, 4, 5]:
+				var tk := "pit_ceil%d_sable_tag_strike" % n
+				var pk := "pit_ceil%d_sable_dash" % n
+				if gt.has(tk) and gt.has(pk):
+					pr.strike = maxf(pr.strike, float(int(gt[tk][1]) - int(gt[pk][1]) + 1) * 16.0)
 	pr.hold = hover
 	pr.plug = br.ceiling_plug_max
 	return pr

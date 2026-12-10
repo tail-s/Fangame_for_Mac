@@ -353,14 +353,16 @@ static func cp_slots(c: Vector2i) -> Array:
 ##     with an arc that cannot clear the area: the highest the feet get on that step (its
 ##     take-off cell's feet minus the step's apex A, an upper bound on the height) stays
 ##     below the area's top;
-##   "hopped" [[cell, step index]] (also in "passed"): the step crosses the column and its
-##     arc could clear the area or touch it (a hop in the checkpoint's own corridor; the
+##   "hopped" [[cell, step index]] (also in "passed"): the step takes off and lands at the
+##     checkpoint's floor row or lower, crosses the column, and its arc could clear the area
+##     or touch it (a hop in the checkpoint's own corridor; the
 ##     planned arc touches it, a player who jumps higher on purpose skips it): counted as a
 ##     rest, reported as a WARN, and the replay says whether the real bodies touched it;
 ##   "jumped" [[cell, step index]]: the step crosses the column (open air above the C cell,
 ##     up to the first solid, 24 rows) and every point of its arc there is above the area
-##     (its lower end, take-off or landing feet, is at or above the area's top): the route
-##     flies over it, it is no rest.
+##     (its lower end, take-off or landing feet, is at or above the area's top), or the arc
+##     could clear it and the step comes from (or goes to) a floor above the checkpoint's:
+##     the route flies over it (stingy), it is no rest.
 ## A checkpoint in none of these lies on another road.
 func route_cp_events(steps: Array, pl) -> Dictionary:
 	var cps: Array = pl.marks.get("C", [])
@@ -406,9 +408,14 @@ func route_cp_events(steps: Array, pl) -> Dictionary:
 				jumped.append([c, i])
 			elif highest > float(area_top):
 				passed.append([c, i])
-			else:
+			elif mini(e.from.y, e.to.y) >= c.y:
 				passed.append([c, i])
 				hopped.append([c, i])
+			else:
+				# Ambiguous from above (a jump down from a higher floor across the column): the
+				# body may pass anywhere over the area; stingy, no rest (the replay line says
+				# if the real bodies touched it).
+				jumped.append([c, i])
 			break
 	passed.sort_custom(func(a, b): return a[1] < b[1])
 	return {"passed": passed, "jumped": jumped, "hopped": hopped}

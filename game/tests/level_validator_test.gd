@@ -32,7 +32,7 @@ const MapFormat = preload("res://scripts/level/map_format.gd")
 const ArmorData = preload("res://scripts/armor/armor_data.gd")
 const Walker = preload("res://scripts/enemies/walker.gd")
 const DIR := "res://tests/level_fixtures/"
-const EXPECTED_CHECKS := 142
+const EXPECTED_CHECKS := 156
 
 var _pass := 0
 var _fail := 0
@@ -82,6 +82,7 @@ func _run_all() -> void:
 	test_report_text()
 	test_report_statuses()
 	await test_replay()
+	test_cli_replay_checkpoints()
 	await test_replay_no_teleport()
 	test_cli_exit_code()
 	test_run_all_executes_every_check()
@@ -813,6 +814,22 @@ func test_cli_exit_code() -> void:
 	var txt := "".join(out3)
 	_check(re_code == 0 and txt.contains("running again with --fixed-fps 60") and txt.contains("clean") and Time.get_ticks_msec() - t0 < 60000,
 			"CLI: --replay without --fixed-fps re-runs itself at a fixed 60 fps (exit %d, %d ms)" % [re_code, Time.get_ticks_msec() - t0])
+
+
+## Review round 4: with --replay the checkpoint lines agree with the real bodies. cp_flat:
+## no "replay checkpoints" warning, no check 9 FAIL about roads or fly-overs. cp_bump1: the
+## hop over the pedestal checkpoint is confirmed by all three bodies (a check 9 PASS line).
+func test_cli_replay_checkpoints() -> void:
+	var exe := OS.get_executable_path()
+	var proj := ProjectSettings.globalize_path("res://")
+	for f in ["cp_flat.txt", "cp_bump1.txt"]:
+		var out := []
+		OS.execute(exe, ["--headless", "--fixed-fps", "60", "--path", proj, "-s", "res://tools/validate_levels.gd", "--", DIR + f, "--replay"], out, true)
+		var txt := "".join(out)
+		var lines: Array = Array(txt.split("\n"))
+		var bad: Array = lines.filter(func(l): return l.contains("replay checkpoints") or (l.contains("[FAIL]") and (l.contains("flies over") or l.contains("roads that touch") or l.contains("hop over"))))
+		var hop_ok: bool = f != "cp_bump1.txt" or txt.contains("the hop over checkpoint (36,10) on the replay: IX, SABLE and ECHO all touch it")
+		_check(bad.is_empty() and hop_ok and txt.contains("checkpoints touched [\"(36,"), "--replay on %s: checkpoint lines agree with the real bodies (%s)" % [f, str(bad.map(func(l): return l.strip_edges().left(160)))])
 
 
 ## run_all executes every check function and the summary counts them.

@@ -264,7 +264,9 @@ func gap_under(air: int, chars: Array, armor: String, kind: String, floor_kind :
 	offs.append_array([-15.0, -18.0])
 	for k in range(1, 7):
 		offs.append(100.0 + k)
-	var tag_frames: Array = [0, 4, 8, 12, 16, 20] if kind.contains("strike") else [0]
+	# Strike: the tag frame 2 frames apart (0 = near the apex); 4 apart missed a tile under 4
+	# rows (review round 4: real SABLE + strike crossed 16 there).
+	var tag_frames: Array = range(0, 25, 2) if kind.contains("strike") else [0]
 	for gap in range(2, 26):
 		var ok_hold := false
 		var ok_any := false

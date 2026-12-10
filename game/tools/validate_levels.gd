@@ -283,7 +283,9 @@ func _replay_layouts(ck, path: String) -> void:
 		var rcp: Dictionary = ck.report.get("required", {}).get(name, {}).get("replayed_checkpoints", {})
 		for c in hop:
 			var who: Array = ["ix", "sable", "echo"].filter(func(x): return rcp.get(x, []).has(c))
-			ck._add(9, "route passes its checkpoints", "pass" if who.size() == 3 else "warn", "%s: the hop over checkpoint %s on the replay: %s" % [name, c, "IX, SABLE and ECHO all touch it" if who.size() == 3 else "touched by %s only" % str(who.map(func(x): return x.to_upper()))])
+			var hst := "pass" if who.size() == 3 else ("fail" if who.is_empty() else "warn")
+			var how := "IX, SABLE and ECHO all touch it" if who.size() == 3 else ("no real body touches it: it is no rest on this road, and the checkpoint gaps above count it wrongly" if who.is_empty() else "touched by %s only" % str(who.map(func(x): return x.to_upper())))
+			ck._add(9, "route passes its checkpoints", hst, "%sthe hop over checkpoint %s on the replay: %s" % [(name + ": ") if ck.required.size() > 1 else "", c, how])
 	for e in findings:
 		ck._add(1, "BASIC_MIN model finding", "warn", "the planner's BASIC_MIN admits %s, which the replay could not do on the real player.gd with any of its input variants (%s): a model gap or a controller limit; the replay took another route (kept in the JSON report), checks 8-9 read the planned ones" % [e, ", ".join(findings[e])])
 	ck.executed += 1

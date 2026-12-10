@@ -752,8 +752,10 @@ func flood(l: Dictionary, pr: Dictionary, trace := false) -> Dictionary:
 	# lip may still jump as a full dash jump for coyote_time (4 airborne frames at 60 fps,
 	# sinking about 2.5 px). The take-off is then up to that many frames of dash travel past
 	# the last floor cell; one frame more covers the sink (the arc starts lower, so it lasts
-	# slightly longer). Floor launches only (a kick or a lift has no coyote time).
-	if maxk_launch(pr, kind):
+	# slightly longer). Floor launches only (a kick or a lift has no coyote time), and only
+	# off an end of the take-off floor into a free body slot: running off onto a '^' strip
+	# (the strip is on the walk row) or into a wall gives no coyote frames.
+	if maxk_launch(pr, kind) and _coyote_end(l.sources, mode):
 		allowance += coyote_px(v_launch(pr, mode))
 	var feet0: int = l.feet0
 	var own_lift: int = l.get("own_lift", -1)
@@ -1111,6 +1113,22 @@ func flood(l: Dictionary, pr: Dictionary, trace := false) -> Dictionary:
 		res["par"] = trace_par
 		res["fid"] = fid
 	return res
+
+
+## Some end of a floor launch's sources (a row of cells) runs off into a free body slot.
+func _coyote_end(sources: Array, mode: int) -> bool:
+	var ft: PackedInt32Array = ftop[mode]
+	var have := {}
+	for s in sources:
+		have[s] = true
+	for s in sources:
+		for dx in [-1, 1]:
+			var nb := Vector2i(s.x + dx, s.y)
+			if have.has(nb) or not inside(nb.x, nb.y):
+				continue
+			if ft[idx(nb.x, nb.y)] >= 0 and leth[idx(nb.x, nb.y)] == 0:
+				return true
+	return false
 
 
 func maxk_launch(pr: Dictionary, kind: String) -> bool:

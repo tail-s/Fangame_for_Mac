@@ -193,7 +193,7 @@
 		"lift_fall_through_max_tiles": 2.0,
 		"min_allowance_px": 16.0
 	},
-	"measured_at": "2026-12-10T12:24:33",
+	"measured_at": "2026-12-10T13:28:17",
 	"tables": {
 		"water_jump_px": {
 			"1": 79.1,
@@ -218,7 +218,7 @@
 			"16": 204.5
 		},
 		"gaps": {
-			"note": "widest gap crossed, [holding jump, best release frame]. ceilN = N rows of air between the walk row and the ceiling (measure_metrics.gd gap_rows; before 2026-12-10 the stages had N + 1). No prefix: a '^' strip ON a flat floor (same-height lips). pit_: a bottomless hole through the floor, the kill-zone ('*') analogue, take-off up to 5 px past the lip.",
+			"note": "widest gap crossed, [holding jump, best release frame]. ceilN = N rows of air between the walk row and the ceiling (measure_metrics.gd gap_rows; before 2026-12-10 the stages had N + 1). No prefix: a '^' strip ON a flat floor (same-height lips). pit_: a bottomless hole through the floor, the kill-zone ('*') analogue. Take-offs: on the floor up to 6 px past the lip, 1 px apart, and coyote jumps (run off the lip, jump 1-6 frames later; before review round 4 these were missing and every pit_ceilN row was 1 short).",
 			"open_ix_walk": [
 				3,
 				3
@@ -284,36 +284,36 @@
 				11
 			],
 			"pit_ceil3_ix_dash": [
-				4,
-				5
+				5,
+				6
 			],
 			"pit_ceil3_sable_dash": [
-				4,
-				5
+				5,
+				6
 			],
 			"pit_ceil4_ix_dash": [
-				6,
-				7
+				7,
+				8
 			],
 			"pit_ceil4_sable_dash": [
-				6,
-				7
+				7,
+				8
 			],
 			"pit_ceil5_ix_dash": [
-				8,
-				9
+				9,
+				10
 			],
 			"pit_ceil5_sable_dash": [
-				8,
-				9
+				10,
+				10
 			],
 			"pit_ceil3_sable_tag_strike": [
 				12,
-				12
+				14
 			],
 			"pit_ceil4_sable_tag_strike": [
-				14,
-				14
+				15,
+				15
 			]
 		}
 	},
@@ -483,7 +483,7 @@
 	"findings": [
 		"under a 3-tile ceiling IX dash-jumps 3 tiles holding jump but 4 with a timed release (bible: 4); BASIC_MAX models the release",
 		"SABLE dash jump + tag to Brave IX + air dash under a 3-tile ceiling: [3, 4] tiles (bible: about 7.6); the tag does not refill the air dash (player.gd air_dashes_left stays at SABLE's 0)",
-		"SABLE dash jump + hit-armed tag strike over a pit under 3 rows of air crosses [12, 12] tiles (4 rows: [14, 14]): a 10-tile band G holds only with no strike source (enemy, patrol, shot lane or timed hazard) within 12 tiles of its take-off (bible rule kept)",
+		"SABLE dash jump + hit-armed tag strike over a pit under 3 rows of air crosses [12, 14] tiles (4 rows: [15, 15]): a 10-tile band G holds only with no strike source (enemy, patrol, shot lane or timed hazard) within 12 tiles of its take-off (bible rule kept)",
 		"ECHO dash jump + hover under a 3-tile ceiling: [11, 11] tiles (bible band 8-12)",
 		"tables.gaps open_* are spike strips on a flat floor: walking [3, 3], dash [9, 9] tiles (bible section 2 says 4 and 10 for a pit onto a slab); the planner integrates its own pit arcs, these rows only bracket it",
 		"flush ceiling plug (B.7) with the head against it: Brave shot true, Defense shot true, Core Drill false"
