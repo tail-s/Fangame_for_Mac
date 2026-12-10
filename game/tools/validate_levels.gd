@@ -260,10 +260,16 @@ func _replay_layouts(ck, path: String) -> void:
 				var cp_txt := "; checkpoints touched %s" % str(r.get("checkpoints", [])) if not ck.state_planner(met).marks.get("C", []).is_empty() else ""
 				ck._add(1, "replay", "pass", "%s %s: the real player.gd reaches the %s along the %s route (%d steps, %d retried%s)%s%s" % [name, ch.to_upper(), Replay.fired_name(r.fired), "re-planned" if not replans.is_empty() else "planned", steps, tight.size(), (": " + "; ".join(tight.slice(0, 4))) if not tight.is_empty() else "", rp_txt, cp_txt])
 				# The model's "checkpoints passed" (check 1) must be touched by the real body.
+				# Both directions (review round 4): a checkpoint the model counts that the body
+				# missed, and one the body touched that the model does not count (checks 1 and 9
+				# then call it flown over or off the route: read this line before moving it).
 				if replans.is_empty():
 					var missed: Array = rep_req.get("checkpoints", []).filter(func(c): return not r.get("checkpoints", []).has(c))
 					if not missed.is_empty():
 						ck._add(1, "replay checkpoints", "warn", "%s %s: check 1 counts %s as passed, but the real body did not touch %s on the replay" % [name, ch.to_upper(), str(rep_req.get("checkpoints", [])), str(missed)])
+					var extra: Array = r.get("checkpoints", []).filter(func(c): return not rep_req.get("checkpoints", []).has(c))
+					if not extra.is_empty():
+						ck._add(1, "replay checkpoints", "warn", "%s %s: the real body touched %s on the replay, which check 1 does not count as passed (%s): the model's arc is coarser than the body's; check 9's fly-over / gap lines for it are on the stingy side" % [name, ch.to_upper(), str(extra), str(rep_req.get("checkpoints", []))])
 				if not replans.is_empty():
 					# The route the real body took (the report keeps both).
 					var rep: Dictionary = ck.report.get("required", {}).get(name, {})
@@ -272,6 +278,12 @@ func _replay_layouts(ck, path: String) -> void:
 					rep.replayed_route[ch] = ck._steps_json(r.route)
 			else:
 				ck._add(1, "replay", "fail", "%s %s: replay stopped at step %d/%d: %s%s" % [name, ch.to_upper(), r.step, steps, "; ".join(r.log.slice(r.log.size() - 1)), rp_txt])
+		# Checkpoints check 9 counted from a hop (route_cp_events "hopped"): what the bodies did.
+		var hop: Array = ck.report.get("rhythm", {}).get(name, {}).get("hopped_checkpoints", [])
+		var rcp: Dictionary = ck.report.get("required", {}).get(name, {}).get("replayed_checkpoints", {})
+		for c in hop:
+			var who: Array = ["ix", "sable", "echo"].filter(func(x): return rcp.get(x, []).has(c))
+			ck._add(9, "route passes its checkpoints", "pass" if who.size() == 3 else "warn", "%s: the hop over checkpoint %s on the replay: %s" % [name, c, "IX, SABLE and ECHO all touch it" if who.size() == 3 else "touched by %s only" % str(who.map(func(x): return x.to_upper()))])
 	for e in findings:
 		ck._add(1, "BASIC_MIN model finding", "warn", "the planner's BASIC_MIN admits %s, which the replay could not do on the real player.gd with any of its input variants (%s): a model gap or a controller limit; the replay took another route (kept in the JSON report), checks 8-9 read the planned ones" % [e, ", ".join(findings[e])])
 	ck.executed += 1

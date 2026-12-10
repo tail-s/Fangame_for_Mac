@@ -748,6 +748,13 @@ func flood(l: Dictionary, pr: Dictionary, trace := false) -> Dictionary:
 	var hold: float = pr.hold - pr.t_margin
 	var bonus: float = pr.bonus + (4.0 if pr.base == "max" else 0.0)
 	var allowance: float = pr.allowance
+	# BASIC_MAX coyote dash jump (player.gd F8, review round 4): a body that dashes off the
+	# lip may still jump as a full dash jump for coyote_time (4 airborne frames at 60 fps,
+	# sinking about 2.5 px). The take-off is then up to that many frames of dash travel past
+	# the last floor cell; one frame more covers the sink (the arc starts lower, so it lasts
+	# slightly longer). Floor launches only (a kick or a lift has no coyote time).
+	if maxk_launch(pr, kind):
+		allowance += coyote_px(v_launch(pr, mode))
 	var feet0: int = l.feet0
 	var own_lift: int = l.get("own_lift", -1)
 	# The row a lift launch leaves its own column from (feet row of the body slot).
@@ -1104,6 +1111,20 @@ func flood(l: Dictionary, pr: Dictionary, trace := false) -> Dictionary:
 		res["par"] = trace_par
 		res["fid"] = fid
 	return res
+
+
+func maxk_launch(pr: Dictionary, kind: String) -> bool:
+	return pr.base == "max" and kind == "jump"
+
+
+func v_launch(pr: Dictionary, mode: int) -> float:
+	return (pr.v_air if mode == NORMAL else maxf(pr.v_air, float(metrics.constants.mini_walk))) * pr.v_scale
+
+
+## Horizontal px a coyote jump gains (see flood): ceil(coyote_time * fps) frames at v.
+func coyote_px(v: float) -> float:
+	var fps := float(metrics.constants.fps)
+	return v * ceilf(float(metrics.constants.get("coyote_time", 0.0)) * fps - 0.001) / fps
 
 
 ## Some source of a floor launch stands on a safe floor: plain solid (not crumble, mover,

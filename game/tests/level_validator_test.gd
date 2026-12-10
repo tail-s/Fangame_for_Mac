@@ -336,7 +336,8 @@ static func gap_map(kind: String, air: int, gap: int, odd: bool, mirror: bool, e
 
 
 ## BASIC_MAX (the adversary of check 3) crosses at least what the real player.gd crosses
-## (tools/level_metrics.json tables.gaps, measured edge-perfect with every release frame)
+## (tools/level_metrics.json tables.gaps, measured edge-perfect and with coyote dash jumps,
+## every release frame)
 ## in every geometry, whatever the parity of the take-off segment and mirrored (review
 ## round 3: a pruned source cell cost one tile on even segments). BASIC_MIN (check 1) never
 ## promises more than IX crosses holding jump, and skims a spike strip (lethal only in its
@@ -346,12 +347,18 @@ func test_gap_limits() -> void:
 	var cases := [["spike", 3, false, "ceil3"], ["spike", 4, false, "ceil4"], ["spike", 5, false, "ceil5"],
 			["kz", 0, false, "pit_open"], ["kz", 3, false, "pit_ceil3"], ["kz", 4, false, "pit_ceil4"], ["kz", 5, false, "pit_ceil5"],
 			["kz", 3, true, "pit_ceil3_sable_tag_strike"], ["kz", 4, true, "pit_ceil4_sable_tag_strike"]]
+	# Widest gaps the real player.gd crossed in review round 4 with a coyote dash jump (run off
+	# the lip, jump 3-4 frames later; scratch real.gd on format 2 kill-zone maps, all four
+	# variants): the table must not fall below them again.
+	var round4 := {"pit_ceil3": 6, "pit_ceil4": 8, "pit_ceil5": 10, "pit_ceil3_sable_tag_strike": 14, "pit_ceil4_sable_tag_strike": 16}
 	for c in cases:
 		var real := 0
 		if c[2]:
 			real = int(g[c[3]][1])
 		else:
 			real = maxi(int(g[c[3] + "_ix_dash"][1]), int(g[c[3] + "_sable_dash"][1]))
+		_check(real >= int(round4.get(c[3], 0)), "tables.gaps %s (%d) covers the real coyote crossing of review round 4 (%d)" % [c[3], real, int(round4.get(c[3], 0))])
+		real = maxi(real, int(round4.get(c[3], 0)))
 		var bad := []
 		for v in [[false, false], [true, false], [false, true], [true, true]]:
 			var ck = _checks_text(gap_map(c[0], c[1], real, v[0], v[1], c[2], false))
@@ -679,6 +686,27 @@ func test_route_lints() -> void:
 	_check(dip.route_cp_events(walk, pl).passed.size() == 1 and dip.route_cp_events(hop, pl).passed.is_empty() and dip.route_cp_events(hop, pl).jumped.size() == 1,
 			"a walk onto a checkpoint passes it; a jump across its column without touching its body slots flies over it")
 	_check(Checks.cp_slots(Vector2i(13, 10)) == [Vector2i(13, 10), Vector2i(13, 9), Vector2i(13, 8)], "a checkpoint's body slots: its column, feet rows c.y-2 .. c.y (the 16 x 40 area)")
+	# Review round 4: a hop over a checkpoint in its own corridor is not a road around it
+	# (cp_flat once failed "every road"), and a jump across a 1x1 pedestal that cannot clear
+	# the area is no fly-over (cp_bump1 once failed "flies over"; the planner's apex bound lets
+	# it be a hop, a WARN counted as a rest, which the replay confirms or not).
+	var flat = _checks("cp_flat.txt")
+	flat.check_required()
+	flat.check_rhythm()
+	_check(_all(_results(flat, 9, "every road"), "pass") and _all(_results(flat, 9, "checkpoint gaps"), "pass") and not _any(_results(flat, 9, "route passes"), "fail"),
+			"cp_flat: a checkpoint on the walked floor of a plain corridor passes every road (%s)" % str(_results(flat, 9).filter(func(r): return r.status != "pass").map(func(r): return r.status + " " + r.msg.left(140))))
+	var bump = _checks("cp_bump1.txt")
+	bump.check_required()
+	bump.check_rhythm()
+	_check(bump.report.required.BEFORE.checkpoints == ["(36,10)"] and not _any(_results(bump, 9, "route passes"), "fail") and _all(_results(bump, 9, "every road"), "pass") and _all(_results(bump, 9, "checkpoint gaps"), "pass"),
+			"cp_bump1: the jump across the pedestal touches the checkpoint (check 1 %s; check 9 %s)" % [str(bump.report.required.BEFORE.checkpoints), str(_results(bump, 9).filter(func(r): return r.status != "pass").map(func(r): return r.status + " " + r.msg.left(140)))])
+	var plb = bump.planner_for({})
+	var over := [{"kind": "jump", "from": Vector2i(30, 7), "to": Vector2i(42, 7), "apex": 10}]
+	var near := [{"kind": "jump", "from": Vector2i(35, 11), "to": Vector2i(44, 11), "apex": 40}]
+	var high := [{"kind": "jump", "from": Vector2i(30, 11), "to": Vector2i(44, 11), "apex": 60}]
+	_check(bump.route_cp_events(over, plb).jumped.size() == 1 and bump.route_cp_events(near, plb).hopped.is_empty() and bump.route_cp_events(near, plb).passed.size() == 1
+			and bump.route_cp_events(high, plb).hopped.size() == 1,
+			"fly-over classes: an arc wholly above the area flies over, one that cannot reach its top touches, one that may clear it is a hop (WARN, counted)")
 
 
 ## Report text: a walking leak names its walk; lint cells use the one (x,y) format; the roof

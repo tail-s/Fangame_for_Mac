@@ -628,6 +628,9 @@ func _rhythm_layout(lname: String, info: Dictionary, pfx: String) -> void:
 	for j_ev in ev.jumped:
 		var e: Dictionary = route[j_ev[1]]
 		_add(9, "route passes its checkpoints", "fail", pfx + "the required route flies over checkpoint %s without touching it (step %s %s->%s); it is no rest on that road" % [cell_txt(j_ev[0]), e.kind, cell_txt(e.from), cell_txt(e.to)])
+	for h_ev in ev.hopped:
+		var e: Dictionary = route[h_ev[1]]
+		_add(9, "route passes its checkpoints", "warn", pfx + "the required route crosses checkpoint %s in a jump (step %s %s->%s, apex %d px): the planned arc touches its 16 x 40 area, a player who jumps higher on purpose skips it; counted as a rest (see the replay lines with --replay)" % [cell_txt(h_ev[0]), e.kind, cell_txt(e.from), cell_txt(e.to), int(e.get("apex", 0))])
 	if ev.jumped.is_empty() and not ev.passed.is_empty():
 		_add(9, "route passes its checkpoints", "pass", pfx + "the required route touches %s" % ", ".join(ev.passed.map(func(x): return cell_txt(x[0]))))
 	var gaps := []
@@ -639,11 +642,13 @@ func _rhythm_layout(lname: String, info: Dictionary, pfx: String) -> void:
 		if d > gap_max:
 			too_long.append(nm)
 	report.rhythm[lname] = {"route_length": acc, "rests": rests.map(func(r): return r[0]), "gaps": gaps,
-			"jumped_checkpoints": ev.jumped.map(func(x): return cell_txt(x[0]))}
+			"jumped_checkpoints": ev.jumped.map(func(x): return cell_txt(x[0])),
+			"hopped_checkpoints": ev.hopped.map(func(x): return cell_txt(x[0]))}
 	_add(9, "checkpoint gaps", "pass" if too_long.is_empty() else "fail", pfx + ("gaps between the rests the required route passes (limit %d): %s" % [gap_max, ", ".join(gaps)] if too_long.is_empty() else "gaps over %d along the required route: %s (all: %s)" % [gap_max, ", ".join(too_long), ", ".join(gaps)]))
 	# (b) Every road (section 2 / 8.2.5): rests in the order BASIC_MIN reaches them (P, the
 	# checkpoints by distance, the trigger). From each rest, ONE BASIC_MIN solve that may not
-	# touch any other checkpoint's body slots (flying over one is allowed): the shortest
+	# touch any other checkpoint nor hop over it in its own corridor (see _cp_band; flying
+	# over it higher, or around it through other cells, is another road): the shortest
 	# such road to any rest ahead is that rest's gap, and a road to a rest two or
 	# more places ahead (around the ones between) must be within the gap too, or carry its
 	# own checkpoint.
@@ -788,9 +793,26 @@ func _lethal_kind(pl, e: Dictionary) -> String:
 	return "%s over a lethal drop" % e.kind.split(">")[0]
 
 
+## Cells of checkpoint c's column a road may not enter (review round 4): its body slots and
+## the hop band above them, the feet rows a jump from the checkpoint's own floor reaches
+## (max_apex of the jump table), never past the first solid above it. A road through them
+## hops over the checkpoint inside its corridor, which is the same road (a player who hops on
+## purpose skips the rest by choice); a road that crosses the column higher (another floor,
+## a ledge above the band) or elsewhere is another road.
+func _cp_band(pl, c: Vector2i) -> Array:
+	var apex: float = float(pl.phys.table("jump").max_apex)
+	var top_row := int(floor((float((c.y + 1) * 16) - apex - 0.001) / 16.0))
+	var out := []
+	var y := c.y
+	while y >= top_row and y >= 0 and pl.inside(c.x, y) and (y == c.y or pl.blk[pl.idx(c.x, y)] == 0):
+		out.append(Vector2i(c.x, y))
+		y -= 1
+	return out
+
+
 ## Shortest BASIC_MIN roads from rest `from` that touch none of the checkpoints in `others`
-## (their body slots are forbidden: a road may fly over a checkpoint, it only may not touch
-## it), starting with what check 1's life had opened when it reached `from`. One solve:
+## and do not hop over them in their corridor (_cp_band is forbidden), starting with what
+## check 1's life had opened when it reached `from`. One solve:
 ## {to_cp: {checkpoint cell: length (columns + rows) to a stand beside its area},
 ##  to_trigger: length or -1}.
 func _roads_from(lname: String, res0: Dictionary, from: Vector2i, others: Array) -> Dictionary:
@@ -806,7 +828,7 @@ func _roads_from(lname: String, res0: Dictionary, from: Vector2i, others: Array)
 	var spl = state_planner(met)
 	var forbid := {}
 	for c in others:
-		for sc in cp_slots(c):
+		for sc in _cp_band(spl, c):
 			if spl.inside(sc.x, sc.y):
 				forbid[spl.idx(sc.x, sc.y)] = true
 	var sopts := {"persist_open": false, "state": state}
@@ -816,8 +838,9 @@ func _roads_from(lname: String, res0: Dictionary, from: Vector2i, others: Array)
 	var out := {"to_cp": {}, "to_trigger": -1}
 	for c in others:
 		var best := -1
-		for dx in [-1, 1]:
-			var nb := Vector2i(c.x + dx, c.y)
+		# A stand beside the checkpoint: on its floor's row, or a row lower (a checkpoint on
+		# a 1-tile pedestal is reached from the floor beside it).
+		for nb in [Vector2i(c.x - 1, c.y), Vector2i(c.x + 1, c.y), Vector2i(c.x - 1, c.y + 1), Vector2i(c.x + 1, c.y + 1)]:
 			if not r.planner.inside(nb.x, nb.y):
 				continue
 			var nid: int = r.planner.nid_stand(0, r.planner.idx(nb.x, nb.y))

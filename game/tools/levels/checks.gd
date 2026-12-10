@@ -346,16 +346,27 @@ static func cp_slots(c: Vector2i) -> Array:
 	return [c, c - Vector2i(0, 1), c - Vector2i(0, 2)]
 
 
-## Where a route meets each checkpoint, judged from the planner's steps, never from a
-## rectangle: "passed" [[cell, step index]] when a step starts or ends in one of its body
-## slots (walk steps are cell by cell, so a walk across it always does); "jumped"
-## [[cell, step index]] when it is not passed but a step spans its column with the open air
-## above it (up to the first solid, 24 rows) inside the step's height range: the route
-## flies over it. A checkpoint neither passed nor jumped lies on another road.
+## Where a route meets each checkpoint (the 16 x 40 area standing on the C cell's floor),
+## judged from the planner's steps, never from a rectangle:
+##   "passed" [[cell, step index]]: a step starts or ends in one of its body slots (walk
+##     steps are cell by cell, so a walk across it always does), or a step crosses its column
+##     with an arc that cannot clear the area: the highest the feet get on that step (its
+##     take-off cell's feet minus the step's apex A, an upper bound on the height) stays
+##     below the area's top;
+##   "hopped" [[cell, step index]] (also in "passed"): the step crosses the column and its
+##     arc could clear the area or touch it (a hop in the checkpoint's own corridor; the
+##     planned arc touches it, a player who jumps higher on purpose skips it): counted as a
+##     rest, reported as a WARN, and the replay says whether the real bodies touched it;
+##   "jumped" [[cell, step index]]: the step crosses the column (open air above the C cell,
+##     up to the first solid, 24 rows) and every point of its arc there is above the area
+##     (its lower end, take-off or landing feet, is at or above the area's top): the route
+##     flies over it, it is no rest.
+## A checkpoint in none of these lies on another road.
 func route_cp_events(steps: Array, pl) -> Dictionary:
 	var cps: Array = pl.marks.get("C", [])
 	var passed := []
 	var jumped := []
+	var hopped := []
 	var done := {}
 	for i in steps.size():
 		var e: Dictionary = steps[i]
@@ -374,18 +385,33 @@ func route_cp_events(steps: Array, pl) -> Dictionary:
 		var top: int = c.y
 		while top - 1 >= 0 and top - 1 > c.y - 24 and pl.inside(c.x, top - 1) and pl.blk[pl.idx(c.x, top - 1)] == 0:
 			top -= 1
+		var area_top: int = (c.y + 1) * 16 - 40
 		for i in steps.size():
 			var e: Dictionary = steps[i]
 			if not (e.has("from") and e.has("to")):
 				continue
 			if c.x < mini(e.from.x, e.to.x) or c.x > maxi(e.from.x, e.to.x):
 				continue
-			var hi := mini(e.from.y, e.to.y) - 2 - int(ceil(float(e.get("apex", 0)) / T))
+			var apex := float(e.get("apex", 0))
+			var hi := mini(e.from.y, e.to.y) - 2 - int(ceil(apex / T))
 			var lo := maxi(e.from.y, e.to.y)
-			if hi <= c.y and lo >= top:
+			if not (hi <= c.y and lo >= top):
+				continue
+			# Feet (px, y down). A floor jump takes off with its feet on the from cell's floor;
+			# any other launch (kick, lift, drop) somewhere in the from cell: its top.
+			var base_feet: int = (e.from.y + 1) * 16 if String(e.kind).begins_with("jump") else e.from.y * 16
+			var highest := float(base_feet) - apex
+			var lowest: int = maxi((e.from.y + 1) * 16, (e.to.y + 1) * 16)
+			if lowest <= area_top:
 				jumped.append([c, i])
-				break
-	return {"passed": passed, "jumped": jumped}
+			elif highest > float(area_top):
+				passed.append([c, i])
+			else:
+				passed.append([c, i])
+				hopped.append([c, i])
+			break
+	passed.sort_custom(func(a, b): return a[1] < b[1])
+	return {"passed": passed, "jumped": jumped, "hopped": hopped}
 
 
 ## Cells a route moves through: every step's box from its take-off to its landing, body

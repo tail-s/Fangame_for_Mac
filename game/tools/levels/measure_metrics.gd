@@ -255,10 +255,15 @@ func gap_under(air: int, chars: Array, armor: String, kind: String, floor_kind :
 	var best_hold := 0
 	var best_any := 0
 	# Take-off points (centre x relative to the edge), 1 px apart, edge-perfect first.
+	# Coyote take-offs (player.gd F8): run off the lip (dash held) and press jump 1..6 frames
+	# after leaving the floor, still a full dash jump within coyote_time; encoded as
+	# 100 + frames (review round 4: the take-off is then 14-20 px past the lip).
 	var offs: Array = []
 	for k in 19:
 		offs.append(6.0 - k)
 	offs.append_array([-15.0, -18.0])
+	for k in range(1, 7):
+		offs.append(100.0 + k)
 	var tag_frames: Array = [0, 4, 8, 12, 16, 20] if kind.contains("strike") else [0]
 	for gap in range(2, 26):
 		var ok_hold := false
@@ -268,7 +273,8 @@ func gap_under(air: int, chars: Array, armor: String, kind: String, floor_kind :
 				for tf in tag_frames:
 					var lv = stage(gap_rows(air, gap, floor_kind))
 					var p = await player(lv, Vector2i(6, 13), chars, armor)
-					if await _cross(p, kind, rel, (20 + gap) * T, 20 * T + off, tf):
+					var take: float = (1000.0 + off - 100.0) if off >= 100.0 else 20 * T + off
+					if await _cross(p, kind, rel, (20 + gap) * T, take, tf):
 						ok_any = true
 						if rel == 999:
 							ok_hold = true
@@ -295,13 +301,24 @@ func _cross(p, kind: String, release: int, land_x: float, take_x: float, extra_a
 	var dash := kind.contains("dash")
 	p.in_dir = 1
 	var guard := 0
-	while p.position.x < take_x - (60.0 if dash else 24.0) and guard < 400:
+	while p.position.x < (20 * T if take_x >= 1000.0 else take_x) - (60.0 if dash else 24.0) and guard < 400:
 		await physics_frame
 		guard += 1
 	p.in_dash = dash
-	while p.position.x + p.velocity.x / 60.0 < take_x and p.is_on_floor() and guard < 500:
-		await physics_frame
-		guard += 1
+	if take_x >= 1000.0:
+		# Coyote: keep running off the lip, jump `frames` frames after leaving the floor.
+		var frames := int(take_x) % 1000
+		while p.is_on_floor() and guard < 500:
+			await physics_frame
+			guard += 1
+		for k in frames - 1:
+			await physics_frame
+			if dead(p):
+				return false
+	else:
+		while p.position.x + p.velocity.x / 60.0 < take_x and p.is_on_floor() and guard < 500:
+			await physics_frame
+			guard += 1
 	p.in_jump = true
 	var f := 0
 	var stage_i := 0   # 0 rising, then the extras in order
@@ -357,7 +374,8 @@ func m_gaps() -> void:
 	var tab := {}
 	tab["note"] = ("widest gap crossed, [holding jump, best release frame]. ceilN = N rows of air between the walk row and the ceiling "
 			+ "(measure_metrics.gd gap_rows; before 2026-12-10 the stages had N + 1). No prefix: a '^' strip ON a flat floor (same-height lips). "
-			+ "pit_: a bottomless hole through the floor, the kill-zone ('*') analogue, take-off up to 5 px past the lip.")
+			+ "pit_: a bottomless hole through the floor, the kill-zone ('*') analogue. Take-offs: on the floor up to 6 px past the lip, 1 px apart, "
+			+ "and coyote jumps (run off the lip, jump 1-6 frames later; before review round 4 these were missing and every pit_ceilN row was 1 short).")
 	tab["open_ix_walk"] = await gap_under(0, ["ix"], "neutral", "walk")
 	tab["open_ix_dash"] = await gap_under(0, ["ix"], "neutral", "dash")
 	tab["open_sable_dash"] = await gap_under(0, ["sable"], "neutral", "dash")
