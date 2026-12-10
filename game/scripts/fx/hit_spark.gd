@@ -48,29 +48,53 @@ func _tones() -> Array:
 	return TONES
 
 
+## Cached frames over the spark's life (HdDraw.cached), three variants of the spray.
+const FRAMES := 10
+
+
 func _draw() -> void:
 	if _halo != null:
 		_halo.queue_redraw()
 	var k := clampf(_t / duration, 0.0, 0.999)
+	var f := int(k * FRAMES)
+	var v := _seed % 3
 	var tones := _tones()
-	# Impact flash: a white four-point star with a hot disc, gone after the first third.
-	if k < 0.34:
-		var f := 1.0 - k / 0.34
-		HdDraw.star(self, Vector2.ZERO, 5.5 * (0.6 + 0.6 * f), 0.9, Color(tones[1], f), normal.angle())
-		HdDraw.disc(self, Vector2.ZERO, 2.0 * f + 0.6, Color(tones[0], f))
-	# Streaks: fan out within about 60 degrees of `normal`, ease out and sag; each a
-	# tapered sliver, hot at the head.
+	var xf := Transform2D(normal.angle(), Vector2.ZERO)
+	HdDraw.cached(self, ["spark", tones[1].to_rgba32(), v, streaks, int(reach), f],
+			paint.bind(tones, v, f, streaks, reach), xf)
+
+
+## Frame f of a spark facing +x (energy: no ink): a hexagonal flash with a white heart,
+## a thin ring, then hot-headed streaks fanning within 60 degrees, sagging and cooling.
+static func paint(tones: Array, v: int, f: int, n: int, far_max: float) -> void:
+	var k := (f + 0.5) / FRAMES
+	var ramp := [tones[3], tones[1], tones[0], Color.WHITE]
+	if k < 0.4:
+		var fl := 1.0 - k / 0.4
+		HdDraw.disc(null, Vector2.ZERO, 4.0 * fl + 1.0, Color(tones[2], 0.45 * fl), 2.0)
+		HdDraw.energy(null, HdDraw.ngon(Vector2.ZERO, 2.6 * (0.5 + fl), 6, v * 0.4), ramp, 2.6, Vector2.ZERO, 0.0)
+		HdDraw.star(null, Vector2.ZERO, 5.5 * (0.6 + 0.6 * fl), 0.7, Color(tones[0], fl))
+	if k > 0.1 and k < 0.7:
+		var kr := (k - 0.1) / 0.6
+		HdDraw.ring(null, Vector2.ZERO, 2.5 + 5.0 * kr, 0.5 * (1.0 - kr) + 0.15, Color(tones[1], 1.0 - kr))
 	var ease := 1.0 - (1.0 - k) * (1.0 - k)
-	for i in streaks:
-		var d := Vector2.from_angle(normal.angle() + (_rand(i) - 0.5) * 2.1)
-		var far := reach * (0.5 + 0.5 * _rand(i + 20))
-		var head := d * (2.0 + far * ease) + Vector2(0, 5.0 * k * k)
-		var length := 1.0 + 4.0 * (1.0 - k)
-		var col: Color = tones[0] if k < 0.35 else tones[mini(1 + int(k * 3.0), 3)]
-		HdDraw.streak(self, head - d * length, head, 0.9 * (1.0 - k * 0.5), col)
+	for i in n:
+		var r0 := _rnd(v, i)
+		var d := Vector2.from_angle((r0 - 0.5) * 2.1)
+		var far := far_max * (0.5 + 0.5 * _rnd(v, i + 20))
+		var head := d * (2.0 + far * ease)
+		var length := 1.2 + 4.5 * (1.0 - k)
+		var col: Color = tones[1] if k < 0.35 else tones[mini(1 + int(k * 3.0), 3)]
+		HdDraw.streak(null, head - d * length, head, 0.9 * (1.0 - k * 0.5), col, Color(tones[0], 1.0 - k))
+
+
+static func _rnd(v: int, n: int) -> float:
+	return float(posmod(hash(v * 131 + n * 7919), 1000)) / 1000.0
 
 
 func _draw_halo(ci: CanvasItem) -> void:
 	var k := clampf(_t / duration, 0.0, 0.999)
+	if duration < HdStyle.HALO_MIN_LIFE:
+		return
 	var tones := _tones()
-	HdDraw.glow(ci, Vector2.ZERO, 9.0 * (0.6 + k), tones[1], HdStyle.GLOW_BURST * (1.0 - k))
+	HdDraw.glow(ci, Vector2.ZERO, 7.0 * (0.6 + k), tones[1], HdStyle.GLOW_BURST * (1.0 - k))

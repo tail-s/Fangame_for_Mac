@@ -207,9 +207,7 @@ func _draw_gauges() -> void:
 	var h := max_hp * seg + 3.0
 	_housing(Rect2(origin, Vector2(10, h + 2)))
 	var ramp: Array = R_LOW if hp <= 4 else R_FULL
-	for i in max_hp:
-		var y := origin.y + 2.0 + (max_hp - 1 - i) * seg
-		_cell(Rect2(origin.x + 2, y, 6, seg - 1.0), ramp if i < hp else R_EMPTY)
+	_column(Vector2(origin.x + 2, origin.y + 2.0), max_hp, hp, seg, seg - 1.0, ramp)
 
 	# Core gauge (flight / specials), with quarter ticks in the empty well.
 	var core_box := Rect2(origin.x + 12, origin.y, 7, h + 2)
@@ -267,9 +265,7 @@ func _draw_gauges() -> void:
 		var bh := boss_max * 2.0 + 3.0
 		var bo := Vector2(_gauges.size.x - 18.0, 19)
 		_housing(Rect2(bo, Vector2(10, bh + 2)))
-		for i in boss_max:
-			var y := bo.y + 2.0 + (boss_max - 1 - i) * 2.0
-			_cell(Rect2(bo.x + 2, y, 6, 1), R_BOSS if i < boss_hp else R_EMPTY)
+		_column(Vector2(bo.x + 2, bo.y + 2.0), boss_max, boss_hp, 2.0, 1.0, R_BOSS)
 		_badge(Rect2(bo.x - 11, 1, 21, bo.y), true)
 		_draw_boss_emblem(Vector2(bo.x - 9, 3))
 		if boss_name != "":
@@ -291,21 +287,26 @@ const ARMOR_LETTER := {"neutral": "N", "brave": "B", "boost": "S", "defense": "D
 func _draw_chips(origin: Vector2, y0: float) -> void:
 	var c: Color = ArmorData.ARMOR_COLOR.get(armor, Color.WHITE)
 	_chip(Rect2(origin.x, y0, 9, 9), c, ARMOR_LETTER.get(armor, "?"))
-	# Thin armor-colour bar beside the chip (reads as the set's colour at a glance).
-	_gauges.draw_rect(Rect2(origin.x + 10, y0 + 1, 8, 7), C_INK)
-	_gauges.draw_rect(Rect2(origin.x + 11, y0 + 2, 6, 5), c.darkened(0.2))
-	_gauges.draw_rect(Rect2(origin.x + 11, y0 + 2, 6, 1), c.lightened(0.4))
+	# Armor slot beside the chip: a small housing holding the set's colour as a faceted
+	# gem (the weapon emblem's treatment), so it reads as the set at a glance.
+	var slot := Rect2(origin.x + 10, y0 + 0.5, 9, 8)
+	_housing(slot)
+	HdDraw.cached(_gauges, ["hud_gem", c.to_rgba32()], _paint_gem.bind(c, 2.6), Transform2D(0.0, slot.get_center()))
 
 
 # --- HD WORLD gauge parts (HdDraw): the same layout as the 1x HUD, drawn at native
-# resolution: rounded ink housings with a lit steel bezel, glossy cells, real-font letters.
+# resolution: chamfered ink housings with a lit steel bezel, glossy cells, real-font
+# letters. Every part is a cached mesh (HdDraw.cached), so a redraw costs microseconds.
 
 ## Armor-colour tile with its initial in the HUD font.
 func _chip(r: Rect2, c: Color, letter: String) -> void:
-	HdDraw.rrect(_gauges, r, 1.6, C_INK)
-	HdDraw.rrect(_gauges, r.grow(-0.5), 1.2, c.darkened(0.3))
-	HdDraw.rrect(_gauges, Rect2(r.position + Vector2(0.5, 0.5), r.size - Vector2(1.5, 1.6)), 1.0, c)
-	HdDraw.rrect(_gauges, Rect2(r.position + Vector2(1.2, 1.0), Vector2(r.size.x - 3.2, 1.4)), 0.6, c.lightened(0.45))
+	HdDraw.cached(_gauges, ["hud_chip", r.size, c.to_rgba32()], func() -> void:
+		var z := Rect2(Vector2.ZERO, r.size)
+		HdDraw.poly(null, _chamfer(z, 2.2), C_INK)
+		HdDraw.poly(null, _chamfer(z.grow(-0.5), 1.8), c.darkened(0.3))
+		HdDraw.poly(null, _chamfer(Rect2(Vector2(0.5, 0.5), z.size - Vector2(1.5, 1.6)), 1.6), c)
+		HdDraw.rect(null, Rect2(Vector2(2.0, 1.0), Vector2(z.size.x - 4.0, 1.0)), c.lightened(0.45)),
+		Transform2D(0.0, r.position))
 	var ink := C_BG if c.get_luminance() > 0.6 else Color("f4fbff")
 	var font := ThemeDB.fallback_font
 	var fs := 7
@@ -313,36 +314,63 @@ func _chip(r: Rect2, c: Color, letter: String) -> void:
 	_gauges.draw_string(font, Vector2(r.get_center().x - tw * 0.5, r.end.y - 2.2), letter, HORIZONTAL_ALIGNMENT_LEFT, -1, fs, ink)
 
 
-## Ink outline (kept for callers of the 1x look): a rounded ink rect.
+## Ink outline (kept for callers of the 1x look): a chamfered ink plate.
 func _outline(r: Rect2) -> void:
-	HdDraw.rrect(_gauges, r, 1.2, C_INK)
+	HdDraw.cached(_gauges, ["hud_outline", r.size], func() -> void:
+		HdDraw.poly(null, _chamfer(Rect2(Vector2.ZERO, r.size), 2.0), C_INK), Transform2D(0.0, r.position))
 
 
-## Gauge housing: rounded ink body, steel bezel lit from the upper left, dark well.
+## Gauge housing (HD WORLD): an ink body with two CHAMFERED corners (upper left, lower
+## right: the HUD's own silhouette, echoing the prism facets of the buster), a steel
+## bezel lit from the upper left and a dark well. A cached mesh per size (HdDraw.cached):
+## the HUD redraws whenever a value changes, so nothing here may rebuild polygons.
 func _housing(r: Rect2) -> void:
-	HdDraw.begin()
-	HdDraw.rrect(_gauges, r, 1.4, C_INK)
-	HdDraw.rrect(_gauges, r.grow(-0.5), 1.0, C_BEZEL_LO)
-	HdDraw.rrect(_gauges, Rect2(r.position + Vector2(0.5, 0.5), r.size - Vector2(1.6, 1.6)), 0.9, C_FRAME)
-	HdDraw.rect(_gauges, Rect2(r.position.x + 1.2, r.position.y + 0.6, r.size.x - 2.6, 0.4), C_BEZEL_HI)
-	HdDraw.rrect(_gauges, r.grow(-1.5), 0.6, C_WELL)
-	HdDraw.rect(_gauges, Rect2(r.position.x + 1.5, r.position.y + 1.5, r.size.x - 3.0, 0.35), Color(0, 0, 0, 0.45))
-	HdDraw.end(_gauges)
+	HdDraw.cached(_gauges, ["hud_housing", r.size], _paint_housing.bind(r.size), Transform2D(0.0, r.position))
+
+
+static func _chamfer(r: Rect2, c: float) -> PackedVector2Array:
+	var k := minf(c, minf(r.size.x, r.size.y) * 0.45)
+	var q := 0.35
+	return PackedVector2Array([r.position + Vector2(k, 0), Vector2(r.end.x - q, r.position.y),
+			Vector2(r.end.x, r.position.y + q), Vector2(r.end.x, r.end.y - k), Vector2(r.end.x - k, r.end.y),
+			Vector2(r.position.x + q, r.end.y), Vector2(r.position.x, r.end.y - q), r.position + Vector2(0, k)])
+
+
+static func _paint_housing(size: Vector2) -> void:
+	var r := Rect2(Vector2.ZERO, size)
+	HdDraw.poly(null, _chamfer(r, 2.4), C_INK)
+	HdDraw.poly(null, _chamfer(r.grow(-0.5), 2.0), C_BEZEL_LO)
+	HdDraw.poly(null, _chamfer(Rect2(r.position + Vector2(0.5, 0.5), r.size - Vector2(1.6, 1.6)), 1.8), C_FRAME)
+	HdDraw.rect(null, Rect2(2.4, 0.6, r.size.x - 3.4, 0.4), C_BEZEL_HI)
+	HdDraw.poly(null, _chamfer(r.grow(-1.5), 1.2), C_WELL)
+	HdDraw.rect(null, Rect2(1.5 + 0.6, 1.5, r.size.x - 3.6, 0.35), Color(0, 0, 0, 0.45))
 
 
 ## One gauge segment: body, a glossy upper band with a crisp highlight, a shaded
-## lower edge.
+## lower edge. Cached per size and ramp.
 func _cell(r: Rect2, ramp: Array) -> void:
-	HdDraw.begin()
-	HdDraw.rrect(_gauges, r, minf(0.45, r.size.y * 0.3), ramp[1])
+	HdDraw.cached(_gauges, ["hud_cell", r.size, (ramp[1] as Color).to_rgba32()], _paint_cell.bind(Rect2(Vector2.ZERO, r.size), ramp),
+			Transform2D(0.0, r.position))
+
+
+static func _paint_cell(r: Rect2, ramp: Array) -> void:
+	HdDraw.rrect(null, r, minf(0.45, r.size.y * 0.3), ramp[1])
 	if r.size.y >= 1.5:
-		HdDraw.rect(_gauges, Rect2(r.position.x + 0.3, r.position.y + 0.25, r.size.x - 0.6, r.size.y * 0.32), ramp[2])
-		HdDraw.rect(_gauges, Rect2(r.position.x + 0.3, r.end.y - 0.4, r.size.x - 0.6, 0.4), ramp[0])
+		HdDraw.rect(null, Rect2(r.position.x + 0.3, r.position.y + 0.25, r.size.x - 0.6, r.size.y * 0.32), ramp[2])
+		HdDraw.rect(null, Rect2(r.position.x + 0.3, r.end.y - 0.4, r.size.x - 0.6, 0.4), ramp[0])
 	else:
-		HdDraw.rect(_gauges, Rect2(r.position.x + 0.3, r.position.y, r.size.x - 0.6, r.size.y * 0.4), ramp[2])
+		HdDraw.rect(null, Rect2(r.position.x + 0.3, r.position.y, r.size.x - 0.6, r.size.y * 0.4), ramp[2])
 	if r.size.x >= 3.0:
-		HdDraw.rect(_gauges, Rect2(r.end.x - 0.45, r.position.y + 0.2, 0.45, r.size.y - 0.4), ramp[0])
-	HdDraw.end(_gauges)
+		HdDraw.rect(null, Rect2(r.end.x - 0.45, r.position.y + 0.2, 0.45, r.size.y - 0.4), ramp[0])
+
+
+## A column of `n` segments (HP, boss HP): the first `full` in `ramp`, the rest empty;
+## one cached mesh per state, drawn with its top-left at `at`.
+func _column(at: Vector2, n: int, full: int, seg: float, cell_h: float, ramp: Array) -> void:
+	HdDraw.cached(_gauges, ["hud_col", n, full, seg, cell_h, (ramp[1] as Color).to_rgba32()], func() -> void:
+		for i in n:
+			var y := (n - 1 - i) * seg
+			_paint_cell(Rect2(0, y, 6, cell_h), ramp if i < full else R_EMPTY), Transform2D(0.0, at))
 
 
 ## Badge housing with a two-tone window for the character head / boss emblem.
@@ -473,15 +501,17 @@ func set_timer(text: String) -> void:
 
 
 ## Weapon emblem (HD): an inked hexagon in the weapon's colour with a lit facet and a
-## white core, capping the weapon energy bar.
+## white core, capping the weapon energy bar (cached per colour).
 func _weapon_emblem(c: Vector2, col: Color) -> void:
-	var pts := PackedVector2Array()
-	for i in 6:
-		pts.append(c + Vector2.from_angle(i * TAU / 6.0 + PI / 6.0) * 4.0)
-	HdDraw.poly_o(_gauges, pts, col.darkened(0.35), C_INK, 0.5)
-	var inner := PackedVector2Array()
-	for i in 6:
-		inner.append(c + Vector2(-0.3, -0.3) + Vector2.from_angle(i * TAU / 6.0 + PI / 6.0) * 2.9)
-	HdDraw.poly(_gauges, inner, col)
-	HdDraw.poly(_gauges, PackedVector2Array([inner[3], inner[4], inner[5], c + Vector2(-0.3, -0.3)]), col.lightened(0.4))
-	HdDraw.disc(_gauges, c + Vector2(-0.2, -0.2), 1.0, Color(1, 1, 1, 0.95))
+	HdDraw.cached(_gauges, ["hud_emblem", col.to_rgba32()], _paint_gem.bind(col, 4.0), Transform2D(0.0, c))
+
+
+## Inked faceted hex gem of radius r around (0, 0): dark rim, body, lit upper facet,
+## white glint.
+static func _paint_gem(col: Color, r: float) -> void:
+	var pts := HdDraw.ngon(Vector2.ZERO, r, 6, PI / 6.0)
+	HdDraw.poly_o(null, pts, col.darkened(0.35), C_INK, 0.5)
+	var inner := HdDraw.ngon(Vector2(-0.3, -0.3) * r / 4.0, r * 0.72, 6, PI / 6.0)
+	HdDraw.poly(null, inner, col)
+	HdDraw.poly(null, PackedVector2Array([inner[3], inner[4], inner[5], Vector2(-0.3, -0.3) * r / 4.0]), col.lightened(0.4))
+	HdDraw.disc(null, Vector2(-0.2, -0.2) * r / 4.0, r * 0.25, Color(1, 1, 1, 0.95))

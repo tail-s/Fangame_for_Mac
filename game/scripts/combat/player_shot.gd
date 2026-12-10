@@ -639,10 +639,17 @@ static func _lance_image(lv: int, angle: float, tones: Array, gold: Array, phase
 
 
 # --- HD buster shots (HD WORLD exemplar) ------------------------------------------------------
-# Facing right around the shot's origin (the head), mirrored for dir < 0. Each level has a
-# silhouette of its own: tap = amber pellet with a short tail, mid = cyan orb with a split
-# comet tail, full = swallow-tail plasma lance (amber / cyan flicker) with speed streaks.
-# Colours: HdStyle.AMBER / CYAN; halos on the additive layer (_draw_hd_halo).
+# The buster family's signature is the PRISM: hexagonal facets like IX's crest gem.
+# tap = amber prism dart with a short ribbon; mid = cyan hex gem inside a turning hex
+# ring with a split trail; full = faceted prism lance between two swept crest blades,
+# a white-hot heart, a long ribbon and sparks shed behind. Energy is never inked
+# (HD_WORLD.md §2.6): haze -> body -> lit inner -> white heart, halo on the additive
+# layer (_draw_hd_halo). Each look is a cached mesh per animation frame
+# (HdDraw.cached, HdStyle.FX_FPS), so a shot costs a few microseconds a frame.
+# Drawn facing right around the shot's origin, mirrored for dir < 0.
+
+const HD_LOOP := 8
+
 
 func _hd_ramp(flick: int) -> Array:
 	match level:
@@ -658,43 +665,64 @@ func _draw_hd_buster(flick: int) -> void:
 		_halo.queue_redraw()
 	var ramp := _hd_ramp(flick)
 	var k := 0.7 if small else 1.0
-	draw_set_transform(Vector2.ZERO, 0.0, Vector2(dir * k, k))
-	var wob := sin(_t * 50.0)
-	match level:
+	var f := int(_t * HdStyle.FX_FPS) % HD_LOOP
+	var xf := Transform2D(0.0, Vector2(dir * k, k), 0.0, Vector2.ZERO)
+	HdDraw.cached(self, ["buster", level, ramp == HdStyle.CYAN, f], paint_buster.bind(level, ramp, f), xf)
+
+
+## One frame of a buster shot (level 0..2, frame 0..HD_LOOP-1) as HdDraw shapes; static so
+## previews and tests can bake it too.
+static func paint_buster(lv: int, ramp: Array, f: int) -> void:
+	var ph := f * TAU / HD_LOOP
+	var wob := sin(ph)
+	match lv:
 		0:
-			HdDraw.streak(self, Vector2(-9.0, 0), Vector2(-1.0, 0), 3.0, Color(ramp[1], 0.55))
-			HdDraw.poly_o(self, _capsule(Vector2(-1.0, 0), 3.4, 2.3), ramp[1], HdStyle.INK, 0.35)
-			HdDraw.poly(self, _capsule(Vector2(-0.4, -0.35), 2.5, 1.4), ramp[2])
-			HdDraw.disc(self, Vector2(0.4, -0.4), 0.95, ramp[3])
+			HdDraw.trail(null, PackedVector2Array([Vector2(-13, 0), Vector2(-9, 0.25 * wob), Vector2(-5, -0.15 * wob),
+					Vector2(-2, 0)]), 3.2, Color(ramp[1], 0.85))
+			var dart := PackedVector2Array([Vector2(4.6, 0), Vector2(1.8, -2.0), Vector2(-2.8, -1.8),
+					Vector2(-4.0, 0), Vector2(-2.8, 1.8), Vector2(1.8, 2.0)])
+			HdDraw.energy(null, dart, ramp, 2.4)
+			HdDraw.line(null, Vector2(-1.9, -1.15), Vector2(1.6, -1.35), 0.32, Color(ramp[3], 0.85))
 		1:
 			for i in 3:
-				var y := (i - 1) * 1.6 + wob * 0.3 * (i - 1)
-				HdDraw.streak(self, Vector2(-14.0 + absf(i - 1) * 3.0, y), Vector2(-3.0, y * 0.5),
-						2.2 - absf(i - 1) * 0.8, Color(ramp[1 if i == 1 else 0], 0.75))
-			HdDraw.disc_o(self, Vector2.ZERO, 4.2, ramp[1], HdStyle.INK, 0.35)
-			HdDraw.core(self, Vector2(0.3, 0), 3.4, ramp)
-			HdDraw.ring(self, Vector2.ZERO, 5.4 + wob * 0.4, 0.5, Color(ramp[2], 0.6))
+				var y := (i - 1) * 1.9
+				var pts := PackedVector2Array()
+				for j in 6:
+					var x := -18.0 + j * 3.0 + absf(i - 1) * 2.0
+					pts.append(Vector2(x, y * (0.4 + 0.12 * j) + sin(ph + j * 0.9 + i) * 0.35 * absf(i - 1)))
+				HdDraw.trail(null, pts, 3.0 - absf(i - 1) * 1.2, Color(ramp[1 if i == 1 else 2], 0.8 if i == 1 else 0.6))
+			HdDraw.energy(null, HdDraw.ngon(Vector2.ZERO, 4.2, 6, 0.0, Vector2(1.2, 1.0)), ramp, 4.2,
+					Vector2(0.9, 0))
+			# Turning hex ring: three alternate edges (rotates one sixth per loop).
+			var ring := HdDraw.ngon(Vector2.ZERO, 6.4, 6, ph / 6.0 + PI / 6.0, Vector2(1.15, 1.0))
+			for e in [0, 2, 4]:
+				HdDraw.line(null, ring[e], ring[(e + 1) % 6], 0.5, Color(ramp[2], 0.85))
+			for i in 3:
+				var sx := -6.0 - float((f * 2 + i * 5) % 11)
+				HdDraw.poly(null, HdDraw.ngon(Vector2(sx, (i - 1) * 2.6), 0.55, 4), Color(ramp[3], 0.9))
 		_:
-			# Speed streaks behind, then the lance: ink rim, mid body, light inner, white core.
-			for i in 4:
-				var y := (-4.5 + i * 3.0)
-				var len := 10.0 + float((i * 7 + int(_t * 40.0)) % 9)
-				HdDraw.streak(self, Vector2(-10.0 - len, y), Vector2(-8.0, y * 0.8), 1.1, Color(ramp[2], 0.6))
-			var body := PackedVector2Array()
-			for q in FULL_POLY:
-				body.append(q * 1.15)
-			HdDraw.poly_o(self, body, ramp[0], HdStyle.INK, 0.45)
-			var mid := PackedVector2Array()
-			for q in FULL_POLY:
-				mid.append(q * 0.85 + Vector2(1.5, 0))
-			HdDraw.poly(self, mid, ramp[1])
-			var inner := PackedVector2Array()
-			for q in FULL_POLY:
-				inner.append(q * 0.55 + Vector2(3.5, -0.4))
-			HdDraw.poly(self, inner, ramp[2])
-			HdDraw.disc(self, Vector2(4.5, -0.3), 2.6 + wob * 0.3, ramp[3])
-			HdDraw.star(self, Vector2(4.5, -0.3), 5.5 + wob, 0.9, Color(ramp[3], 0.85), _t * 6.0)
-	draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
+			# Ribbon and sparks behind, then the crest blades, then the prism.
+			HdDraw.trail(null, PackedVector2Array([Vector2(-40, 0), Vector2(-30, 0.6 * wob), Vector2(-20, -0.4 * wob),
+					Vector2(-11, 0), Vector2(-4, 0)]), 11.0, Color(ramp[1], 0.6))
+			HdDraw.trail(null, PackedVector2Array([Vector2(-32, 0), Vector2(-20, 0.3 * wob), Vector2(-9, 0),
+					Vector2(-2, 0)]), 4.4, Color(ramp[2], 0.9))
+			for i in 6:
+				var run := float((f * 3 + i * 7) % 22)
+				var y := (float(i % 3) - 1.0) * 5.5 + (2.0 if i >= 3 else -2.0) * (run / 22.0)
+				var head := Vector2(-9.0 - run, y)
+				HdDraw.streak(null, head - Vector2(5.0 - run * 0.1, 0), head, 1.3, Color(ramp[2], 1.0 - run / 26.0),
+						Color(ramp[3], 1.0 - run / 26.0))
+			for side in [-1.0, 1.0]:
+				var blade := PackedVector2Array([Vector2(2.0, 2.4 * side), Vector2(-6.5, 9.5 * side),
+						Vector2(-13.0, 10.5 * side), Vector2(-6.0, 3.2 * side)])
+				HdDraw.energy(null, blade, ramp, 3.2, Vector2(-4.0, 6.0 * side), 0.4)
+			var prism := PackedVector2Array([Vector2(14.0, 0), Vector2(5.5, -6.6), Vector2(-5.0, -5.4),
+					Vector2(-8.5, 0), Vector2(-5.0, 5.4), Vector2(5.5, 6.6)])
+			HdDraw.energy(null, prism, ramp, 7.0, Vector2(3.0, -0.4))
+			# Facet lines on the lit half and a flickering star on the heart.
+			HdDraw.line(null, Vector2(-4.2, -3.6), Vector2(5.2, -4.6), 0.4, Color(ramp[3], 0.7))
+			HdDraw.line(null, Vector2(5.2, -4.6), Vector2(11.5, -0.6), 0.4, Color(ramp[3], 0.55))
+			HdDraw.star(null, Vector2(4.0, -0.4), 7.0 + 1.2 * wob, 0.8, Color(ramp[3], 0.9), ph * 0.25)
 
 
 func _draw_hd_halo(ci: CanvasItem) -> void:
@@ -704,15 +732,11 @@ func _draw_hd_halo(ci: CanvasItem) -> void:
 	var flick := int(_t * 30.0) % 2 if Autoloads.flashes() else 0
 	var ramp := _hd_ramp(flick)
 	var k := 0.7 if small else 1.0
-	match level:
-		0:
-			HdDraw.glow(ci, Vector2(-2.0 * dir, 0) * k, 7.0 * k, ramp[1], HdStyle.GLOW_SHOT * 0.8)
-		1:
-			HdDraw.glow(ci, Vector2.ZERO, 12.0 * k, ramp[1], HdStyle.GLOW_SHOT)
-			HdDraw.glow_line(ci, Vector2(-14.0 * dir, 0) * k, Vector2.ZERO, 4.0 * k, ramp[1], 0.4)
-		_:
-			HdDraw.glow(ci, Vector2(3.0 * dir, 0) * k, 20.0 * k, ramp[1], HdStyle.GLOW_SHOT)
-			HdDraw.glow_line(ci, Vector2(-24.0 * dir, 0) * k, Vector2(4.0 * dir, 0) * k, 7.0 * k, ramp[2], 0.45)
+	var tier: Array = HdStyle.ENERGY_TIER[level]
+	var r: float = minf(tier[1] * k, HdStyle.HALO_MAX)
+	HdDraw.glow(ci, Vector2(1.0 * dir, 0) * k, r, ramp[1], HdStyle.GLOW_SHOT)
+	if level == 2:
+		HdDraw.glow_line(ci, Vector2(-26.0 * dir, 0) * k, Vector2(2.0 * dir, 0) * k, 5.0 * k, ramp[1], 0.4)
 
 
 ## Capsule outline (a pellet) centred on `c`, half-length `hl`, half-height `hh`.

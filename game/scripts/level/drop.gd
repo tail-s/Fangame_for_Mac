@@ -101,38 +101,47 @@ func _draw() -> void:
 	HdDraw.redraw_art(self, _art)
 
 
+## Animation frames of the cached body (one 1 s loop at HdStyle.FX_FPS).
+const LOOP := 30
+
+
 func _paint(ci: CanvasItem) -> void:
 	if life - _t < 2.0 and int(_t * 12.0) % 2 == 0:
 		return
-	var a := 1.0
-	var ink := Color(HdStyle.INK, a)
 	var hp := kind == "hp"
 	var ramp: Array = HdStyle.HEAL if hp else HdStyle.ENERGY
-	var pulse := 0.5 + 0.5 * sin(_t * 6.0)
+	var f := int(_t * HdStyle.FX_FPS) % LOOP
+	var pulse := 0.5 + 0.5 * sin(f * TAU / LOOP)
 	var c := Vector2(0, -4.5) if hp else Vector2(0, -5.5)
-	HdDraw.glow(ci, c, 8.0 + pulse, ramp[1], 0.3 + 0.1 * pulse)
-	HdDraw.begin()  # one draw command for the body
+	HdDraw.glow(ci, c, 7.0 + pulse, ramp[1], HdStyle.GLOW_ACTIVE * (0.75 + 0.25 * pulse))
+	HdDraw.cached(ci, ["drop", hp, f], paint_body.bind(hp, f))
+
+
+## HP = teal glass pill with a white cross, energy = amber cell with a bolt: SOLID
+## pickups, so inked (HD_WORLD.md §2.6: shots are not, pickups are), plus a travelling
+## glint on a third of the loop.
+static func paint_body(hp: bool, f: int) -> void:
+	var ink := HdStyle.INK
+	var ramp: Array = HdStyle.HEAL if hp else HdStyle.ENERGY
+	var c := Vector2(0, -4.5) if hp else Vector2(0, -5.5)
 	if hp:
 		var body := Rect2(-5.0, -8.2, 10.0, 7.6)
-		HdDraw.poly_o(ci, HdDraw.rrect_points(body, 3.2), Color(ramp[0], a), ink, HdStyle.OUTLINE)
-		HdDraw.poly(ci, HdDraw.rrect_points(Rect2(-4.6, -8.0, 9.2, 6.2), 2.9), Color(ramp[1], a))
-		HdDraw.poly(ci, HdDraw.rrect_points(Rect2(-3.8, -7.6, 5.0, 2.0), 1.0), Color(ramp[2], a))
-		# Cross with a dark drop.
+		HdDraw.poly_o(null, HdDraw.rrect_points(body, 3.2), ramp[0], ink, HdStyle.OUTLINE)
+		HdDraw.poly(null, HdDraw.rrect_points(Rect2(-4.6, -8.0, 9.2, 6.2), 2.9), ramp[1])
+		HdDraw.poly(null, HdDraw.rrect_points(Rect2(-3.8, -7.6, 5.0, 2.0), 1.0), ramp[2])
 		for off in [Vector2(0.35, 0.35), Vector2.ZERO]:
-			var col := Color(ramp[0].darkened(0.3), a) if off != Vector2.ZERO else Color(ramp[3], a)
-			HdDraw.rect(ci, Rect2(c + off + Vector2(-0.8, -2.6), Vector2(1.6, 5.2)), col)
-			HdDraw.rect(ci, Rect2(c + off + Vector2(-2.6, -0.8), Vector2(5.2, 1.6)), col)
+			var col: Color = ramp[0].darkened(0.3) if off != Vector2.ZERO else ramp[3]
+			HdDraw.rect(null, Rect2(c + off + Vector2(-0.8, -2.6), Vector2(1.6, 5.2)), col)
+			HdDraw.rect(null, Rect2(c + off + Vector2(-2.6, -0.8), Vector2(5.2, 1.6)), col)
 	else:
 		var cap := Rect2(-2.6, -11.2, 5.2, 2.0)
-		HdDraw.poly_o(ci, HdDraw.rrect_points(cap, 0.6), Color(HdStyle.STEEL[3], a), ink, 0.4)
+		HdDraw.poly_o(null, HdDraw.rrect_points(cap, 0.6), HdStyle.STEEL[3], ink, 0.4)
 		var body := Rect2(-4.2, -9.6, 8.4, 9.0)
-		HdDraw.poly_o(ci, HdDraw.rrect_points(body, 1.6), Color(ramp[0], a), ink, HdStyle.OUTLINE)
-		HdDraw.poly(ci, HdDraw.rrect_points(Rect2(-3.8, -9.2, 7.0, 8.0), 1.3), Color(ramp[1], a))
-		HdDraw.poly(ci, HdDraw.rrect_points(Rect2(-3.4, -8.8, 1.6, 7.0), 0.7), Color(ramp[2], a))
-		HdDraw.poly(ci, PackedVector2Array([c + Vector2(0.9, -4.0), c + Vector2(-2.0, 0.6), c + Vector2(-0.1, 0.6),
-				c + Vector2(-0.9, 4.0), c + Vector2(2.0, -0.8), c + Vector2(0.1, -0.8)]), Color(ramp[3], a))
-	HdDraw.end(ci)
-	# Travelling glint.
-	if int(_t * 3.0) % 3 == 0:
-		var g := fmod(_t * 3.0, 1.0)
-		HdDraw.star(ci, c + Vector2(-3.0 + g * 6.0, -2.4), 1.8, 0.35, Color(1, 1, 1, a))
+		HdDraw.poly_o(null, HdDraw.rrect_points(body, 1.6), ramp[0], ink, HdStyle.OUTLINE)
+		HdDraw.poly(null, HdDraw.rrect_points(Rect2(-3.8, -9.2, 7.0, 8.0), 1.3), ramp[1])
+		HdDraw.poly(null, HdDraw.rrect_points(Rect2(-3.4, -8.8, 1.6, 7.0), 0.7), ramp[2])
+		HdDraw.poly(null, PackedVector2Array([c + Vector2(0.9, -4.0), c + Vector2(-2.0, 0.6), c + Vector2(-0.1, 0.6),
+				c + Vector2(-0.9, 4.0), c + Vector2(2.0, -0.8), c + Vector2(0.1, -0.8)]), ramp[3])
+	if f < LOOP / 3:
+		var g := float(f) / (LOOP / 3)
+		HdDraw.star(null, c + Vector2(-3.0 + g * 6.0, -2.4), 1.8, 0.35, Color.WHITE)

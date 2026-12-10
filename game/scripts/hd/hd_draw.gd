@@ -103,9 +103,16 @@ static func actor_art(owner: Node2D, painter: Callable) -> Node2D:
 	owner.add_child(follow)
 	follow.remote_path = follow.get_path_to(art)
 	owner.tree_exiting.connect(art.queue_free)
+	owner.visibility_changed.connect(func() -> void:
+		if is_instance_valid(art):
+			art.visible = owner.is_visible_in_tree())
 	return art
 
 
+## Ordering rule: every HD actor art draws in the ActorsHd node, right after the whole
+## Actors group: above every 1x enemy, boss and enemy shot still drawn inside the group,
+## below the player and the player's shots, in the order the art nodes were created.
+## Visibility follows the owner (visibility_changed and every redraw_art).
 ## Redraw the owner's HD art and match its visibility.
 static func redraw_art(owner: CanvasItem, art: Node2D) -> void:
 	if art == null or not is_instance_valid(art):
@@ -150,19 +157,113 @@ static var _mi := PackedInt32Array()
 
 
 static var _hold := false
+## Canvas item and frame of the open begin(), to catch unpaired begin() / end().
+static var _hold_ci: CanvasItem
+static var _hold_frame := -1
 
 
-## Batch: between begin() and end(ci) every HdDraw shape (not glows) goes into ONE
+## Batch: between begin(ci) and end(ci) every HdDraw shape (not glows) goes into ONE
 ## triangle array, so a whole painter (a gauge, an enemy) is a single draw command.
-## Shapes still paint in call order; do not mix in draw_* / glow calls on the same
-## canvas item inside the pair (they would land before the batch).
-static func begin() -> void:
+## Shapes still paint in call order; do not mix in draw_* / glow / cached calls on the
+## same canvas item inside the pair (they would land before the batch). begin() and
+## end() must be paired on the same canvas item in the same _draw: a mismatch is an
+## error (and the stale batch is dropped) instead of leaking shapes into the next
+## painter. Prefer `cached` for anything whose look repeats (see below).
+static func begin(ci: CanvasItem = null) -> void:
+	if _hold:
+		push_error("HdDraw.begin(): the previous begin() was never ended (%s); its shapes are dropped" % [_hold_ci])
+		_reset()
 	_hold = true
+	_hold_ci = ci
+	_hold_frame = Engine.get_frames_drawn()
 
 
 static func end(ci: CanvasItem) -> void:
+	if not _hold:
+		push_error("HdDraw.end() without begin()")
+	elif _hold_ci != null and _hold_ci != ci:
+		push_error("HdDraw.end(): begin() was on %s, end() on %s" % [_hold_ci, ci])
+	elif _hold_frame != Engine.get_frames_drawn():
+		push_error("HdDraw.end(): begin() was in an earlier frame")
 	_hold = false
+	_hold_ci = null
 	_emit(ci)
+
+
+static func _reset() -> void:
+	_hold = false
+	_hold_ci = null
+	_mp = PackedVector2Array()
+	_mc = PackedColorArray()
+	_mi = PackedInt32Array()
+
+
+# --- cached shapes -------------------------------------------------------------------------
+# Building feathered polygons in GDScript costs 20-200 us per shape stack; a painter that
+# redraws every frame (shots, sparks, explosions, auras, the HUD) must not rebuild what
+# it drew before. `cached` builds the shapes ONCE per key into an ArrayMesh (vertex
+# colours, the same feathered AA) and then draws that mesh with a transform: about 2 us
+# and one draw command per call. Animate by quantising time into frames and putting the
+# frame index in the key (tools/hd/hd_bench.gd measures it).
+
+static var _meshes := {}
+## Safety valve: the cache is cleared when it grows past this many meshes (a key that
+## carries a float by mistake would otherwise grow it for ever).
+const MESH_CACHE_MAX := 6000
+
+
+## Draws the shapes that `painter.call()` makes (HdDraw shape calls with a null canvas
+## item; no draw_*, glow or cached inside) as one cached mesh at `xform`.
+##   HdDraw.cached(self, ["tap", ramp_id, frame], _paint_tap.bind(frame), Transform2D(0, Vector2(dir, 1), 0, Vector2.ZERO))
+static func cached(ci: CanvasItem, key, painter: Callable, xform := Transform2D.IDENTITY, modulate := Color.WHITE) -> void:
+	if _hold:
+		push_error("HdDraw.cached() inside begin()/end()")
+		return
+	var m: ArrayMesh = _meshes.get(key)
+	if m == null:
+		m = bake_mesh(painter)
+		if _meshes.size() >= MESH_CACHE_MAX:
+			_meshes.clear()
+		_meshes[key] = m
+	if m.get_surface_count() > 0:
+		ci.draw_mesh(m, null, xform, modulate)
+
+
+## Builds an ArrayMesh from the HdDraw shapes `painter.call()` makes (no canvas item:
+## shape calls receive null and only append to the mesh).
+static func bake_mesh(painter: Callable) -> ArrayMesh:
+	var t0 := Time.get_ticks_usec()
+	var saved := [_mp, _mc, _mi, _hold, _hold_ci, _hold_frame]
+	_mp = PackedVector2Array()
+	_mc = PackedColorArray()
+	_mi = PackedInt32Array()
+	_hold = true
+	_hold_ci = null
+	painter.call()
+	var m := ArrayMesh.new()
+	if not _mi.is_empty():
+		var arr := []
+		arr.resize(Mesh.ARRAY_MAX)
+		arr[Mesh.ARRAY_VERTEX] = _mp
+		arr[Mesh.ARRAY_COLOR] = _mc
+		arr[Mesh.ARRAY_INDEX] = _mi
+		m.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arr)
+	_mp = saved[0]
+	_mc = saved[1]
+	_mi = saved[2]
+	_hold = saved[3]
+	_hold_ci = saved[4]
+	_hold_frame = saved[5]
+	bake_usec += Time.get_ticks_usec() - t0
+	return m
+
+
+## Total microseconds spent baking cached meshes (tools/hd/hd_bench.gd reports it).
+static var bake_usec := 0
+
+
+static func cache_size() -> int:
+	return _meshes.size()
 
 
 ## A plain filled rect (no feather: for axis-aligned edges inside a batch).
@@ -258,8 +359,8 @@ static func _capsule_pts(a: Vector2, b: Vector2, r: float) -> PackedVector2Array
 
 
 ## Filled polygon with anti-aliased edges.
-static func poly(ci: CanvasItem, pts: PackedVector2Array, col: Color) -> void:
-	_fill(pts, col)
+static func poly(ci: CanvasItem, pts: PackedVector2Array, col: Color, feather := AA) -> void:
+	_fill(pts, col, feather)
 	_emit(ci)
 
 
@@ -273,9 +374,9 @@ static func poly_o(ci: CanvasItem, pts: PackedVector2Array, fill: Color, ink := 
 	_emit(ci)
 
 
-static func disc(ci: CanvasItem, pos: Vector2, r: float, col: Color) -> void:
+static func disc(ci: CanvasItem, pos: Vector2, r: float, col: Color, feather := AA) -> void:
 	if r > 0.0:
-		_fill(_circle_pts(pos, r), col)
+		_fill(_circle_pts(pos, r), col, feather)
 		_emit(ci)
 
 
@@ -371,21 +472,69 @@ static func star(ci: CanvasItem, pos: Vector2, r: float, w: float, col: Color, a
 
 
 ## Ribbon through `pts` (oldest first) whose half-width grows from 0 to `w` / 2 at the
-## newest point; fades with `col` alpha. Trails behind moving shots and blades.
-static func trail(ci: CanvasItem, pts: PackedVector2Array, w: float, col: Color) -> void:
+## newest point and whose alpha fades from 0 at the tail to `col` at the head (feathered
+## sides): trails behind shots, blades and particles.
+static func trail(ci: CanvasItem, pts: PackedVector2Array, w: float, col: Color, feather := AA * 3.0) -> void:
 	var n := pts.size()
-	if n < 2:
+	if n < 2 or col.a <= 0.0:
 		return
-	var left := PackedVector2Array()
-	var right := PackedVector2Array()
+	var base := _mp.size()
 	for i in n:
 		var a := pts[maxi(i - 1, 0)]
 		var b := pts[mini(i + 1, n - 1)]
 		var d := (b - a).normalized()
 		var k := float(i) / float(n - 1)
-		var off := Vector2(-d.y, d.x) * w * 0.5 * k
-		left.append(pts[i] + off)
-		right.append(pts[i] - off)
-	right.reverse()
-	left.append_array(right)
-	poly(ci, left, col)
+		var nrm := Vector2(-d.y, d.x)
+		var half := w * 0.5 * sqrt(k)
+		var c := Color(col, col.a * k * k)
+		var clear := Color(col, 0.0)
+		# outer-left, left, right, outer-right
+		_mp.append_array([pts[i] + nrm * (half + feather), pts[i] + nrm * half, pts[i] - nrm * half, pts[i] - nrm * (half + feather)])
+		_mc.append_array([clear, c, c, clear])
+	for i in n - 1:
+		var a := base + i * 4
+		var b := a + 4
+		for k in 3:
+			_mi.append_array([a + k, b + k, b + k + 1, a + k, b + k + 1, a + k + 1])
+	_emit(ci)
+
+
+# --- energy (HD_WORLD.md §2.6: energy has NO ink) ------------------------------------------
+
+## Layered energy body from one silhouette `pts` around `centre`: a soft haze of ramp[1]
+## (wide feather, no hard edge), the body in ramp[1], a lit inner layer of ramp[2] shifted toward the
+## light, and a white-hot heart of ramp[3] that bleeds into ramp[2] (soft edge). The
+## inner layers are the silhouette scaled toward `heart` (default: the centre pushed
+## toward the shot's nose, +x). `size` is the silhouette's radius, for feathers.
+static func energy(ci: CanvasItem, pts: PackedVector2Array, ramp: Array, size: float,
+		heart := Vector2.INF, haze := 0.55) -> void:
+	var c := Vector2.ZERO
+	for p in pts:
+		c += p
+	c /= maxf(pts.size(), 1)
+	var h := heart if heart != Vector2.INF else c + Vector2(size * 0.25, 0)
+	if haze > 0.0:
+		# Soft light around the body: mid tone, fading out over half the size (never a
+		# dark rim: that would read as ink).
+		_fill(_scaled(pts, c, 0.92), Color(ramp[1], haze * 0.6), size * 0.55)
+	_fill(pts, ramp[1], AA * 2.0)
+	_fill(_scaled(pts, h + HdStyle.LIGHT * size * 0.08, 0.68), ramp[2], size * 0.12)
+	_fill(_scaled(pts, h + HdStyle.LIGHT * size * 0.05, 0.36), ramp[3], size * 0.14)
+	_emit(ci)
+
+
+static func _scaled(pts: PackedVector2Array, about: Vector2, k: float) -> PackedVector2Array:
+	var out := PackedVector2Array()
+	out.resize(pts.size())
+	for i in pts.size():
+		out[i] = about + (pts[i] - about) * k
+	return out
+
+
+## Regular n-gon (hexagon by default: the buster family's facet shape), stretched by
+## `stretch` (x, y) and turned by `angle`.
+static func ngon(pos: Vector2, r: float, n := 6, angle := 0.0, stretch := Vector2.ONE) -> PackedVector2Array:
+	var out := PackedVector2Array()
+	for i in n:
+		out.append(pos + (Vector2.from_angle(angle + i * TAU / n) * r) * stretch)
+	return out

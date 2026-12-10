@@ -31,6 +31,7 @@ static func get_tex(path: String) -> Texture2D:
 		out = CanvasTexture.new()
 		out.diffuse_texture = load(path)
 		out.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS
+		out.set_meta(&"hd_atlas", true)
 	_cache[path] = out
 	return out
 
@@ -48,6 +49,7 @@ static func cell_src(col: int, row: int, cell := CELL) -> Rect2:
 	return Rect2(col * stride + PAD, row * stride + PAD, cell, cell)
 
 
-## True for a texture this kit made (an HD atlas): level.gd picks the cell grid by it.
+## True for a texture this kit made (an HD atlas, tagged "hd_atlas" by get_tex): level.gd
+## picks the padded cell grid by it. A CanvasTexture made anywhere else is NOT HD.
 static func is_hd(tex: Texture2D) -> bool:
-	return tex is CanvasTexture
+	return tex != null and tex.has_meta(&"hd_atlas")
