@@ -260,6 +260,11 @@ const CLEAR_OVER := 0.3
 const MAX_CLEAR_TURN := 90
 const MIN_FOLD := 0.3
 const FOLD_STEP := 0.05
+## Share of each idle frame's own floor correction kept on top of the frames' mean (see
+## settle()).
+const IDLE_HOLD := 0.6
+## World units a standing foot may stay above the floor before the frame comes down.
+const REACH_EPS := 0.1
 
 
 ## The joints of every frame put on the floor (phase 17 polish; the shared poses were
@@ -270,9 +275,10 @@ const FOLD_STEP := 0.05
 ##   drawn texel of that leg (boot or thigh: a kneeling knee) is on the floor line; the
 ##   drawn boot turns with the shin (no ankle joint), so where it touches depends on
 ##   the pose and the armor;
-##   the idle frames (the drawing's breathing) move each foot by one shared amount, the
-##   mean of what each frame needs, so the feet stay put while the body breathes (the
-##   drawn boot's lowest point still moves a little with the shin);
+##   in the idle frames (the drawing's breathing moves the whole figure, feet too) each
+##   foot moves by the mean of what the frames need plus IDLE_HOLD of the frame's own
+##   difference from it: the soles stay within about a pixel of the floor while the
+##   ankle (which the recoveries step from) keeps to one height within a few tenths;
 ##   a lying or sitting frame (REST_ANIMS with no standing foot) moves as a whole until
 ##   its lowest body part rests on the floor;
 ##   in a frame on the floor, an accessory that reaches below it clears it: a swinging
@@ -284,19 +290,23 @@ func settle(v: String, joints: Array, frames: Array, idle_frames: Array, ground:
 	# One shift per foot over the idle frames (pose units, + down).
 	var idle_shift := {}
 	for side in ["n", "f"]:
+		var need := {}
 		var sum := 0.0
 		for fi in idle_frames:
 			var probe: Dictionary = (joints[fi] as Dictionary).duplicate()
 			var was: float = (probe[side + "_ankle"] as Vector2).y
 			_stand(v, probe, side)
-			sum += (probe[side + "_ankle"] as Vector2).y - was
-		idle_shift[side] = sum / maxf(1.0, idle_frames.size())
+			need[fi] = (probe[side + "_ankle"] as Vector2).y - was
+			sum += need[fi]
+		var mean := sum / maxf(1.0, idle_frames.size())
+		for fi in idle_frames:
+			idle_shift[[side, fi]] = mean + (need[fi] - mean) * IDLE_HOLD
 	var out := []
 	for fi in joints.size():
 		var j: Dictionary = joints[fi].duplicate()
 		if ground[fi] and fi in idle_frames:
 			for side in ["n", "f"]:
-				_reach(j, side, (j[side + "_ankle"] as Vector2) + Vector2(0.0, idle_shift[side]))
+				_reach(j, side, (j[side + "_ankle"] as Vector2) + Vector2(0.0, idle_shift[[side, fi]]))
 			_clear_floor(v, j)
 		elif ground[fi]:
 			var pose: Dictionary = frames[fi]
@@ -313,6 +323,19 @@ func settle(v: String, joints: Array, frames: Array, idle_frames: Array, ground:
 				# comes up out of it.
 				if planted.has(side) or lowest_of(v, j, [side + "_thigh", side + "_boot"]) > SOLE_SINK:
 					_stand(v, j, side)
+			# A standing leg too short for the pose's hip (the run's pelvis bob) leaves its
+			# foot in the air: the whole frame comes down onto it, the legs stand again.
+			var short := 0.0
+			for side in planted:
+				short = maxf(short, SOLE_SINK - lowest_of(v, j, [side + "_thigh", side + "_boot"]))
+			if short > REACH_EPS:
+				var shift := Vector2(0.0, short * pose_scale())
+				for key in j:
+					if typeof(j[key]) == TYPE_VECTOR2 and key != "up":
+						j[key] = (j[key] as Vector2) + shift
+				for side in ["n", "f"]:
+					if planted.has(side) or lowest_of(v, j, [side + "_thigh", side + "_boot"]) > SOLE_SINK:
+						_stand(v, j, side)
 			_clear_floor(v, j, not (rest[fi] and planted.is_empty()))
 		out.append(j)
 	return out
@@ -413,6 +436,33 @@ func _stand(v: String, j: Dictionary, side: String) -> void:
 		if bend == 0.0:
 			bend = 1.0
 		_reach(j, side, ankle - Vector2(0.0, delta * s), bend, a, b)
+	# Where moving the ankle straight up turns the boot's toe or heel further down (a
+	# knee bending under a high hip), look round it: the nearest ankle place, up to
+	# 3 units off, that puts the leg's lowest point on the floor.
+	var low_now := lowest_of(v, j, parts)
+	if not is_finite(low_now) or absf(low_now - SOLE_SINK) < REACH_EPS:
+		return
+	var start: Dictionary = j.duplicate()
+	var ankle0: Vector2 = start[side + "_ankle"]
+	var knee0: Vector2 = start[side + "_knee"]
+	var bend0 := signf((ankle0 - hip).cross(knee0 - hip))
+	if bend0 == 0.0:
+		bend0 = 1.0
+	var best := [absf(low_now - SOLE_SINK) * 10.0, Vector2.ZERO]
+	for ix in range(-12, 13):
+		for iy in range(-30, 11):
+			var off := Vector2(ix * 0.25, iy * 0.1)
+			var cost := off.length() * 0.1
+			if cost >= best[0]:
+				continue
+			var t: Dictionary = start.duplicate()
+			_reach(t, side, ankle0 + off * s, bend0, a, b)
+			cost += absf(lowest_of(v, t, parts) - SOLE_SINK) * 10.0
+			if cost < best[0]:
+				best = [cost, off]
+	for key in start:
+		j[key] = start[key]
+	_reach(j, side, ankle0 + (best[1] as Vector2) * s, bend0, a, b)
 
 
 ## Two-bone IK for one leg: the ankle onto `target` (pose units) from the hip, the knee

@@ -248,7 +248,31 @@ func _export_variant(model, v: String, frames: Array, anims: Dictionary) -> Dict
 		parts.append(part)
 		if e.name == "head":
 			var face_at: Vector2i = at + (face.position - e.cell.position)
-			head = {"rect": [face_at.x, face_at.y, face.size.x, face.size.y]}
+			var used: Rect2i = (e.img as Image).get_used_rect()
+			var full_at: Vector2i = at + (used.position - e.cell.position)
+			head = {"rect": [face_at.x, face_at.y, face.size.x, face.size.y],
+					"full_rect": [full_at.x, full_at.y, used.size.x, used.size.y]}
+	# Pieces worn on the head that are parts of their own (Ranger's antenna): where each
+	# sits at rest from full_rect's corner (atlas texels, both drawn on the same canvas),
+	# and the box of the head with all of them ("full_box", from the same corner).
+	if not head.is_empty():
+		var head_used: Rect2i = Rect2i()
+		for e in kept:
+			if e.name == "head":
+				head_used = (e.img as Image).get_used_rect()
+		var extras := []
+		var full_box := Rect2i(Vector2i.ZERO, head_used.size)
+		for i in kept.size():
+			var e: Dictionary = kept[i]
+			if e.weapon or not accessories.has(e.name) or String(accessories[e.name].get("attach", "")) != "head":
+				continue
+			var used: Rect2i = (e.img as Image).get_used_rect()
+			var off: Vector2i = used.position - head_used.position
+			var src: Vector2i = packed.at[i] + (used.position - e.cell.position)
+			extras.append({"part": e.name, "rect": [src.x, src.y, used.size.x, used.size.y], "at": [off.x, off.y]})
+			full_box = full_box.merge(Rect2i(off, used.size))
+		head["full_extras"] = extras
+		head["full_box"] = [full_box.position.x, full_box.position.y, full_box.size.x, full_box.size.y]
 	# Weapon arm at aim angle 0 (art texels from the shoulder -> world units).
 	var names := {}
 	for e in kept:

@@ -108,8 +108,8 @@
    "layer": "head",
    "attach": "head",
    "hinge": [
-    101.22,
-    74.5
+    105.64,
+    77.98
    ],
    "move": "flow",
    "amount": -0.12
