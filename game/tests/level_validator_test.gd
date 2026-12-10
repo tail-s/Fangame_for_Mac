@@ -32,7 +32,7 @@ const MapFormat = preload("res://scripts/level/map_format.gd")
 const ArmorData = preload("res://scripts/armor/armor_data.gd")
 const Walker = preload("res://scripts/enemies/walker.gd")
 const DIR := "res://tests/level_fixtures/"
-const EXPECTED_CHECKS := 110
+const EXPECTED_CHECKS := 136
 
 var _pass := 0
 var _fail := 0
@@ -59,6 +59,9 @@ func _run_all() -> void:
 	test_shortcuts()
 	test_lint()
 	test_reach_limits()
+	test_boost_core()
+	test_gap_limits()
+	test_strike_lanes()
 	test_new_syntax()
 	test_configurations()
 	test_lift_is_optional()
@@ -150,6 +153,18 @@ func test_metrics_file() -> void:
 	var lg: Dictionary = metrics.tables.lowg_jump_px
 	_check(absf(float(wj["1"]) - 79.1) < 1.0 and absf(float(wj["4"]) - 104.2) < 1.0 and absf(float(lg["4"]) - 95.9) < 1.0,
 			"zone jump tables are keyed by the real depth (water d1 %s, d4 %s; low gravity d4 %s; bible 79.1 / 104.2 / 95.9)" % [wj["1"], wj["4"], lg["4"]])
+	# measure_metrics.gd's gap stages: "ceilN" has exactly N rows of air over the walk row
+	# (review round 3: the old construction left N + 1).
+	const Measure = preload("res://tools/levels/measure_metrics.gd")
+	var rows_ok := true
+	for n in [3, 4, 5]:
+		var rows: Array = Measure.gap_rows(n, 4, "pit")
+		var air := 0
+		for y in 14:
+			if rows[y][30] == ".":
+				air += 1
+		rows_ok = rows_ok and air == n and rows[13][30] == "." and rows[14][30] == "#" and rows[14][21] == "."
+	_check(rows_ok, "measure_metrics.gd gap stages: ceil3 / ceil4 / ceil5 have 3 / 4 / 5 rows of air, a pit goes through the floor")
 	_check(int(metrics.limits.lift_fall_through_max_tiles) == 2 and bool(metrics.measured.brave_dive_descends_lift),
 			"measured: a falling body passes lift columns of up to %d tiles; Brave Dive reaches the floor under a 30-tile updraft (%s)" % [int(metrics.limits.lift_fall_through_max_tiles), str(metrics.measured.brave_dive_descends_lift)])
 
@@ -277,6 +292,143 @@ func test_reach_limits() -> void:
 	var res: Dictionary = b.solve(cfg, {}, [b.start], {})
 	var goal: Array = b.target_cells("goal", b.planner_for({}).lay)
 	_check(b._touched_any(res, goal), "too_high: Boost flight (adversary) does reach it")
+
+
+## A gap map for the BASIC_MAX / BASIC_MIN limit tests: walk row 11, floor rows 12-15,
+## `air` rows of air above the walk row (0: 10 rows), the gap from column 20: a '^' strip
+## ("spike") or a kill zone through the floor ("kz"). `odd` moves the left wall one column
+## (the take-off segment's length changes parity), `mirror` flips the map, `enemy` puts a
+## turret 6 cells before the gap (a tag-strike source). With `goal` a G beyond the gap (check
+## 1), else a capsule behind `keys` (checks 2-3).
+static func gap_map(kind: String, air: int, gap: int, odd: bool, mirror: bool, enemy: bool, goal: bool, keys := "ECHO_HOVER|IX_BRAVE|IX_BOOST|IX_ULT") -> String:
+	var W := 80
+	var rows := []
+	for y in 16:
+		if y < 2 or y >= 12 or (air > 0 and y < 12 - air):
+			rows.append("#".repeat(W))
+		else:
+			var l := 3 if odd else 2
+			rows.append("#".repeat(l) + ".".repeat(W - l - 2) + "##")
+	var r: String = rows[11]
+	r = r.substr(0, 5) + "P" + r.substr(6)
+	if enemy:
+		r = r.substr(0, 14) + "t" + r.substr(15)
+	r = r.substr(0, 20 + gap + 3) + ("G" if goal else "1") + r.substr(20 + gap + 4)
+	rows[11] = r
+	if kind == "spike":
+		rows[11] = rows[11].substr(0, 20) + "^".repeat(gap) + rows[11].substr(20 + gap)
+	else:
+		for yy in range(12, 16):
+			rows[yy] = rows[yy].substr(0, 20) + "*".repeat(gap) + rows[yy].substr(20 + gap)
+	if mirror:
+		for i in rows.size():
+			var src: String = rows[i]
+			var o := ""
+			for k in src.length():
+				o += src[src.length() - 1 - k]
+			rows[i] = o
+	var head := "; @format 2\n"
+	if not goal:
+		head += "; @route r 1 keys=%s type=A hidden=open\n" % keys
+	return head + "\n".join(rows)
+
+
+## BASIC_MAX (the adversary of check 3) crosses at least what the real player.gd crosses
+## (tools/level_metrics.json tables.gaps, measured edge-perfect with every release frame)
+## in every geometry, whatever the parity of the take-off segment and mirrored (review
+## round 3: a pruned source cell cost one tile on even segments). BASIC_MIN (check 1) never
+## promises more than IX crosses holding jump, and skims a spike strip (lethal only in its
+## bottom 8 px) so 3 spikes under a 3-row ceiling stay a legal required gap.
+func test_gap_limits() -> void:
+	var g: Dictionary = metrics.tables.gaps
+	var cases := [["spike", 3, false, "ceil3"], ["spike", 4, false, "ceil4"], ["spike", 5, false, "ceil5"],
+			["kz", 0, false, "pit_open"], ["kz", 3, false, "pit_ceil3"], ["kz", 4, false, "pit_ceil4"], ["kz", 5, false, "pit_ceil5"],
+			["kz", 3, true, "pit_ceil3_sable_tag_strike"], ["kz", 4, true, "pit_ceil4_sable_tag_strike"]]
+	for c in cases:
+		var real := 0
+		if c[2]:
+			real = int(g[c[3]][1])
+		else:
+			real = maxi(int(g[c[3] + "_ix_dash"][1]), int(g[c[3] + "_sable_dash"][1]))
+		var bad := []
+		for v in [[false, false], [true, false], [false, true], [true, true]]:
+			var ck = _checks_text(gap_map(c[0], c[1], real, v[0], v[1], c[2], false))
+			ck.check_required()
+			ck.check_routes()
+			if not _any(_results(ck, 3), "fail"):
+				bad.append(("odd" if v[0] else "even") + ("/mirrored" if v[1] else ""))
+		_check(bad.is_empty(), "BASIC_MAX crosses the real %s limit %d (%s %d rows%s) in every parity and mirrored (misses: %s)" % [c[3], real, c[0], c[1], ", tag strike armed" if c[2] else "", str(bad)])
+	for c in [["spike", 3, "ceil3"], ["spike", 4, "ceil4"], ["kz", 0, "pit_open"], ["kz", 3, "pit_ceil3"]]:
+		var hold := int(g[c[2] + "_ix_dash"][0])
+		var ck = _checks_text(gap_map(c[0], c[1], hold + 1, false, false, false, true))
+		ck.check_required()
+		_check(_any(_results(ck, 1), "fail"), "BASIC_MIN does not cross %d (%s %d rows; real IX holding jump: %d)" % [hold + 1, c[0], c[1], hold])
+	var sk = _checks_text(gap_map("spike", 3, 3, false, false, false, true))
+	sk.check_required()
+	_check(_all(_results(sk, 1), "pass"), "BASIC_MIN skims 3 floor spikes under a 3-row ceiling (bible: required gap 3 or less; the strip is the cell's bottom 8 px)")
+
+
+## BASIC_MIN + IX_BOOST (check 2) counts flight once (rising, or pressed under a ceiling),
+## never adds Drive to a flight arc (Drive needs core 100, flight burns it) and has the full
+## core only on a launch from a safe floor. Real Boost IX touches the side of a slab 8 tiles
+## up only to about 49 tiles out (review round 3, scratch myboost.gd).
+func test_boost_core() -> void:
+	var far = _checks("boost_far.txt")
+	far.check_required()
+	far.check_routes()
+	_check(_any(_results(far, 2), "fail"), "boost_far: BASIC_MIN + IX_BOOST does not reach a slab 60 tiles out (%s)" % _results(far, 2).map(func(r): return r.msg))
+	var mid = _checks("boost_mid.txt")
+	mid.check_required()
+	mid.check_routes()
+	_check(_all(_results(mid, 2), "pass"), "boost_mid: BASIC_MIN + IX_BOOST reaches the slab 40 tiles out (%s)" % _results(mid, 2).map(func(r): return r.msg))
+	var pr: Dictionary = Config.min_with(["IX_BOOST"]).profile(metrics)
+	_check(pr.hold == 0.0 and pr.bonus == float(metrics.abilities.air_dash_px.boost) and pr.flight_s > 0.0 and pr.special_px == float(metrics.abilities.drive_px),
+			"BASIC_MIN + IX_BOOST: no extra hold, air dash as bonus, flight time and Drive kept apart (hold %.2f, bonus %.1f, flight %.3f s, special %.1f)" % [pr.hold, pr.bonus, pr.flight_s, pr.special_px])
+	# The same map with the take-off floor made of crumble over a kill zone: no safe floor,
+	# no full core, no flight.
+	var txt := FileAccess.get_file_as_string(DIR + "boost_mid.txt")
+	var lines := txt.split("\n")
+	for i in lines.size():
+		if lines[i].contains("P"):
+			lines[i + 1] = lines[i + 1].substr(0, 3) + "c".repeat(17) + lines[i + 1].substr(20)
+			for k in range(2, 5):
+				lines[i + k] = lines[i + k].substr(0, 3) + "*".repeat(17) + lines[i + k].substr(20)
+			break
+	var ck = _checks_text("\n".join(lines))
+	ck.check_required()
+	ck.check_routes()
+	_check(_any(_results(ck, 2), "fail"), "boost_mid from a crumble floor: no 2.5 s of safe standing, so no full core and no flight (%s)" % str(_statuses(_results(ck, 2))))
+
+
+## Tag-strike arming (BIBLE 4.3 PARTY) by lanes, not just by enemy / emitter cells: a laser
+## lane over a take-off 15 tiles from its emitter, and a turret's shot lane (line of sight
+## within the shot's range), arm the strike there, so check 3 and the check 8 lint fail.
+func test_strike_lanes() -> void:
+	var ck = _checks("lane_strike.txt")
+	ck.check_required()
+	ck.check_routes()
+	ck.check_metrics()
+	_check(_any(_results(ck, 3), "fail"), "lane_strike: a SABLE parry of the beam lane arms the strike over the gap (check 3 %s)" % str(_statuses(_results(ck, 3))))
+	var lint := _results(ck, 8, "strike")
+	_check(_any(lint, "fail") and lint[0].msg.contains("beam lane of the emitter (3,10)"), "lane_strike: check 8(f) names the beam lane (%s)" % lint.map(func(r): return r.msg.substr(0, 90)))
+	var txt := FileAccess.get_file_as_string(DIR + "lane_strike.txt")
+	var rows := txt.split("\n")
+	for i in rows.size():
+		if not rows[i].begins_with(";"):
+			rows[i] = rows[i].replace("R", "#")
+	var plain = _checks_text("\n".join(rows))
+	plain.check_required()
+	plain.check_routes()
+	plain.check_metrics()
+	_check(_all(_results(plain, 3), "pass") and _all(_results(plain, 8, "strike"), "pass"), "lane_strike without the emitter: nothing arms the strike, the 9-wide band holds (%s, %s)" % [str(_statuses(_results(plain, 3))), str(_statuses(_results(plain, 8, "strike")))])
+	for i in rows.size():
+		if rows[i].begins_with("##...P"):
+			rows[i] = "##.t" + rows[i].substr(4)
+	var tur = _checks_text("\n".join(rows))
+	tur.check_required()
+	tur.check_routes()
+	var pl = tur.planner_for({})
+	_check(pl.lane_cells.has(Vector2i(18, 11)) and _any(_results(tur, 3), "fail"), "a turret 15 tiles from the take-off: its shot lane reaches it, the strike is armed (check 3 %s)" % str(_statuses(_results(tur, 3))))
 
 
 func test_new_syntax() -> void:
@@ -492,10 +644,20 @@ func test_route_lints() -> void:
 	var tc = _checks("two_roads_cp.txt")
 	tc.check_required()
 	tc.check_rhythm()
-	_check(_all(_results(tc, 9, "every road"), "pass") and _all(_results(tc, 9, "checkpoint gaps"), "pass"), "two_roads_cp: each road with its own checkpoint passes (%s)" % _results(tc, 9, "checkpoint gaps").map(func(r): return r.msg.left(160)))
-	var hop := {"kind": "jump", "from": Vector2i(10, 10), "to": Vector2i(16, 10), "apex": 60, "node_kind": "stand"}
-	_check(Checks.step_box(hop).intersects(Checks.checkpoint_area(Vector2i(13, 10))) and not Checks.step_box(hop).intersects(Checks.checkpoint_area(Vector2i(13, 14))),
-			"a hop over a checkpoint's floor passes it (swept body box over its 16 x 40 area); one in a pit below does not")
+	_check(_all(_results(tc, 9, "every road"), "pass") and _all(_results(tc, 9, "checkpoint gaps"), "pass"), "two_roads_cp: each road with its own checkpoint passes (%s)" % str(_results(tc, 9).map(func(r): return r.status + " " + r.msg.left(160))))
+	# A checkpoint the route flies over is no rest (review round 3): the dip fixture.
+	var dip = _checks("cp_dip.txt")
+	dip.check_required()
+	dip.check_rhythm()
+	_check(dip.report.required.BEFORE.checkpoints.is_empty(), "cp_dip: check 1 lists no checkpoint passed (the route dash-jumps the dip) (%s)" % str(dip.report.required.BEFORE.checkpoints))
+	_check(_any(_results(dip, 9, "route passes its checkpoints"), "fail") and _any(_results(dip, 9, "checkpoint gaps"), "fail") and _any(_results(dip, 9, "every road"), "fail"),
+			"cp_dip: check 9 fails the flown-over checkpoint, the 73-cell gap and the road without a checkpoint (%s)" % str(_results(dip, 9).filter(func(r): return r.status == "fail").map(func(r): return r.msg.left(120))))
+	var pl = dip.planner_for({})
+	var walk := [{"kind": "walk", "from": Vector2i(39, 17), "to": Vector2i(40, 17)}]
+	var hop := [{"kind": "jump", "from": Vector2i(36, 13), "to": Vector2i(45, 13), "apex": 40}]
+	_check(dip.route_cp_events(walk, pl).passed.size() == 1 and dip.route_cp_events(hop, pl).passed.is_empty() and dip.route_cp_events(hop, pl).jumped.size() == 1,
+			"a walk onto a checkpoint passes it; a jump across its column without touching its body slots flies over it")
+	_check(Checks.cp_slots(Vector2i(13, 10)) == [Vector2i(13, 10), Vector2i(13, 9), Vector2i(13, 8)], "a checkpoint's body slots: its column, feet rows c.y-2 .. c.y (the 16 x 40 area)")
 
 
 ## Report text: a walking leak names its walk; lint cells use the one (x,y) format; the roof

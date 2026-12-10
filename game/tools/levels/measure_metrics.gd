@@ -224,29 +224,57 @@ func m_kick() -> void:
 	out.measured["kick_rise_px"] = snappedf(kick_y - top, 0.01)
 
 
-## Widest spike gap crossed (same-height lips) under a ceiling `ceil` tiles above the
-## floor (0 = open air), trying every jump-release frame. Returns [holding, any release].
-func gap_under(ceil: int, chars: Array, armor: String, kind: String) -> Array:
+## Rows of a gap stage: walk row 13, floor rows 14-15, `air` rows of air above the walk
+## row (rows 14 - air .. 13; 0 = open: 12 rows), side walls. `floor_kind` "spike": a '^'
+## strip in the walk row over a flat floor (same-height lips); "pit": a hole through the
+## floor rows (bottomless, the kill-zone analogue). The gap starts at column 20. Static so
+## the validator test can check that a "ceilN" stage has N rows of air.
+static func gap_rows(air: int, gap: int, floor_kind := "spike") -> Array:
+	var rows := []
+	for y in 14:
+		var solid_above := y < 2 or (air > 0 and y < 14 - air)
+		rows.append("#".repeat(70) if solid_above else "#" + ".".repeat(68) + "#")
+	rows.append("#".repeat(70))
+	rows.append("#".repeat(70))
+	if floor_kind == "spike":
+		var walk: String = rows[13]
+		rows[13] = walk.substr(0, 20) + "^".repeat(gap) + walk.substr(20 + gap)
+	else:
+		for yy in [14, 15]:
+			var r: String = rows[yy]
+			rows[yy] = r.substr(0, 20) + ".".repeat(gap) + r.substr(20 + gap)
+	return rows
+
+
+## Widest gap crossed (same-height lips) with `air` rows of air above the walk row (0 =
+## open air), trying every jump-release frame and every take-off point 1 px apart from 6 px
+## past the edge back (the real body decides which ones survive the spikes or stay on the
+## lip); kinds with "strike" also try the frame of the tag. Returns [holding jump, any
+## release].
+func gap_under(air: int, chars: Array, armor: String, kind: String, floor_kind := "spike") -> Array:
 	var best_hold := 0
 	var best_any := 0
+	# Take-off points (centre x relative to the edge), 1 px apart, edge-perfect first.
+	var offs: Array = []
+	for k in 19:
+		offs.append(6.0 - k)
+	offs.append_array([-15.0, -18.0])
+	var tag_frames: Array = [0, 4, 8, 12, 16, 20] if kind.contains("strike") else [0]
 	for gap in range(2, 26):
 		var ok_hold := false
 		var ok_any := false
 		for rel in ([999] + range(2, 24)):
-			var rows := []
-			for y in 14:
-				var solid_above := ceil > 0 and y < 13 - ceil
-				rows.append("#".repeat(70) if solid_above else "#" + ".".repeat(68) + "#")
-			var walk: String = rows[13]
-			rows[13] = walk.substr(0, 20) + "^".repeat(gap) + walk.substr(20 + gap)
-			rows.append("#".repeat(70))
-			rows.append("#".repeat(70))
-			var lv = stage(rows)
-			var p = await player(lv, Vector2i(6, 13), chars, armor)
-			if await _cross(p, kind, rel, (20 + gap) * T):
-				ok_any = true
-				if rel == 999:
-					ok_hold = true
+			for off in offs:
+				for tf in tag_frames:
+					var lv = stage(gap_rows(air, gap, floor_kind))
+					var p = await player(lv, Vector2i(6, 13), chars, armor)
+					if await _cross(p, kind, rel, (20 + gap) * T, 20 * T + off, tf):
+						ok_any = true
+						if rel == 999:
+							ok_hold = true
+						break
+				if ok_any:
+					break
 			if ok_hold or (ok_any and rel != 999):
 				break
 		if ok_hold:
@@ -258,25 +286,22 @@ func gap_under(ceil: int, chars: Array, armor: String, kind: String) -> Array:
 	return [best_hold, best_any]
 
 
-## One crossing attempt to the right from the lip at x = 320: walk or dash to the edge,
-## jump (released after `release` frames), then the kind's extras at the apex: hover,
-## tag (strike armed by a registered hit when the kind says "strike"), air dash.
-func _cross(p, kind: String, release: int, land_x: float) -> bool:
-	var edge := 20 * T
+## One crossing attempt to the right: walk or dash to the take-off point `take_x` (the jump
+## is pressed on the frame the centre would pass it), jump (released after `release`
+## frames), then the kind's extras: hover, tag (strike armed by a registered hit when the
+## kind says "strike"), air dash, at the apex or, for the first one, at jump frame
+## `extra_at` when it is not 0.
+func _cross(p, kind: String, release: int, land_x: float, take_x: float, extra_at := 0) -> bool:
 	var dash := kind.contains("dash")
 	p.in_dir = 1
 	var guard := 0
-	# Take off before the hurtbox (8 px wide) reaches the spike strip (2 px inset):
-	# centre x < edge - 2.
-	var step := 4.6 if dash else 1.7
-	while p.position.x < edge - (74.0 if dash else 2.5 + step) and guard < 300:
+	while p.position.x < take_x - (60.0 if dash else 24.0) and guard < 400:
 		await physics_frame
 		guard += 1
-	if dash:
-		p.in_dash = true
-		while p.position.x < edge - 2.5 - step and p.is_on_floor() and guard < 400:
-			await physics_frame
-			guard += 1
+	p.in_dash = dash
+	while p.position.x + p.velocity.x / 60.0 < take_x and p.is_on_floor() and guard < 500:
+		await physics_frame
+		guard += 1
 	p.in_jump = true
 	var f := 0
 	var stage_i := 0   # 0 rising, then the extras in order
@@ -295,7 +320,8 @@ func _cross(p, kind: String, release: int, land_x: float) -> bool:
 		if f == release:
 			p.in_jump = false
 		p.in_dash = dash and f < 3
-		if stage_i < extras.size() and f > 3 and p.velocity.y > -40.0 and waiting <= 0:
+		var due: bool = (f >= extra_at) if (extra_at > 0 and stage_i == 0) else (f > 3 and p.velocity.y > -40.0)
+		if stage_i < extras.size() and due and waiting <= 0:
 			var e: String = extras[stage_i]
 			if e == "hover":
 				p.in_jump = false
@@ -317,19 +343,21 @@ func _cross(p, kind: String, release: int, land_x: float) -> bool:
 		waiting -= 1
 		p.in_dir = 1
 		await physics_frame
-		if dead(p):
+		if dead(p) or p.position.y > 14 * T:
 			return false
-		if p.is_on_floor() and i > 2:
+		if p.is_on_floor() and i > 2 and p.state != Player.State.SPECIAL:
 			break
 	clear(p)
 	for i in 4:
 		await physics_frame
-	return not dead(p) and p.is_on_floor() and p.position.x >= land_x - 6.0
+	return not dead(p) and p.is_on_floor() and p.position.x >= land_x - 6.0 and p.position.y < 14 * T + 1.0
 
 
 func m_gaps() -> void:
 	var tab := {}
-	tab["note"] = "widest run of floor spikes crossed (a '^' strip ON a flat floor, same-height lips; not the bible's pit-onto-slab gap); [holding jump, best release frame]"
+	tab["note"] = ("widest gap crossed, [holding jump, best release frame]. ceilN = N rows of air between the walk row and the ceiling "
+			+ "(measure_metrics.gd gap_rows; before 2026-12-10 the stages had N + 1). No prefix: a '^' strip ON a flat floor (same-height lips). "
+			+ "pit_: a bottomless hole through the floor, the kill-zone ('*') analogue, take-off up to 5 px past the lip.")
 	tab["open_ix_walk"] = await gap_under(0, ["ix"], "neutral", "walk")
 	tab["open_ix_dash"] = await gap_under(0, ["ix"], "neutral", "dash")
 	tab["open_sable_dash"] = await gap_under(0, ["sable"], "neutral", "dash")
@@ -341,8 +369,15 @@ func m_gaps() -> void:
 	tab["ceil3_echo_dash_hover"] = await gap_under(3, ["echo"], "neutral", "dash hover")
 	# Gate G: tag combos inside a 3-tile band (8.1 step 0).
 	tab["ceil3_sable_tag_brave_airdash"] = await gap_under(3, ["sable", "ix"], "brave", "dash tag airdash")
-	tab["ceil3_sable_tag_strike"] = await gap_under(3, ["sable", "ix"], "neutral", "dash tag strike")
 	tab["ceil3_echo_hover_tag_brave_airdash"] = await gap_under(3, ["echo", "ix"], "brave", "dash hover tag airdash")
+	# Pits (kill zones): open, under 5 / 4 / 3 rows, and gate G's hit-armed tag strike.
+	tab["pit_open_ix_dash"] = await gap_under(0, ["ix"], "neutral", "dash", "pit")
+	tab["pit_open_sable_dash"] = await gap_under(0, ["sable"], "neutral", "dash", "pit")
+	for c in [3, 4, 5]:
+		tab["pit_ceil%d_ix_dash" % c] = await gap_under(c, ["ix"], "neutral", "dash", "pit")
+		tab["pit_ceil%d_sable_dash" % c] = await gap_under(c, ["sable"], "neutral", "dash", "pit")
+	tab["pit_ceil3_sable_tag_strike"] = await gap_under(3, ["sable", "ix"], "neutral", "dash tag strike", "pit")
+	tab["pit_ceil4_sable_tag_strike"] = await gap_under(4, ["sable", "ix"], "neutral", "dash tag strike", "pit")
 	out["tables"]["gaps"] = tab
 
 
@@ -888,8 +923,8 @@ func _findings() -> void:
 		f.append("under a 3-tile ceiling IX dash-jumps %d tiles holding jump but %d with a timed release (bible: 4); BASIC_MAX models the release" % [g.ceil3_ix_dash[0], g.ceil3_ix_dash[1]])
 	if g.has("ceil3_sable_tag_brave_airdash"):
 		f.append("SABLE dash jump + tag to Brave IX + air dash under a 3-tile ceiling: %s tiles (bible: about 7.6); the tag does not refill the air dash (player.gd air_dashes_left stays at SABLE's 0)" % str(g.ceil3_sable_tag_brave_airdash))
-	if g.has("ceil3_sable_tag_strike"):
-		f.append("an armed tag strike under a 3-tile ceiling crosses %s tiles: a 10-tile band G holds only with no strike source within 12 tiles (bible rule kept)" % str(g.ceil3_sable_tag_strike))
+	if g.has("pit_ceil3_sable_tag_strike"):
+		f.append("SABLE dash jump + hit-armed tag strike over a pit under 3 rows of air crosses %s tiles (4 rows: %s): a 10-tile band G holds only with no strike source (enemy, patrol, shot lane or timed hazard) within 12 tiles of its take-off (bible rule kept)" % [str(g.pit_ceil3_sable_tag_strike), str(g.get("pit_ceil4_sable_tag_strike"))])
 	if g.has("ceil3_echo_dash_hover"):
 		f.append("ECHO dash jump + hover under a 3-tile ceiling: %s tiles (bible band 8-12)" % str(g.ceil3_echo_dash_hover))
 	if not m.get("brave_dive_descends_lift", true):

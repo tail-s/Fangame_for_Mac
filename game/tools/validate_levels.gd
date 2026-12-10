@@ -207,8 +207,18 @@ func _replay_layouts(ck, path: String) -> void:
 				if not findings.has(e):
 					findings[e] = []
 				findings[e].append("%s %s" % [name, ch.to_upper()])
+			var rep_req: Dictionary = ck.report.get("required", {}).get(name, {})
+			if not rep_req.has("replayed_checkpoints"):
+				rep_req["replayed_checkpoints"] = {}
+			rep_req.replayed_checkpoints[ch] = r.get("checkpoints", [])
 			if r.ok:
-				ck._add(1, "replay", "pass", "%s %s: the real player.gd reaches the %s along the %s route (%d steps, %d retried%s)%s" % [name, ch.to_upper(), Replay.fired_name(r.fired), "re-planned" if not replans.is_empty() else "planned", steps, tight.size(), (": " + "; ".join(tight.slice(0, 4))) if not tight.is_empty() else "", rp_txt])
+				var cp_txt := "; checkpoints touched %s" % str(r.get("checkpoints", [])) if not ck.state_planner(met).marks.get("C", []).is_empty() else ""
+				ck._add(1, "replay", "pass", "%s %s: the real player.gd reaches the %s along the %s route (%d steps, %d retried%s)%s%s" % [name, ch.to_upper(), Replay.fired_name(r.fired), "re-planned" if not replans.is_empty() else "planned", steps, tight.size(), (": " + "; ".join(tight.slice(0, 4))) if not tight.is_empty() else "", rp_txt, cp_txt])
+				# The model's "checkpoints passed" (check 1) must be touched by the real body.
+				if replans.is_empty():
+					var missed: Array = rep_req.get("checkpoints", []).filter(func(c): return not r.get("checkpoints", []).has(c))
+					if not missed.is_empty():
+						ck._add(1, "replay checkpoints", "warn", "%s %s: check 1 counts %s as passed, but the real body did not touch %s on the replay" % [name, ch.to_upper(), str(rep_req.get("checkpoints", [])), str(missed)])
 				if not replans.is_empty():
 					# The route the real body took (the report keeps both).
 					var rep: Dictionary = ck.report.get("required", {}).get(name, {})

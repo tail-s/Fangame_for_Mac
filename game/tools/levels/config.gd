@@ -204,7 +204,7 @@ func profile(metrics: Dictionary) -> Dictionary:
 		"hold": 0.0, "bonus": 0.0, "strike": 0.0, "glide": false, "flight_px": 0.0, "dive": false,
 		"crawl": false, "crush": false, "crush_los": false, "shots": [], "drill": false,
 		"t_margin": 0.0, "h_margin": 0.0, "v_scale": 1.0, "party2": party.size() > 1,
-		"jump_shot_rows": int(br.jump_shot_rows), "plug": {},
+		"jump_shot_rows": int(br.jump_shot_rows), "plug": {}, "flight_s": 0.0, "special_px": 0.0,
 	}
 	if base == "min":
 		# BASIC_MIN: Defense / Ranger walk table (80 px/s), the 210 px/s dash of every
@@ -236,14 +236,21 @@ func profile(metrics: Dictionary) -> Dictionary:
 				"IX_DEFENSE":
 					pr.shots = ["defense"]
 				"IX_BOOST":
+					# Flight and Drive need the core: the planner gives them only to floor
+					# launches from a safe floor (core 100), flight time is spent rising (or
+					# pressed under a ceiling), and Drive (core 100) never shares an arc with
+					# flight (planner.gd flood, core_s).
 					pr.v_air = float(sp.armor.boost.dash)
 					pr.glide = true
 					pr.flight_px = float(ab.flight_peak_px.core100) - float(metrics.measured.jump_full_px)
-					pr.hold = float(ab.flight_hold_s)
-					pr.bonus = float(ab.air_dash_px.boost) + float(ab.drive_px)
+					pr.flight_s = float(ab.flight_hold_s)
+					pr.special_px = maxf(float(pr.get("special_px", 0.0)), float(ab.drive_px))
+					pr.bonus = maxf(pr.bonus, float(ab.air_dash_px.boost))
 				"IX_ULT":
-					pr.hold = float(ab.hover_s.ultimate)
-					pr.bonus = float(ab.air_dash_px.ultimate) + float(ab.nova_px)
+					# Nova needs the full core like Drive (planner.gd flood, core_s).
+					pr.hold = maxf(pr.hold, float(ab.hover_s.ultimate))
+					pr.special_px = maxf(float(pr.get("special_px", 0.0)), float(ab.nova_px))
+					pr.bonus = maxf(pr.bonus, float(ab.air_dash_px.ultimate))
 				"IX_DRILL":
 					pr.drill = true
 		pr.plug = br.ceiling_plug_min
@@ -299,6 +306,6 @@ func profile(metrics: Dictionary) -> Dictionary:
 
 ## Stable text key of everything that changes reachability (cache key).
 static func profile_sig(pr: Dictionary) -> String:
-	return "%s|%.1f|%.1f|%d|%.3f|%.1f|%.1f|%s|%.1f|%s|%s|%s|%s|%s|%s" % [pr.base, pr.v_air, pr.allowance,
+	return "%s|%.1f|%.1f|%d|%.3f|%.1f|%.1f|%s|%.1f|%s|%s|%s|%s|%s|%s|%.3f|%.1f" % [pr.base, pr.v_air, pr.allowance,
 			pr.lip_max, pr.hold, pr.bonus, pr.strike, pr.glide, pr.flight_px, pr.dive, pr.crawl, pr.crush,
-			pr.crush_los, ",".join(pr.shots), pr.drill]
+			pr.crush_los, ",".join(pr.shots), pr.drill, pr.flight_s, pr.special_px]

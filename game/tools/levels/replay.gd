@@ -27,6 +27,8 @@ var lv
 var p
 var planner
 var fired := ""
+## Checkpoints the real body touched (checkpoint.gd `reached`), in order, as (x,y) texts.
+var checkpoints_fired: Array = []
 var log: Array = []
 var retries := 0
 var frames := 0
@@ -47,6 +49,9 @@ func setup(scene_tree: SceneTree, path: String, stage_id: String, met: Dictionar
 	lv.boss_triggered.connect(func(kind): fired = kind)
 	if lv.goal != null:
 		lv.goal.reached.connect(func(): fired = "goal")
+	for cp in lv.checkpoints:
+		var cell := Vector2i(int(floor(cp.position.x / T)), int(floor((cp.position.y - 1.0) / T)))
+		cp.reached.connect(func(_pos): checkpoints_fired.append(_c(cell)))
 	for c in lv.entities():
 		if c.is_in_group("enemy"):
 			c.queue_free()
@@ -774,4 +779,5 @@ static func fired_name(kind: String) -> String:
 
 
 func _result(ok: bool, step: int) -> Dictionary:
-	return {"ok": ok, "step": step, "retries": retries, "log": log.duplicate(), "fired": fired, "frames": frames}
+	return {"ok": ok, "step": step, "retries": retries, "log": log.duplicate(), "fired": fired, "frames": frames,
+			"checkpoints": checkpoints_fired.duplicate()}

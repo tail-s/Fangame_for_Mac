@@ -521,9 +521,15 @@ func _lamp_near(lay, c: Vector2i) -> bool:
 	return false
 
 
+## Strike sources (enemies and patrols, timed hazards, beam and shot lanes: planner.gd
+## strike_sources) within the strike radius of a kill-zone cell under a ceiling of 4 rows
+## or less (a hover band).
 func _g_band_strikes(pl) -> Array:
 	var out := []
 	var lay = pl.lay
+	var srcs: Array = pl.strike_sources()
+	var rad := int(metrics.abilities.strike_radius_tiles)
+	var seen := {}
 	for y in pl.H:
 		for x in pl.W:
 			if lay.g(x, y) != "*":
@@ -537,9 +543,11 @@ func _g_band_strikes(pl) -> Array:
 				yy -= 1
 			if ceil > 4:
 				continue
-			for c in pl.enemy_cells + pl.hazard_cells:
-				if absi(c.x - x) <= 12 and absi(c.y - y) <= 12:
-					out.append("%s near band cell %s" % [cell_txt(c), cell_txt(Vector2i(x, y))])
+			for c in srcs:
+				var sk = pl.lane_of.get(c, c)
+				if absi(c.x - x) <= rad and absi(c.y - y) <= rad and not seen.has(sk):
+					seen[sk] = true
+					out.append("%s near band cell %s" % [pl.strike_source_text(c), cell_txt(Vector2i(x, y))])
 	return out
 
 
@@ -562,74 +570,94 @@ func _rhythm_layout(lname: String, info: Dictionary, pfx: String) -> void:
 	var pl = state_planner(met)
 	var lay = pl.lay
 	var res: Dictionary = info.res
+	var route: Array = info.route
 	var gap_max := int(map.meta.get("checkpoint_gap", str(lim.get("checkpoint_gap", 60))))
 	var cps: Array = pl.marks.get("C", [])
-	# Rests in the order BASIC_MIN reaches them: P, the checkpoints by distance, the trigger.
-	var order := []
 	var unreached := []
+	var reached_cps := []
 	for c in cps:
 		var nid: int = pl.nid_stand(0, pl.idx(c.x, c.y))
 		if res.dist.has(nid):
-			order.append([int(res.dist[nid]), c])
+			reached_cps.append([int(res.dist[nid]), c])
 		else:
 			unreached.append(c)
-	order.sort_custom(func(x, y): return x[0] < y[0])
-	var rests := [["P", _start_cell(pl)]]
-	for o in order:
-		rests.append([cell_txt(o[1]), o[1]])
-	rests.append(["trigger", null])
+	reached_cps.sort_custom(func(x, y): return x[0] < y[0])
 	if not unreached.is_empty():
 		_add(9, "checkpoint gaps", "fail", pfx + "checkpoints BASIC_MIN does not reach from P: %s" % _cells_text(unreached))
-	# Checkpoint gaps (section 2): from each rest, the shortest BASIC_MIN path to the
-	# nearest rest ahead of it (farther from P; the trigger is ahead of all). Parallel
-	# roads with a checkpoint each give each road its own leg.
-	var legs := []    # [rest index, leg]
+	# (a) Along the required route as check 1 found it: the rests it really passes (a step
+	# starts or ends in a checkpoint's body slots), and the ones it flies over.
+	var ev: Dictionary = route_cp_events(route, pl)
+	var pos := PackedInt32Array()   # path length at the end of each step
+	var acc := 0
+	for e in route:
+		if e.has("from") and e.has("to"):
+			acc += absi(e.to.x - e.from.x) + absi(e.to.y - e.from.y)
+		pos.append(acc)
+	var rests := [["P", _start_cell(pl), 0, -1]]   # [name, cell, length, step index]
+	for p_ev in ev.passed:
+		rests.append([cell_txt(p_ev[0]), p_ev[0], pos[p_ev[1]], p_ev[1]])
+	rests.append(["trigger", null, acc, route.size() - 1])
+	for j_ev in ev.jumped:
+		var e: Dictionary = route[j_ev[1]]
+		_add(9, "route passes its checkpoints", "fail", pfx + "the required route flies over checkpoint %s without touching it (step %s %s->%s); it is no rest on that road" % [cell_txt(j_ev[0]), e.kind, cell_txt(e.from), cell_txt(e.to)])
+	if ev.jumped.is_empty() and not ev.passed.is_empty():
+		_add(9, "route passes its checkpoints", "pass", pfx + "the required route touches %s" % ", ".join(ev.passed.map(func(x): return cell_txt(x[0]))))
 	var gaps := []
 	var too_long := []
-	var total := 0
 	for i in rests.size() - 1:
-		var best := {}
-		var best_j := -1
-		for j in range(i + 1, rests.size()):
-			var leg := _leg(lname, res, rests[i][1], rests[j][1], [])
-			if leg.reached and (best.is_empty() or leg.length < best.length):
-				best = leg
-				best_j = j
-		var nm := "%s->%s" % [rests[i][0], rests[best_j][0] if best_j >= 0 else "?"]
-		if best.is_empty():
-			too_long.append("%s: no BASIC_MIN path to any rest ahead" % rests[i][0])
-			continue
-		legs.append([i, best])
-		total += best.length
-		gaps.append("%s %d" % [nm, best.length])
-		if best.length > gap_max:
-			too_long.append("%s %d" % [nm, best.length])
-	report.rhythm[lname] = {"route_length": total, "rests": rests.map(func(r): return r[0]), "gaps": gaps}
-	_add(9, "checkpoint gaps", "pass" if too_long.is_empty() else "fail", pfx + ("gaps from each rest to the nearest one ahead, shortest BASIC_MIN path (limit %d): %s" % [gap_max, ", ".join(gaps)] if too_long.is_empty() else "gaps over %d: %s (all: %s)" % [gap_max, ", ".join(too_long), ", ".join(gaps)]))
-	# Alternative roads (section 2 / 8.2.5 "on every road"): from each rest to a later one
-	# while passing none of the checkpoints between them; such a road must be within the
-	# gap too, or carry its own checkpoint.
-	var bypass := []
-	var long_bypass := []
-	for i in rests.size():
-		for j in range(i + 2, rests.size()):
-			var avoid := []
-			for k in range(i + 1, j):
-				avoid.append(rests[k][1])
-			var leg := _leg(lname, res, rests[i][1], rests[j][1], avoid)
-			if not leg.reached:
+		var d: int = rests[i + 1][2] - rests[i][2]
+		var nm := "%s->%s %d" % [rests[i][0], rests[i + 1][0], d]
+		gaps.append(nm)
+		if d > gap_max:
+			too_long.append(nm)
+	report.rhythm[lname] = {"route_length": acc, "rests": rests.map(func(r): return r[0]), "gaps": gaps,
+			"jumped_checkpoints": ev.jumped.map(func(x): return cell_txt(x[0]))}
+	_add(9, "checkpoint gaps", "pass" if too_long.is_empty() else "fail", pfx + ("gaps between the rests the required route passes (limit %d): %s" % [gap_max, ", ".join(gaps)] if too_long.is_empty() else "gaps over %d along the required route: %s (all: %s)" % [gap_max, ", ".join(too_long), ", ".join(gaps)]))
+	# (b) Every road (section 2 / 8.2.5): rests in the order BASIC_MIN reaches them (P, the
+	# checkpoints by distance, the trigger). From each rest, ONE BASIC_MIN solve that may not
+	# touch any other checkpoint's body slots (flying over one is allowed): the shortest
+	# such road to any rest ahead is that rest's gap, and a road to a rest two or
+	# more places ahead (around the ones between) must be within the gap too, or carry its
+	# own checkpoint.
+	var road_rests := [["P", _start_cell(pl)]]
+	for o in reached_cps:
+		road_rests.append([cell_txt(o[1]), o[1]])
+	road_rests.append(["trigger", null])
+	var roads := []
+	var long_roads := []
+	var near_gaps := []
+	for i in road_rests.size() - 1:
+		var from: Vector2i = road_rests[i][1]
+		var others := []
+		for o in road_rests:
+			if o[1] != null and o[0] != "P" and o[1] != from:
+				others.append(o[1])
+		var r := _roads_from(lname, res, from, others)
+		var nearest := -1
+		var nearest_name := ""
+		for j in range(i + 1, road_rests.size()):
+			var lj: int = r.to_trigger if road_rests[j][1] == null else int(r.to_cp.get(road_rests[j][1], -1))
+			if lj < 0:
 				continue
-			var nm := "%s->%s around %s %d" % [rests[i][0], rests[j][0], ", ".join(avoid.map(func(c): return cell_txt(c))), leg.length]
-			bypass.append(nm)
-			if leg.length > gap_max:
-				long_bypass.append(nm)
-	report.rhythm[lname]["bypass_roads"] = bypass
-	if not long_bypass.is_empty():
-		_add(9, "checkpoint on every road", "fail", pfx + "roads that pass no checkpoint for more than %d: %s (each needs its own checkpoint)" % [gap_max, "; ".join(long_bypass.slice(0, 6))])
-	elif bypass.is_empty():
-		_add(9, "checkpoint on every road", "pass", pfx + ("every BASIC_MIN road from P to the trigger passes every checkpoint" if order.size() > 0 else "no checkpoint to bypass"))
+			if nearest < 0 or lj < nearest:
+				nearest = lj
+				nearest_name = road_rests[j][0]
+			if j >= i + 2:
+				var nm := "%s->%s around %s %d" % [road_rests[i][0], road_rests[j][0], ", ".join(road_rests.slice(i + 1, j).map(func(x): return x[0])), lj]
+				roads.append(nm)
+				if lj > gap_max:
+					long_roads.append(nm)
+		if nearest < 0:
+			long_roads.append("%s: no BASIC_MIN road to any rest ahead" % road_rests[i][0])
+		else:
+			near_gaps.append("%s->%s %d" % [road_rests[i][0], nearest_name, nearest])
+			if nearest > gap_max:
+				long_roads.append("%s->%s %d (nearest rest ahead)" % [road_rests[i][0], nearest_name, nearest])
+	report.rhythm[lname]["roads"] = near_gaps + roads
+	if not long_roads.is_empty():
+		_add(9, "checkpoint on every road", "fail", pfx + "roads that touch no checkpoint for more than %d: %s (each needs its own checkpoint)" % [gap_max, "; ".join(long_roads.slice(0, 6))])
 	else:
-		_add(9, "checkpoint on every road", "pass", pfx + "roads around checkpoints are within the gap: %s" % "; ".join(bypass.slice(0, 6)))
+		_add(9, "checkpoint on every road", "pass", pfx + "every road touches a checkpoint within %d: nearest rest ahead %s%s" % [gap_max, ", ".join(near_gaps), ("; around: " + "; ".join(roads.slice(0, 6))) if not roads.is_empty() else ""])
 	# A checkpoint within 8 tiles of each boss door.
 	for door in ["D", "d"]:
 		var dcells: Array = lay.cells_of(door)
@@ -641,24 +669,26 @@ func _rhythm_layout(lname: String, info: Dictionary, pfx: String) -> void:
 				if maxi(absi(c.x - d.x), absi(c.y - d.y)) <= int(lim.get("cp_door", 8)):
 					ok = true
 		_add(9, "checkpoint by the door", "pass" if ok else "fail", pfx + ("a checkpoint within 8 tiles of door '%s' %s" % [door, cell_txt(dcells[0])] if ok else "no checkpoint within 8 tiles of door '%s' %s" % [door, cell_txt(dcells[0])]))
-	# Per leg: the safe run after its checkpoint, enemies near its first 12 cells, lethal
-	# sequences (a checkpoint is a rest, so sequences are counted inside legs).
-	var longest := 0
-	for lg in legs:
-		var leg: Dictionary = lg[1]
-		var from_cp: bool = lg[0] > 0
-		var cp_name: String = rests[lg[0]][0]
-		var pos := 0
+	# Per piece of the route between rests: the safe run after its checkpoint, enemies near
+	# its first 12 cells, lethal sequences (a checkpoint is a rest, so sequences end there).
+	var sequences := []   # {from, to, length, steps: [text], start, rest}
+	for ri in rests.size() - 1:
+		var from_cp: bool = ri > 0
+		var cp_name: String = rests[ri][0]
+		var s0: int = rests[ri][3] + 1
+		var s1: int = rests[ri + 1][3]
+		var base: int = rests[ri][2]
 		var lethal_steps := []   # [start length, end length, step]
 		var cells_after := []    # [length, cell]
-		for e in leg.route:
+		for si in range(s0, s1 + 1):
+			var e: Dictionary = route[si]
 			if not (e.has("from") and e.has("to")):
 				continue
-			var len_step: int = absi(e.to.x - e.from.x) + absi(e.to.y - e.from.y)
+			var p1: int = pos[si] - base
+			var p0: int = p1 - (absi(e.to.x - e.from.x) + absi(e.to.y - e.from.y))
 			if _lethal_step(pl, e):
-				lethal_steps.append([pos, pos + len_step, e])
-			pos += len_step
-			cells_after.append([pos, e.to])
+				lethal_steps.append([p0, p1, e])
+			cells_after.append([p1, e.to])
 		if from_cp and not lethal_steps.is_empty():
 			var ls: Array = lethal_steps[0]
 			if ls[0] < int(lim.get("cp_safe_cells", 6)):
@@ -678,19 +708,36 @@ func _rhythm_layout(lname: String, info: Dictionary, pfx: String) -> void:
 					var pc: Vector2i = near[spawn][0]
 					bits.append(("%s %s" % [_enemy_name(lay, spawn), cell_txt(spawn)]) + ((" (patrols to %s)" % cell_txt(pc)) if pc != spawn else "") + " near route cell %s" % cell_txt(near[spawn][1]))
 				_add(9, "no enemy after a checkpoint", "fail", pfx + "checkpoint %s: enemies within 4 tiles of its first 12 route cells: %s" % [cp_name, "; ".join(bits.slice(0, 4))])
-		var run_start := -1
-		var run_end := -1
+		# Lethal sequences: runs of lethal steps with no safe step between them.
+		var cur := {}
 		for ls in lethal_steps:
-			if run_start < 0 or ls[0] > run_end:
-				run_start = ls[0]
-			run_end = ls[1]
-			longest = maxi(longest, run_end - run_start)
+			if cur.is_empty() or ls[0] > cur.end:
+				if not cur.is_empty():
+					sequences.append(cur)
+				cur = {"start": ls[0], "end": ls[1], "from": ls[2].from, "to": ls[2].to, "steps": [], "rest": cp_name}
+			cur.end = ls[1]
+			cur.to = ls[2].to
+			cur.steps.append("%s %s->%s" % [_lethal_kind(pl, ls[2]), cell_txt(ls[2].from), cell_txt(ls[2].to)])
+		if not cur.is_empty():
+			sequences.append(cur)
+	var longest := 0
+	var seq_json := []
+	for sq in sequences:
+		sq["length"] = sq.end - sq.start
+		longest = maxi(longest, sq.length)
+		seq_json.append({"from": cell_txt(sq.from), "to": cell_txt(sq.to), "length": sq.length, "after": sq.rest, "steps": sq.steps})
 	report.rhythm[lname]["lethal_longest"] = longest
+	report.rhythm[lname]["lethal_sequences"] = seq_json
+	var by_len := sequences.duplicate()
+	by_len.sort_custom(func(a, b): return a.length > b.length)
+	var describe := func(sq) -> String:
+		return "%s->%s %d cells (after %s): %s" % [cell_txt(sq.from), cell_txt(sq.to), sq.length, sq.rest, ", ".join(sq.steps.slice(0, 5)) + (", ..." if sq.steps.size() > 5 else "")]
 	if map.meta.has("lethal_budget"):
 		var budget := int(map.meta.lethal_budget)
-		_add(9, "lethal budget", "pass" if longest <= budget else "fail", pfx + "longest lethal sequence %d (budget %d)" % [longest, budget])
+		var over := by_len.filter(func(sq): return sq.length > budget)
+		_add(9, "lethal budget", "pass" if over.is_empty() else "fail", pfx + ("longest lethal sequence %d (budget %d)%s" % [longest, budget, (": " + describe.call(by_len[0])) if not by_len.is_empty() else ""] if over.is_empty() else "%d lethal sequences over the budget %d: %s" % [over.size(), budget, "; ".join(over.slice(0, 4).map(describe))]))
 	else:
-		_add(9, "lethal budget", "warn", pfx + "no @lethal_budget declared; longest lethal sequence on the route is %d" % longest)
+		_add(9, "lethal budget", "warn", pfx + "no @lethal_budget declared; longest lethal sequence on the route is %d%s" % [longest, (": " + describe.call(by_len[0])) if not by_len.is_empty() else ""])
 	# Checkpoint cells.
 	for c in cps:
 		var probs := []
@@ -705,13 +752,21 @@ func _rhythm_layout(lname: String, info: Dictionary, pfx: String) -> void:
 		_add(9, "checkpoint cell", "pass" if probs.is_empty() else "fail", pfx + "checkpoint %s %s" % [cell_txt(c), "has a solid floor, headroom and 2 clear tiles on its left" if probs.is_empty() else ": " + "; ".join(probs)])
 
 
-## The shortest BASIC_MIN path from rest `from` to rest `to` (a checkpoint cell, or null
-## for the boss trigger / goal) that never crosses the corridor of a checkpoint in `avoid`
-## (the air column over it), starting with what check 1's life had opened when it reached
-## `from`.
-## {reached, length (columns + rows), route}.
-func _leg(lname: String, res0: Dictionary, from: Vector2i, to, avoid: Array) -> Dictionary:
-	var key := "leg|%s|%s|%s|%s" % [lname, str(from), str(to), str(avoid)]
+## What makes a route step lethal, in a word for the report.
+func _lethal_kind(pl, e: Dictionary) -> String:
+	if e.kind == "walk":
+		var fg: String = pl.lay.g(e.to.x, e.to.y + 1)
+		return "walk on %s" % {"crumble": "crumble", "holo": "hologram", "mover": "mover"}.get(Glyphs.role(fg), "a moving floor")
+	return "%s over a lethal drop" % e.kind.split(">")[0]
+
+
+## Shortest BASIC_MIN roads from rest `from` that touch none of the checkpoints in `others`
+## (their body slots are forbidden: a road may fly over a checkpoint, it only may not touch
+## it), starting with what check 1's life had opened when it reached `from`. One solve:
+## {to_cp: {checkpoint cell: length (columns + rows) to a stand beside its area},
+##  to_trigger: length or -1}.
+func _roads_from(lname: String, res0: Dictionary, from: Vector2i, others: Array) -> Dictionary:
+	var key := "roads|%s|%s|%s" % [lname, str(from), str(others)]
 	if _lint_cache.has(key):
 		return _lint_cache[key]
 	var met := _met_of(lname)
@@ -720,38 +775,36 @@ func _leg(lname: String, res0: Dictionary, from: Vector2i, to, avoid: Array) -> 
 	var fn: int = pl.nid_stand(0, pl.idx(from.x, from.y))
 	if res0.has("first_iter") and res0.first_iter.has(fn):
 		state = _state_at(res0, fn)
-	# Avoiding a checkpoint means not crossing its corridor at all: its column from the
-	# floor up to the ceiling (a hop over the 40 px area in the same corridor still passes
-	# it, in practice and for a road).
 	var spl = state_planner(met)
 	var forbid := {}
-	for c in avoid:
-		var y: int = c.y
-		while y >= 0 and y > c.y - 24 and spl.inside(c.x, y) and spl.blk[spl.idx(c.x, y)] == 0:
-			forbid[spl.idx(c.x, y)] = true
-			y -= 1
+	for c in others:
+		for sc in cp_slots(c):
+			if spl.inside(sc.x, sc.y):
+				forbid[spl.idx(sc.x, sc.y)] = true
 	var sopts := {"persist_open": false, "state": state}
 	if not forbid.is_empty():
 		sopts["forbid"] = forbid
-	var goal := []
-	var tid := -1
-	if to == null:
-		goal = _goal_cells(pl, pl.lay)
-	else:
-		tid = pl.nid_stand(0, pl.idx(to.x, to.y))
-		sopts["stop"] = {tid: true}
 	var r := solve(Config.min_with([]), met, [from], sopts)
-	var tn := -1
-	if to == null:
-		tn = pl.node_touching(r, goal, true)
-		if tn < 0:
-			tn = pl.node_touching(r, goal)
-	elif r.dist.has(tid):
-		tn = tid
-	var out := {"reached": tn >= 0, "length": 0, "route": []}
+	var out := {"to_cp": {}, "to_trigger": -1}
+	for c in others:
+		var best := -1
+		for dx in [-1, 1]:
+			var nb := Vector2i(c.x + dx, c.y)
+			if not r.planner.inside(nb.x, nb.y):
+				continue
+			var nid: int = r.planner.nid_stand(0, r.planner.idx(nb.x, nb.y))
+			if r.dist.has(nid):
+				var ln := _path_length(r.planner.route(r, nid)) + 1
+				if best < 0 or ln < best:
+					best = ln
+		if best >= 0:
+			out.to_cp[c] = best
+	var goal := _goal_cells(r.planner, r.planner.lay)
+	var tn: int = r.planner.node_touching(r, goal, true)
+	if tn < 0:
+		tn = r.planner.node_touching(r, goal)
 	if tn >= 0:
-		out.route = pl.route(r, tn)
-		out.length = _path_length(out.route)
+		out.to_trigger = _path_length(r.planner.route(r, tn))
 	_lint_cache[key] = out
 	return out
 
@@ -1075,33 +1128,8 @@ func check_exams() -> void:
 ## _trace_beam: E4 `dir=` / `reach=` (a fractional reach rounds up), stopped by solids,
 ## gates (closed: the validator traces the layout as loaded) and level.gd BEAM_STOPS.
 func trace_beam(lay, pl, at: Vector2i) -> Dictionary:
-	var g: String = lay.g(at.x, at.y)
-	var pr: Dictionary = lay.p(at.x, at.y)
-	var d: Vector2i = Glyphs.EMITTER_DIR.get(g, Vector2i.ZERO)
-	if pr.has("dir"):
-		d = Glyphs.DIR_NAMES.get(pr.dir, d)
-	var reach := int(ceilf(float(pr.get("reach", "400"))))
-	var pos := at
-	var cells := []
-	var mirrors := []
-	var end := "edge"
-	for i in 400:
-		pos += d
-		if not pl.inside(pos.x, pos.y):
-			end = "edge"
-			break
-		var c: String = lay.g(pos.x, pos.y)
-		if Glyphs.role(c) in ["solid", "gate"] or c in Level.BEAM_STOPS:
-			end = "solid"
-			break
-		cells.append(pos)
-		if c == "/" or c == "\\":
-			mirrors.append([pos, c])
-			d = Vector2i(-d.y, -d.x) if c == "/" else Vector2i(d.y, d.x)
-		if cells.size() >= reach:
-			end = "reach"
-			break
-	return {"cells": cells, "mirrors": mirrors, "end": end, "last": cells[cells.size() - 1] if not cells.is_empty() else at}
+	# planner.gd trace_beam (the engine's trace, strict: every closed stop ends the beam).
+	return pl.trace_beam(at, false)
 
 
 func check_beams() -> void:

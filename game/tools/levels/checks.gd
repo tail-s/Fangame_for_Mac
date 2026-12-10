@@ -334,35 +334,58 @@ func _route_stand_cells(steps: Array) -> Array:
 	return out
 
 
-## Checkpoints a route passes, in order: a step's swept body box (the 12 x 26 body from
-## take-off to landing, up to the arc's apex) overlaps the checkpoint's 16 x 40 area
-## (checkpoint.gd, standing on the C cell's floor).
+## Checkpoints a route certainly passes, in order (cell texts; see route_cp_events).
 func _route_checkpoints(steps: Array, pl) -> Array:
+	return route_cp_events(steps, pl).passed.map(func(ev): return cell_txt(ev[0]))
+
+
+## Body slots (feet cells) whose body overlaps checkpoint c's 16 x 40 area (checkpoint.gd,
+## standing on the C cell's floor): column c.x, feet rows c.y - 2 .. c.y (a body with its
+## feet higher misses the area's top; a neighbouring column's 12 px body misses its 16 px).
+static func cp_slots(c: Vector2i) -> Array:
+	return [c, c - Vector2i(0, 1), c - Vector2i(0, 2)]
+
+
+## Where a route meets each checkpoint, judged from the planner's steps, never from a
+## rectangle: "passed" [[cell, step index]] when a step starts or ends in one of its body
+## slots (walk steps are cell by cell, so a walk across it always does); "jumped"
+## [[cell, step index]] when it is not passed but a step spans its column with the open air
+## above it (up to the first solid, 24 rows) inside the step's height range: the route
+## flies over it. A checkpoint neither passed nor jumped lies on another road.
+func route_cp_events(steps: Array, pl) -> Dictionary:
 	var cps: Array = pl.marks.get("C", [])
-	var out := []
-	for e in steps:
+	var passed := []
+	var jumped := []
+	var done := {}
+	for i in steps.size():
+		var e: Dictionary = steps[i]
 		if not e.has("to"):
 			continue
-		var box := step_box(e)
 		for c in cps:
-			if not out.has(cell_txt(c)) and box.intersects(checkpoint_area(c)):
-				out.append(cell_txt(c))
-	return out
-
-
-static func checkpoint_area(c: Vector2i) -> Rect2:
-	return Rect2(c.x * T, (c.y + 1) * T - 40, 16, 40)
-
-
-## The box a body sweeps over one route step (px).
-static func step_box(e: Dictionary) -> Rect2:
-	var a: Vector2i = e.get("from", e.to)
-	var b: Vector2i = e.to
-	var x0 := float(mini(a.x, b.x) * T + 2)
-	var x1 := float(maxi(a.x, b.x) * T + 14)
-	var feet_top := minf(float((a.y + 1) * T) - float(e.get("apex", 0)), float((b.y + 1) * T))
-	var bottom := float((maxi(a.y, b.y) + 1) * T)
-	return Rect2(x0, feet_top - 26.0, x1 - x0, bottom - feet_top + 26.0)
+			if done.has(c):
+				continue
+			var sl := cp_slots(c)
+			if sl.has(e.to) or (e.has("from") and sl.has(e.from)):
+				done[c] = true
+				passed.append([c, i])
+	for c in cps:
+		if done.has(c):
+			continue
+		var top: int = c.y
+		while top - 1 >= 0 and top - 1 > c.y - 24 and pl.inside(c.x, top - 1) and pl.blk[pl.idx(c.x, top - 1)] == 0:
+			top -= 1
+		for i in steps.size():
+			var e: Dictionary = steps[i]
+			if not (e.has("from") and e.has("to")):
+				continue
+			if c.x < mini(e.from.x, e.to.x) or c.x > maxi(e.from.x, e.to.x):
+				continue
+			var hi := mini(e.from.y, e.to.y) - 2 - int(ceil(float(e.get("apex", 0)) / T))
+			var lo := maxi(e.from.y, e.to.y)
+			if hi <= c.y and lo >= top:
+				jumped.append([c, i])
+				break
+	return {"passed": passed, "jumped": jumped}
 
 
 ## Cells a route moves through: every step's box from its take-off to its landing, body
