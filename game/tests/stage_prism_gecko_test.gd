@@ -1,0 +1,406 @@
+extends SceneTree
+## Prism Gecko (BIBLE 7.2, the pilot of the level redesign): stage-specific proofs on the
+## REAL engine (level.gd + player.gd, scripted input, headless, fixed 60 fps).
+##
+##   godot --headless --fixed-fps 60 --path game -s res://tests/stage_prism_gecko_test.gd
+##
+## What the validator only models, this file drives on the real bodies:
+## - the map's contents (header values, capsule, tank ids, beams, cracked wall, checkpoints);
+## - prism_gecko_vault (type D, keys SABLE | IX_BRAVE | IX_DEFENSE | IX_DRILL): every key
+##   breaks the crack from the sump floor and the body walks in to the tank; every non-key
+##   configuration (IX in each other armor with every other weapon, ECHO, ECHO crawling,
+##   dash, wall kicks on the crack's own face) leaves the crack standing and the tank
+##   untouched;
+## - brave_1 (type A + T, ANY) and prism_gecko_alcove (type A, ANY): IX, SABLE and ECHO
+##   each reach the reward from the nearest checkpoint along the validator's BASIC_MIN route,
+##   replayed by tools/levels/replay.gd (enemies removed, timed beams off);
+## - the shortcut: gate Q is solid until a body touches switch J, and group b is persist.
+## The last line checks that every test function ran to its end (an aborted function would
+## otherwise still print "0 failed").
+
+const Level = preload("res://scripts/level/level.gd")
+const Player = preload("res://scripts/player/player.gd")
+const Laser = preload("res://scripts/level/laser.gd")
+const ElectricFloor = preload("res://scripts/level/electric_floor.gd")
+const Breakable = preload("res://scripts/level/breakable.gd")
+const Pickup = preload("res://scripts/level/pickup.gd")
+const WeaponShot = preload("res://scripts/combat/weapon_shot.gd")
+const InputSetup = preload("res://scripts/core/input_setup.gd")
+const LevelMap = preload("res://tools/levels/level_map.gd")
+const Physics = preload("res://tools/levels/physics.gd")
+const Checks = preload("res://tools/levels/checks_lint.gd")
+const Config = preload("res://tools/levels/config.gd")
+const Replay = preload("res://tools/levels/replay.gd")
+
+const PATH := "res://levels/prism_gecko.txt"
+const T := 16.0
+## Sump floor in front of the vault crack (c73-74, r34-36): feet cells on row 36.
+const SUMP_NEAR := Vector2i(75, 36)
+const SUMP_FAR := Vector2i(78, 36)
+const VAULT_TANK := Vector2i(71, 36)
+const VAULT_FACE_X := 75.0 * T   # the crack's sump-side face
+
+var _pass := 0
+var _fail := 0
+var _done := 0
+const FUNCS := 7
+
+
+func _initialize() -> void:
+	InputSetup.register()
+	_run.call_deferred()
+
+
+func _run() -> void:
+	await test_contents()
+	await test_vault_keys()
+	await test_vault_non_keys()
+	await test_vault_echo_crawl()
+	await test_shortcut_gate()
+	await test_brave_1_replay()
+	await test_alcove_replay()
+	_check(_done == FUNCS, "all %d test functions ran to their end (%d did)" % [FUNCS, _done])
+	print("\nstage_prism_gecko_test: %d passed, %d failed" % [_pass, _fail])
+	quit(1 if _fail > 0 else 0)
+
+
+func _check(ok: bool, what: String) -> void:
+	if ok:
+		_pass += 1
+		print("  PASS ", what)
+	else:
+		_fail += 1
+		print("  FAIL ", what)
+
+
+func _frames(n: int) -> void:
+	for i in n:
+		await physics_frame
+
+
+# --- harness -------------------------------------------------------------------------------------
+
+## The real stage, enemies removed and timed beams off (they would only add damage).
+func _stage(keep_devices := false):
+	var lv = Level.new()
+	lv.stage_id = "prism_gecko"
+	lv.condition = func(_req): return false
+	root.add_child(lv)
+	lv.load_from_file(PATH)
+	for c in lv.entities():
+		if c.is_in_group("enemy"):
+			c.free()
+		elif not keep_devices and (c.get_script() == Laser or c.get_script() == ElectricFloor):
+			c.set_physics_process(false)
+	return lv
+
+
+func _player(lv, cell: Vector2i, chars: Array, armor := "neutral"):
+	var p = Player.new()
+	p.scripted = true
+	p.position = Vector2(cell.x * T + T / 2.0, (cell.y + 1) * T - 1.0)
+	lv.add_child(p)
+	p.env = lv
+	p.kill_y = lv.pixel_size().y + 48.0
+	p.setup_party(chars, 16)
+	if chars[0] == "ix":
+		p.apply_armor(armor)
+	p.god_mode = true
+	await _frames(8)
+	return p
+
+
+func _clear(p) -> void:
+	p.in_dir = 0
+	p.in_jump = false
+	p.in_dash = false
+	p.in_down = false
+	p.in_up = false
+	p.in_shoot = false
+	p.in_special = false
+
+
+func _free(lv) -> void:
+	lv.queue_free()
+	await _frames(3)
+
+
+func _pickup(lv, id: String):
+	for c in lv.entities():
+		if c is Pickup and (c.pickup_id == id or c.part_id == id):
+			return c
+	return null
+
+
+func _crack(lv):
+	for b in lv.breakables:
+		if is_instance_valid(b) and not b.is_queued_for_deletion():
+			return b
+	return null
+
+
+func _face(p, dir: int) -> void:
+	p.in_dir = dir
+	await _frames(2)
+	p.in_dir = 0
+	await _frames(2)
+
+
+## SABLE's 3-hit combo (run_tests.gd _saber_combo): press in the second half of each swing.
+func _saber_combo(p) -> void:
+	p.in_shoot = true
+	await physics_frame
+	p.in_shoot = false
+	var presses := 1
+	for f in 120:
+		await physics_frame
+		var a = p.attack
+		if presses < 3 and not p.in_shoot and a.swing == presses and a.swing_t > a.swing_len * 0.5:
+			p.in_shoot = true
+			presses += 1
+		else:
+			p.in_shoot = false
+
+
+func _charge_shot(p, frames := 90) -> void:
+	p.in_shoot = true
+	await _frames(frames)
+	p.in_shoot = false
+	await _frames(40)
+
+
+## Walks left into the vault and reports whether the tank was taken.
+func _walk_in(p, tank) -> bool:
+	var got := [false]
+	if tank != null:
+		tank.collected.connect(func(_pk): got[0] = true)
+	p.in_dir = -1
+	for i in 150:
+		await physics_frame
+		if got[0]:
+			break
+	_clear(p)
+	return got[0]
+
+
+# --- contents ------------------------------------------------------------------------------------
+
+func test_contents() -> void:
+	var lv = _stage(true)
+	await _frames(2)
+	_check(lv.meta.get("id") == "prism_gecko" and lv.meta.get("name") == "PRISM GECKO" and lv.meta.get("order") == "1"
+			and lv.meta.get("boss") == "res://scripts/enemies/prism_gecko.gd" and lv.meta.get("weapon") == "refraction_beam",
+			"header values kept (id, name, order, boss, weapon)")
+	_check(lv.format == 2 and lv.problems.filter(func(pr): return pr.error).is_empty(), "format 2, no lint errors")
+	var parts := []
+	var tanks := []
+	for c in lv.entities():
+		if c is Pickup:
+			if c.kind == "hp":
+				tanks.append(c.pickup_id)
+			else:
+				parts.append(c.part_id)
+	tanks.sort()
+	_check(parts == ["brave_1"], "one capsule half: brave_1 (%s)" % str(parts))
+	_check(tanks == ["prism_gecko_alcove", "prism_gecko_vault"], "two HP tanks with stable ids (%s)" % str(tanks))
+	_check(lv.breakables.size() == 1, "one cracked wall (the vault)")
+	_check(lv.checkpoints.size() >= 7, "7+ checkpoints (%d)" % lv.checkpoints.size())
+	var mirrors := 0
+	for y in lv.height:
+		for x in lv.width:
+			if lv.rows[y][x] == "/" or lv.rows[y][x] == "\\":
+				mirrors += 1
+	_check(mirrors >= 7 and lv.lasers.size() >= 10, "bent beams: %d mirrors, %d emitters" % [mirrors, lv.lasers.size()])
+	_check(lv.switches.size() == 1 and lv.gates.size() == 1 and lv.persist_groups.has("b"),
+			"one shortcut switch and gate, group b persist")
+	await _free(lv)
+	_done += 1
+
+
+# --- prism_gecko_vault: type D ---------------------------------------------------------------------
+
+func test_vault_keys() -> void:
+	# SABLE: the crush (style 1) third slash, standing at the crack's face.
+	var lv = _stage()
+	var p = await _player(lv, SUMP_NEAR, ["sable"])
+	await _face(p, -1)
+	p.attack.style = 1
+	await _saber_combo(p)
+	await _frames(20)
+	var broke: bool = _crack(lv) == null
+	_check(broke, "vault key SABLE: the crush breaks the crack from the sump floor")
+	_check(broke and await _walk_in(p, _pickup(lv, "prism_gecko_vault")), "vault key SABLE: walks in and takes the tank")
+	await _free(lv)
+	# IX with Brave / Defense: a full charge from the sump floor.
+	for armor in ["brave", "defense"]:
+		lv = _stage()
+		p = await _player(lv, SUMP_FAR, ["ix"], armor)
+		await _face(p, -1)
+		await _charge_shot(p)
+		broke = _crack(lv) == null
+		_check(broke, "vault key IX_%s: a full charge breaks the crack" % armor.to_upper())
+		_check(broke and await _walk_in(p, _pickup(lv, "prism_gecko_vault")), "vault key IX_%s: walks in and takes the tank" % armor.to_upper())
+		await _free(lv)
+	# IX with Core Drill (weapon 5).
+	lv = _stage()
+	p = await _player(lv, SUMP_FAR, ["ix"])
+	p.weapons = ["buster"] + WeaponShot.ORDER
+	p.weapon_index = WeaponShot.ORDER.find("core_drill") + 1
+	await _face(p, -1)
+	await _frames(60)
+	p.in_shoot = true
+	await _frames(2)
+	p.in_shoot = false
+	await _frames(40)
+	broke = _crack(lv) == null
+	_check(broke, "vault key IX_DRILL: Core Drill breaks the crack (weapon %d)" % p.weapon_index)
+	_check(broke and await _walk_in(p, _pickup(lv, "prism_gecko_vault")), "vault key IX_DRILL: walks in and takes the tank")
+	await _free(lv)
+	_done += 1
+
+
+## One non-key attempt set: every shot it has (buster charge, every weapon but Core Drill),
+## dash into the face, jump and wall-kick on the crack's own face, hover / special.
+func _non_key_attempts(p) -> void:
+	await _face(p, -1)
+	await _charge_shot(p)
+	if p.has_method("apply_armor") and "weapons" in p and p.weapons.size() > 1:
+		for wi in p.weapons.size():
+			if p.weapons[wi] == "core_drill" or wi == 0:
+				continue
+			p.weapon_index = wi
+			await _frames(10)
+			p.in_shoot = true
+			await _frames(2)
+			p.in_shoot = false
+			await _frames(30)
+		p.weapon_index = 0
+	# Dash into the face, then jump at it and kick off it for a while, special held.
+	p.in_dir = -1
+	p.in_dash = true
+	await _frames(30)
+	p.in_dash = false
+	for k in 6:
+		p.in_jump = true
+		await _frames(14)
+		p.in_jump = false
+		await _frames(4)
+	p.in_special = true
+	p.in_jump = true
+	await _frames(30)
+	_clear(p)
+	await _frames(40)
+
+
+func test_vault_non_keys() -> void:
+	var configs := [["ix", "neutral"], ["ix", "boost"], ["ix", "ranger"], ["ix", "ultimate"], ["echo", ""], ["sable", "flash"], ["sable", "counter"]]
+	for cfg in configs:
+		var lv = _stage()
+		var p = await _player(lv, SUMP_FAR, [cfg[0]], cfg[1] if cfg[0] == "ix" else "neutral")
+		if cfg[0] == "ix":
+			p.weapons = ["buster"] + WeaponShot.ORDER
+		if cfg[0] == "sable":
+			# SABLE without the crush style is no breaker: only style 1 (crush) is a key.
+			p.attack.style = 0 if cfg[1] == "flash" else 2
+		var tank = _pickup(lv, "prism_gecko_vault")
+		var got := [false]
+		tank.collected.connect(func(_pk): got[0] = true)
+		var min_x := [INF]
+		var track := func(): min_x[0] = minf(min_x[0], p.global_position.x)
+		physics_frame.connect(track)
+		await _non_key_attempts(p)
+		physics_frame.disconnect(track)
+		var name: String = cfg[0].to_upper() + (" " + cfg[1] if cfg[1] != "" else "")
+		if cfg[0] == "sable":
+			# A SABLE in another style still holds the key (she can switch to crush), so
+			# this only shows that the crush is what breaks it.
+			_check(_crack(lv) != null, "vault: SABLE %s style alone does not break the crack (crush is the key)" % cfg[1])
+		else:
+			_check(_crack(lv) != null and not got[0] and min_x[0] > VAULT_FACE_X - 1.0,
+					"vault non-key %s: crack stands, tank untouched, body never past the face (min x %.1f, face %.1f)" % [name, min_x[0], VAULT_FACE_X])
+		await _free(lv)
+	_done += 1
+
+
+## ECHO's crawler (10 x 12) against the crack and the vault's rock: no 1-tile gap exists.
+func test_vault_echo_crawl() -> void:
+	var lv = _stage()
+	var p = await _player(lv, SUMP_FAR, ["echo"])
+	var tank = _pickup(lv, "prism_gecko_vault")
+	var got := [false]
+	tank.collected.connect(func(_pk): got[0] = true)
+	p.in_down = true
+	await _frames(10)
+	p.in_dir = -1
+	await _frames(120)
+	var min_x: float = p.global_position.x
+	_clear(p)
+	await _frames(10)
+	_check(_crack(lv) != null and not got[0] and min_x > VAULT_FACE_X - 1.0,
+			"vault non-key ECHO crawling: stops at the crack (x %.1f)" % min_x)
+	await _free(lv)
+	_done += 1
+
+
+# --- shortcut --------------------------------------------------------------------------------------
+
+func test_shortcut_gate() -> void:
+	var lv = _stage()
+	await _frames(2)
+	var gate = lv.gates[0]
+	var sw = lv.switches[0]
+	var gcell := Vector2i(int(gate.position.x / T), int(gate.position.y / T)) if "position" in gate else Vector2i.ZERO
+	_check(not lv.open_groups.has("b"), "gate Q closed on a first visit")
+	var p = await _player(lv, Vector2i(124, 12), ["ix"])
+	p.in_dir = 1
+	for i in 90:
+		await physics_frame
+		if lv.open_groups.has("b"):
+			break
+	_clear(p)
+	await _frames(30)
+	_check(lv.open_groups.has("b"), "touching switch J opens group b (the service-corridor gate)")
+	await _free(lv)
+	_done += 1
+
+
+# --- ANY routes: replayed on the real bodies --------------------------------------------------------
+
+func _replay_to(target: Vector2i, start: Vector2i, id: String, ch: String) -> Dictionary:
+	var metrics: Dictionary = JSON.parse_string(FileAccess.get_file_as_string("res://tools/level_metrics.json"))
+	var phys = Physics.new(metrics)
+	var m = LevelMap.load_file(PATH)
+	var ck = Checks.new(m, metrics, phys, {"tree": self})
+	var res: Dictionary = ck.solve(Config.min_with([]), {}, [start], {"persist_open": false})
+	var tn: int = res.planner.node_touching(res, [target], true)
+	if tn < 0:
+		tn = res.planner.node_touching(res, [target])
+	if tn < 0:
+		return {"ok": false, "log": ["BASIC_MIN finds no route from %s to %s" % [start, target]], "route": []}
+	var route: Array = res.planner.route(res, tn)
+	var rp = Replay.new()
+	rp.setup(self, PATH, "prism_gecko", {}, [ch], "neutral", Vector2(start.x * 16 + 8, (start.y + 1) * 16), ck.state_planner({}))
+	var pk = _pickup(rp.lv, id)
+	if pk != null:
+		pk.collected.connect(func(_p): rp.fired = "reward")
+	var r: Dictionary = await rp.run(route, [target])
+	rp.teardown()
+	await _frames(2)
+	r["route"] = route
+	return r
+
+
+func test_brave_1_replay() -> void:
+	for ch in ["ix", "sable", "echo"]:
+		var r := await _replay_to(Vector2i(39, 4), Vector2i(72, 30), "brave_1", ch)
+		_check(r.ok, "brave_1 (ANY): %s climbs the well, passes the light-lie and the shelf exam and takes the capsule (%d steps%s)"
+				% [ch.to_upper(), r.route.size(), ("; " + "; ".join(r.log.slice(maxi(0, r.log.size() - 2)))) if not r.ok else ""])
+	_done += 1
+
+
+func test_alcove_replay() -> void:
+	for ch in ["ix", "sable", "echo"]:
+		var r := await _replay_to(Vector2i(167, 12), Vector2i(130, 12), "prism_gecko_alcove", ch)
+		_check(r.ok, "prism_gecko_alcove (ANY): %s crosses the bridge, walks through the balcony's light-lie and takes the tank (%d steps%s)"
+				% [ch.to_upper(), r.route.size(), ("; " + "; ".join(r.log.slice(maxi(0, r.log.size() - 2)))) if not r.ok else ""])
+	_done += 1
