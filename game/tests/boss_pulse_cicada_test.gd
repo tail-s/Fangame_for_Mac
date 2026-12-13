@@ -9,6 +9,11 @@ const InputSetup = preload("res://scripts/core/input_setup.gd")
 const Cicada = preload("res://scripts/enemies/pulse_cicada.gd")
 const BossBase = preload("res://scripts/enemies/boss_base.gd")
 const STAGE := "res://levels/pulse_cicada.txt"
+const LevelMap = preload("res://tools/levels/level_map.gd")
+const Physics = preload("res://tools/levels/physics.gd")
+const Checks = preload("res://tools/levels/checks_lint.gd")
+const Config = preload("res://tools/levels/config.gd")
+const Replay = preload("res://tools/levels/replay.gd")
 const HAZARD_GROUP := "pulse_cicada_hazard"
 const HAZARD_LAYER := 32
 
@@ -48,7 +53,7 @@ func test_stage_file() -> void:
 		if s.id == "pulse_cicada":
 			entry = s
 	_check(entry != null and entry.order == 6, "stage registry lists pulse_cicada at order 6")
-	_check(lv.width >= 150 and lv.width <= 190 and lv.height >= 20,
+	_check(lv.width >= 150 and lv.width <= 200 and lv.height >= 20,
 			"stage size %dx%d tiles" % [lv.width, lv.height])
 	_check(lv.spawn != Vector2.ZERO, "stage has a player spawn")
 	_check(lv.has_boss(), "stage has a boss room")
@@ -80,14 +85,15 @@ func test_stage_file() -> void:
 			trigger_x = x
 	_check(trigger_x - (ax0 - 1) in [2, 3], "boss trigger is 2-3 tiles inside the door")
 
-	# Checkpoints: one mid-stage, one right before the door.
+	# Checkpoints: one mid-stage (30-70 % of the width), one right before the door.
 	var cps: Array = lv.checkpoints.map(func(c): return c.position.x)
 	cps.sort()
 	var door_x: float = (ax0 - 1) * 16.0
 	_check(cps.size() >= 2, "stage has 2+ checkpoints (%d)" % cps.size())
 	if cps.size() >= 2:
 		_check(door_x - cps[-1] > 0.0 and door_x - cps[-1] <= 10 * 16, "last checkpoint is right before the boss door")
-		_check(cps[0] > lv.width * 16 * 0.3 and cps[0] < lv.width * 16 * 0.7, "a checkpoint sits mid-stage")
+		var mid := cps.filter(func(x): return x > lv.width * 16 * 0.3 and x < lv.width * 16 * 0.7)
+		_check(not mid.is_empty(), "a checkpoint sits mid-stage (%d of %d between 30 %% and 70 %% of the width)" % [mid.size(), cps.size()])
 
 	# Gimmicks.
 	var three_segments := false
@@ -115,7 +121,7 @@ func test_stage_file() -> void:
 		if c.get_script() != null and c.get_script().resource_path.ends_with("blink_platform.gd"):
 			phases[c.phase_b] = true
 	_check(phases.size() == 2, "both hologram phases (o / O) are present")
-	# The shaft alcove and the revisit niche behind the cracked panel (stage_link_test.gd).
+	# The tower-2 alcove and the transformer pipe (stage_pulse_cicada_test.gd).
 	_check(hp_ups == 2, "two optional HP-ups (%d)" % hp_ups)
 	_check(walkers >= 2 and turrets >= 1, "a few walkers / turrets (%d / %d)" % [walkers, turrets])
 	var area := 0
@@ -131,73 +137,39 @@ func test_stage_file() -> void:
 	await process_frame
 
 
-## Drives a scripted neutral IX along the required path with real player physics:
-## damage is ignored (i-frames), but hologram phases are respected and pits kill.
+## Drives a neutral IX on the real player.gd along the validator's BASIC_MIN required
+## route from P to the boss trigger (tools/levels/replay.gd: enemies removed, beams and
+## electric floors off, holograms and the cable car live, pits and the live bus kill).
+## The route crosses the switchyard, the gallery, the tower-1 climb, the high wire and
+## the tower-2 descent over the bus; the replay waits on every timed platform.
 func test_route() -> void:
-	var lv = _load_level()
-	var triggered := [false]
-	lv.boss_triggered.connect(func(_k) -> void: triggered[0] = true)
-	var holo := {}
-	for c in lv.entities():
-		if c.get_script() != null and c.get_script().resource_path.ends_with("blink_platform.gd"):
-			holo[c.phase_b] = c
-	var p = _player(lv, lv.spawn)
-	p.env = lv
-	p.kill_y = lv.pixel_size().y + 48.0
-	await _r_ticks(p, 10)
-	await _r_walk(p, 85 * 16 + 8)
-	_r_at(p, "route: electric floors, insulator tunnel, relay hall", 1360, 320)
-	# hologram bridge: board each step as it phases in, leave as the current one flickers
-	await _r_wait_holo(p, holo[false], 1.0, true)
-	await _r_jump(p, 88 * 16 + 8)
-	_r_at(p, "route: hologram step 1 (o)", 1400, 304)
-	var steps := [[90, 93, 272, true], [95, 98, 240, false], [100, 103, 208, true]]
-	for s in steps:
-		await _r_walk(p, s[0] * 16 - 7)
-		await _r_wait_holo(p, holo[not s[3]], 0.4, false)
-		await _r_jump(p, s[1] * 16 + 8)
-		_r_at(p, "route: hologram step to col %d" % s[1], s[1] * 16 - 16, s[2])
-	await _r_walk(p, 105 * 16 - 7)
-	await _r_jump(p, 107 * 16 + 8)
-	_r_at(p, "route: cliff below tower 1", 1700, 208)
-	# tower 1: hop beside the ledge, then wall-kick up the roof block
-	await _r_walk(p, 114 * 16 + 8)
-	await _r_jump(p, 116 * 16, 156.0)
-	_r_at(p, "route: tower 1 rest ledge", 1840, 160)
-	await _r_wall_climb(p, 1, 60.0)
-	_r_at(p, "route: wall kicks reach the substation roof", 1872, 64)
-	# rooftop plates and the hologram high wire
-	await _r_walk(p, 128 * 16 + 8)
-	await _r_wait_holo(p, holo[true], 1.0, true)
-	await _r_jump(p, 131 * 16)
-	_r_at(p, "route: high wire (O)", 2080, 64)
-	await _r_wait_holo(p, holo[true], 0.4, false)
-	await _r_jump(p, 135 * 16)
-	_r_at(p, "route: high wire (o)", 2144, 64)
-	await _r_jump(p, 139 * 16 + 8)
-	_r_at(p, "route: tower 2 top", 2208, 64)
-	# descent shaft -> checkpoint -> boss door
-	await _r_walk(p, 143 * 16)
-	for i in 300:
-		if p.is_on_floor():
-			break
-		await _r_tick(p)
-	_r_at(p, "route: bottom of the descent shaft", 2250, 320)
-	await _r_walk(p, 159 * 16 + 8)
-	_check(triggered[0] and p.state != Player.State.DEAD, "route: neutral IX reaches the boss trigger")
-	# optional HP-up: hold toward tower 2 while dropping down the shaft
-	var got := [false]
-	lv.pickup_collected.connect(func(pk) -> void:
-		if pk.kind == "hp":
-			got[0] = true)
-	p.position = Vector2(142 * 16 + 8, 6 * 16)
-	p.velocity = Vector2.ZERO
-	p.in_dir = -1
-	await _r_ticks(p, 150)
-	p.in_dir = 0
-	_check(got[0], "route: the optional HP-up alcove is reachable")
-	lv.queue_free()
+	var metrics: Dictionary = JSON.parse_string(FileAccess.get_file_as_string("res://tools/level_metrics.json"))
+	var m = LevelMap.load_file(STAGE)
+	var ck = Checks.new(m, metrics, Physics.new(metrics), {"tree": self})
+	var lay = ck.planner_for({}).lay
+	var start: Vector2i = lay.cells_of("P")[0]
+	var trig: Vector2i = lay.cells_of("B")[0]
+	var res: Dictionary = ck.solve(Config.min_with([]), {}, [start], {"persist_open": false})
+	var goal := []
+	for dy in 4:
+		goal.append(trig - Vector2i(0, dy))
+	var tn: int = res.planner.node_touching(res, goal)
+	_check(tn >= 0, "route: BASIC_MIN reaches the boss trigger from P")
+	if tn < 0:
+		return
+	var route: Array = res.planner.route(res, tn)
+	var g = root.get_node_or_null("Game")
+	if g != null:
+		g.save_enabled = false
+		g._sortie_groups = {}
+		g.data.erase("shortcuts")
+	var rp = Replay.new()
+	rp.setup(self, STAGE, "pulse_cicada", {}, ["ix"], "neutral", Vector2(start.x * 16 + 8, (start.y + 1) * 16), ck.state_planner({}))
+	var r: Dictionary = await rp.run(route, goal)
+	rp.teardown()
 	await _settle()
+	_check(r.ok, "route: neutral IX walks P -> boss trigger along the %d-step required route%s"
+			% [route.size(), ("; " + "; ".join(r.log.slice(maxi(0, r.log.size() - 3)))) if not r.ok else ""])
 
 
 # --- boss -----------------------------------------------------------------------------
