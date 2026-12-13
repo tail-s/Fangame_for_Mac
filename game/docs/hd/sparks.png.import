@@ -2,16 +2,16 @@
 
 importer="texture"
 type="CompressedTexture2D"
-uid="uid://0d4r28o240g4"
-path="res://.godot/imported/ceiling_spikes_girder.png-0152652b34eb9b893a217bd9993de4a9.ctex"
+uid="uid://c2ksdknr607lh"
+path="res://.godot/imported/sparks.png-aa3c86fad9dec25477a71835f94c78a5.ctex"
 metadata={
 "vram_texture": false
 }
 
 [deps]
 
-source_file="res://docs/hd/ceiling_spikes_girder.png"
-dest_files=["res://.godot/imported/ceiling_spikes_girder.png-0152652b34eb9b893a217bd9993de4a9.ctex"]
+source_file="res://docs/hd/sparks.png"
+dest_files=["res://.godot/imported/sparks.png-aa3c86fad9dec25477a71835f94c78a5.ctex"]
 
 [params]
 

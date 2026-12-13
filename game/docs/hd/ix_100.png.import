@@ -2,16 +2,16 @@
 
 importer="texture"
 type="CompressedTexture2D"
-uid="uid://1hx023hhe46t"
-path="res://.godot/imported/turret_backdrop.png-2c9690aed395660fc6a12cfe52404fdf.ctex"
+uid="uid://clpvhncj5mwrf"
+path="res://.godot/imported/ix_100.png-96edb4762b744998e53a29406209c60e.ctex"
 metadata={
 "vram_texture": false
 }
 
 [deps]
 
-source_file="res://docs/hd/turret_backdrop.png"
-dest_files=["res://.godot/imported/turret_backdrop.png-2c9690aed395660fc6a12cfe52404fdf.ctex"]
+source_file="res://docs/hd/ix_100.png"
+dest_files=["res://.godot/imported/ix_100.png-96edb4762b744998e53a29406209c60e.ctex"]
 
 [params]
 

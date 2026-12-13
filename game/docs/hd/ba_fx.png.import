@@ -2,16 +2,16 @@
 
 importer="texture"
 type="CompressedTexture2D"
-uid="uid://dmxxcblnuk77"
-path="res://.godot/imported/explosion_spark_trim.png-bbc04f66c2055ac3fc198538a59c8310.ctex"
+uid="uid://b8nuojdovpsr8"
+path="res://.godot/imported/ba_fx.png-fe9caaf608f70ffbaf4d3e78deb414d6.ctex"
 metadata={
 "vram_texture": false
 }
 
 [deps]
 
-source_file="res://docs/hd/explosion_spark_trim.png"
-dest_files=["res://.godot/imported/explosion_spark_trim.png-bbc04f66c2055ac3fc198538a59c8310.ctex"]
+source_file="res://docs/hd/ba_fx.png"
+dest_files=["res://.godot/imported/ba_fx.png-fe9caaf608f70ffbaf4d3e78deb414d6.ctex"]
 
 [params]
 
