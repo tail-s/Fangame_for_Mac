@@ -16,6 +16,14 @@ extends CharacterBody2D
 ##
 ## Subclasses set the tunables below in _init() and override the hooks.
 ## Bosses move kinematically (set `position` directly) and stay inside `arena`.
+##
+## HD WORLD (docs/hd/OWNERS.md "Enemies and bosses"): only track T5 edits this file. A
+## boss track converts its boss in the boss's OWN script by overriding _boss_draw_hd()
+## (draw with hd_art() + hd_redraw(), return true); _boss_draw() stays the 1x look and is
+## skipped while _boss_draw_hd() returns true. Flash (`white`), the reduced-flash dim
+## (self_modulate, carried to the HD art by hd_redraw), the death sequence (`_dying`)
+## and the shots (shoot / shoot_orb: enemy_shot.gd and prism_orb.gd, track T4a) need no
+## edit here.
 
 const Autoloads = preload("res://scripts/core/autoloads.gd")
 
@@ -26,6 +34,7 @@ const Layers = preload("res://scripts/core/layers.gd")
 const Explosion = preload("res://scripts/fx/explosion.gd")
 const EnemyShot = preload("res://scripts/combat/enemy_shot.gd")
 const PrismOrb = preload("res://scripts/combat/prism_orb.gd")
+const HdDraw = preload("res://scripts/hd/hd_draw.gd")
 
 # --- tunables (set in the subclass _init) ---
 var boss_name := "BOSS"
@@ -57,6 +66,8 @@ var _invuln := 0.0
 var _stagger_cd := 0.0
 var _dying := -1.0
 var _rng := RandomNumberGenerator.new()
+## The HD art node (hd_art), drawn outside the Actors group.
+var _hd_art: Node2D
 
 
 func _ready() -> void:
@@ -145,7 +156,10 @@ func _draw() -> void:
 	# "Reduce flashes" option: no white strobe, a short dim instead.
 	var flashes: bool = Autoloads.flashes()
 	self_modulate.a = 0.6 if _flash > 0.0 and not flashes else 1.0
-	_boss_draw(flashes and _flash > 0.0 and int(t * 30.0) % 2 == 0)
+	var white := flashes and _flash > 0.0 and int(t * 30.0) % 2 == 0
+	if _boss_draw_hd(white):
+		return
+	_boss_draw(white)
 
 
 # --- hooks to override ---------------------------------------------------------
@@ -173,6 +187,17 @@ func _boss_draw(white: bool) -> void:
 	draw_circle(Vector2.ZERO, hit_radius, Color.WHITE if white else Color("6543a2"))
 
 
+## HD look of the boss (HD WORLD): draw it and return true, or return false to draw the
+## 1x _boss_draw(). Override in the boss's own script, typically:
+##   func _boss_draw_hd(white: bool) -> bool:
+##       _hd_white = white
+##       hd_art(_paint_hd)      # made once; _paint_hd(ci) draws around (0, 0), HdDraw.cached
+##       hd_redraw()
+##       return true
+func _boss_draw_hd(_white: bool) -> bool:
+	return false
+
+
 ## A weakness hit: interrupt the current pattern (move to a recovery state).
 func _on_stagger() -> void:
 	pass
@@ -192,6 +217,23 @@ func _on_death() -> void:
 
 
 # --- helpers ------------------------------------------------------------------------
+
+## The boss's HD art node, made on the first call (HdDraw.actor_art: drawn on the level's
+## ActorsHd layer outside the Actors group shader, follows the boss, freed with it).
+## `painter(ci: CanvasItem)` draws the boss around (0, 0) in world units.
+func hd_art(painter: Callable) -> Node2D:
+	if _hd_art == null:
+		_hd_art = HdDraw.actor_art(self, painter)
+	return _hd_art
+
+
+## Redraws the HD art with the boss's visibility, modulate and reduced-flash dim.
+func hd_redraw() -> void:
+	if _hd_art == null or not is_instance_valid(_hd_art):
+		return
+	HdDraw.redraw_art(self, _hd_art)
+	_hd_art.self_modulate = self_modulate
+
 
 func player_pos() -> Vector2:
 	if player != null and is_instance_valid(player):

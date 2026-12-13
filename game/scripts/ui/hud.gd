@@ -13,6 +13,7 @@ const HdStyle = preload("res://scripts/hd/hd_style.gd")
 const WeaponShot = preload("res://scripts/combat/weapon_shot.gd")
 const InputSetup = preload("res://scripts/core/input_setup.gd")
 const SpriteVisual = preload("res://scripts/player/sprite_visual.gd")
+const Portrait = preload("res://scripts/ui/portrait.gd")
 
 const C_BG := Color("0a1326")
 const C_FRAME := Color("497593")
@@ -41,8 +42,9 @@ const ICON := Vector2i(17, 15)
 ## like the figure (SpriteVisual.texel_filter: nearest for pixel art, linear for
 ## denser art; the HUD itself draws nearest).
 static var _head_atlases := {}
-## Boss emblem: [top-left of the ICON window on art/portraits/<id>.png, mirror].
-## Mirrored crops face left, toward the player.
+## Boss emblem: [top-left of the ICON window on art/portraits/<id>.png in portrait
+## units (Portrait.BASE: pixels of a 1x portrait), mirror]. Mirrored crops face left,
+## toward the player.
 const BOSS_CROP := {
 	"cryo_narwhal": [Vector2i(43, 19), true], "eclipse": [Vector2i(31, 7), true],
 	"final_eden_core": [Vector2i(33, 25), false], "fragment": [Vector2i(32, 21), false],
@@ -421,7 +423,8 @@ func _draw_boss_emblem(at: Vector2) -> void:
 		_draw_crest(at + Vector2(8, 7))
 		return
 	var crop: Array = BOSS_CROP[id]
-	var src := Rect2(Vector2(crop[0]), Vector2(ICON))
+	var src := Portrait.src_rect(tex, Rect2(Vector2(crop[0]), Vector2(ICON)))
+	tex = Portrait.display(tex)
 	if crop[1]:
 		# Mirror in place: x -> 2 * at.x + ICON.x - x.
 		_gauges.draw_set_transform(Vector2(at.x * 2.0 + ICON.x, 0), 0.0, Vector2(-1, 1))

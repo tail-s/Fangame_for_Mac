@@ -1,28 +1,33 @@
 extends Node
 ## HD WORLD capture driver (tools only; main.gd loads it with load(), never preload, so
 ## exports do not carry it). Opens a normal window (create game/override.cfg first, see
-## game/docs/HD_WORLD.md "Capture and compare"), saves PNGs and quits.
+## game/docs/HD_WORLD.md "Capture and compare"), runs capture SETS, saves PNGs and quits.
 ##
-##   godot --path game -- --hdshots=/abs/out --view=2940x1846 [--hd-set=all|open|showcase|scroll|perf]
+##   godot --fixed-fps 60 --path game -- --hdshots=/abs/out --view=2940x1846 [--hd-set=all|perf|<set>[,<set>...]]
 ##
-## Sets (default all but perf):
-##   open      training stage, opening screen, the player standing          open.png
-##   showcase  tools/hd/showcase.txt with the training theme: screen A (room) and
-##             screen B (outside), each with a frozen tableau of the exemplar effects
-##             (tap / mid / full buster shots, muzzle flash, charge aura, hit spark,
-##             small explosion, HP / energy drops, walker, turret)    showcase_a.png, showcase_b.png
-##   scroll    training opening, the camera moved in 8 sub-unit steps (0.37 units
-##             each): tile seams or bleeding show up as lines that come and go  scroll_0..7.png
-##   perf      900 frames per scene (showcase A, training opening, the solar_fennec
-##             and terra_pangolin boss fights) while IX runs, jumps and fires; stress
-##             adds an explosion + spark every 6 frames and a drop every 30
-##             (`--hd-natural`: none); vsync off. Wall avg/p50/p95/p99, cpu, the
-##             physics / process monitors, draw calls and texture memory are printed
-##             as "hdperf ..." and written to perf.txt. `--hd-nohalo` skips every
-##             halo (to measure the additive fill), `--hd-scenes=a,b` picks scenes.
-##             Run one scene per process: a second boss room after a first one does
-##             not start (main keeps boss state), so the measurement stalls.
-## Everything is paused before a frame is grabbed, so a tableau is the same in every run.
+## This file is the shared PLUMBING (track T1a): argument parsing, set discovery, the
+## frame / pause / grab helpers, crops, the HD portrait bake (save_portrait) and the perf
+## stress driver. The sets themselves are files in tools/hd/shots/ (docs/hd/OWNERS.md
+## "Capture sets"): every tools/hd/shots/<set>.gd is discovered, so a track adds its own
+## set (tools/hd/shots/<track>.gd) without editing this file. A set script:
+##
+##   extends RefCounted
+##   const IN_ALL := false        # run by --hd-set=all (default false when missing)
+##   const ORDER := 100           # order inside "all" and in a comma list (default 100)
+##   func run(hs: Node) -> void:  # hs = this node; await its helpers
+##       hs.main.start_stage("training")
+##       await hs.frames(60)
+##       hs.grab("my_shot")       # paused grab, saved as <out>/my_shot.png
+##
+## Foundation sets (T1a): open, showcase, scroll (in "all"); stages and screens (the
+## proof sets of docs/hd/OWNERS.md: every stage's opening screen, title, stage select,
+## gallery, boss cut-in, boss room and HUD crops). `--hd-set=perf` is the stress /
+## natural performance run below (900 frames per scene; `--hd-natural`, `--hd-nohalo`,
+## `--hd-scenes=a,b`); `--hd-bloom` turns on real bloom for comparison.
+##
+## Determinism: run with `--fixed-fps 60` when comparing captures (process delta is then
+## fixed); every set starts from seed(1) and grabs are taken paused, so the same build
+## gives the same PNGs run after run (docs/hd/OWNERS.md "Proof").
 
 const PlayerShot = preload("res://scripts/combat/player_shot.gd")
 const Explosion = preload("res://scripts/fx/explosion.gd")
@@ -30,6 +35,12 @@ const HitSpark = preload("res://scripts/fx/hit_spark.gd")
 const Drop = preload("res://scripts/level/drop.gd")
 const HdDraw = preload("res://scripts/hd/hd_draw.gd")
 const SHOWCASE := "res://tools/hd/showcase.txt"
+const SETS_DIR := "res://tools/hd/shots/"
+## HD portrait (docs/hd/OWNERS.md "HD portrait"): the 80 x 56-unit window of today's
+## portraits at 16 px per unit, the boss origin 40 units from the left, 32 from the top.
+const PORTRAIT_UNITS := Vector2(80, 56)
+const PORTRAIT_ORIGIN := Vector2(40, 32)
+const PORTRAIT_DENSITY := 16.0
 
 var out_dir := ""
 var main: Node
@@ -37,6 +48,10 @@ var which := "all"
 ## perf: no injected explosions / sparks / drops (normal play), and the scenes to run.
 var natural := false
 var perf_scenes := ["showcase", "training", "boss_solar_fennec", "boss_terra_pangolin"]
+## --hd-write-portraits: save_portrait() also writes res://art/portraits/<id>.png.
+var write_portraits := false
+## Set name -> script, from SETS_DIR.
+var sets := {}
 
 
 func _ready() -> void:
@@ -52,181 +67,217 @@ func _ready() -> void:
 			natural = true
 		if a.begins_with("--hd-scenes="):
 			perf_scenes = Array(a.trim_prefix("--hd-scenes=").split(","))
+		if a == "--hd-write-portraits":
+			write_portraits = true
 	DirAccess.make_dir_recursive_absolute(out_dir)
+	sets = discover_sets()
 	_run.call_deferred()
+
+
+## Every capture set file in SETS_DIR: name (file name without .gd) -> script.
+static func discover_sets() -> Dictionary:
+	var out := {}
+	for f in ResourceLoader.list_directory(SETS_DIR):
+		if f.ends_with(".gd"):
+			var scr: GDScript = load(SETS_DIR + f)
+			if scr != null:
+				out[f.get_basename()] = scr
+	return out
+
+
+static func _const(scr: GDScript, key: String, fallback):
+	return scr.get_script_constant_map().get(key, fallback)
+
+
+## The sets a --hd-set value names ("all" = every set with IN_ALL, may be part of a
+## comma list), in ORDER (then name) order.
+func selected_sets(value: String) -> Array:
+	var names := []
+	for n in value.split(","):
+		if n == "all":
+			for k in sets:
+				if _const(sets[k], "IN_ALL", false) and not names.has(k):
+					names.append(k)
+		elif sets.has(n):
+			if not names.has(n):
+				names.append(n)
+		else:
+			push_error("hdshots: no capture set '%s' in %s (have %s)" % [n, SETS_DIR, ", ".join(sets.keys())])
+	names.sort_custom(func(a: String, b: String) -> bool:
+		var oa: int = _const(sets[a], "ORDER", 100)
+		var ob: int = _const(sets[b], "ORDER", 100)
+		return oa < ob or (oa == ob and a < b))
+	return names
 
 
 func _run() -> void:
 	Game.unlock_all()
 	Game.set_party(["ix"])
 	Game.data["cleared"] = []
-	if which in ["all", "open"]:
-		await _open()
-	if which in ["all", "showcase"]:
-		await _showcase()
-	if which in ["all", "scroll"]:
-		await _scroll()
 	if which == "perf":
 		await _perf()
+	else:
+		for n in selected_sets(which):
+			print("hdshots: set ", n)
+			seed(1)
+			get_tree().paused = false
+			Game.data["cleared"] = []
+			await sets[n].new().run(self)
 	get_tree().quit()
 
 
-func _frames(n: int) -> void:
+# --- helpers for capture sets ------------------------------------------------------------
+
+func frames(n: int) -> void:
 	for i in n:
 		await get_tree().physics_frame
 
 
-func _shot(shot_name: String) -> void:
+## Grabs the window as it is now into <out>/<shot_name>.png; returns the image.
+func shot(shot_name: String) -> Image:
 	RenderingServer.force_draw(false)
 	var img := get_viewport().get_texture().get_image()
 	img.save_png(out_dir.path_join(shot_name + ".png"))
 	print("hdshots: ", shot_name, " ", img.get_size())
+	return img
 
 
-func _p():
-	var p = main.player
-	p.scripted = true
-	p.god_mode = true
-	return p
+## Pauses the tree, grabs, resumes: the usual frozen grab of a set.
+func grab(shot_name: String) -> Image:
+	get_tree().paused = true
+	await frames(1)
+	var img := shot(shot_name)
+	get_tree().paused = false
+	return img
 
 
-func _release() -> void:
-	var p = _p()
-	p.in_dir = 0
-	p.in_jump = false
-	p.in_shoot = false
-	p.in_dash = false
+## Saves the region `px` (window pixels) of `img` as <out>/<crop_name>.png.
+func crop(img: Image, crop_name: String, px: Rect2i) -> void:
+	var r := px.intersection(Rect2i(Vector2i.ZERO, img.get_size()))
+	img.get_region(r).save_png(out_dir.path_join(crop_name + ".png"))
 
 
-func _place(pos: Vector2) -> void:
-	_release()
-	var p = _p()
-	p.global_position = pos
-	p.velocity = Vector2.ZERO
-	p.reset_physics_interpolation()
-	var cam: Camera2D = p.get_viewport().get_camera_2d()
+## Window pixels of a rect in canvas (design view) units, e.g. a HUD corner.
+func view_px(units: Rect2) -> Rect2i:
+	var xf := get_viewport().get_stretch_transform()
+	var a := xf * units.position
+	var b := xf * units.end
+	return Rect2i(Vector2i(a.round()), Vector2i((b - a).round()))
+
+
+func p():
+	var pl = main.player
+	pl.scripted = true
+	pl.god_mode = true
+	return pl
+
+
+func release() -> void:
+	var pl = p()
+	pl.in_dir = 0
+	pl.in_jump = false
+	pl.in_shoot = false
+	pl.in_dash = false
+
+
+func place(pos: Vector2) -> void:
+	release()
+	var pl = p()
+	pl.global_position = pos
+	pl.velocity = Vector2.ZERO
+	pl.reset_physics_interpolation()
+	var cam: Camera2D = pl.get_viewport().get_camera_2d()
 	if cam != null:
 		cam.reset_smoothing()
-	await _frames(3)
+	await frames(3)
 	if cam != null:
 		cam.reset_smoothing()
-	await _frames(2)
+	await frames(2)
 
 
-func _start_showcase() -> void:
+func start_showcase() -> void:
 	main.stage = {"id": "training", "name": "HD SHOWCASE", "path": SHOWCASE}
 	Game.clear_checkpoint()
 	main.load_level()
-	await _frames(40)
+	await frames(40)
 
 
-# --- sets -------------------------------------------------------------------------------
+## Boss room of `stage` with the fight started (every other stage counted as cleared so
+## the boss is the stage's full version). `wait` frames after the trigger (110: the
+## intro is over and the cut-in gone). The boss's own random generator is seeded so the
+## room looks the same in every run.
+func boss_room(stage: String, wait := 110) -> void:
+	Game.data["cleared"] = []
+	for other in main.stages:
+		if other.id != stage:
+			Game.data["cleared"].append(other.id)
+	main.start_stage(stage)
+	await frames(30)
+	var arena: Rect2 = main.level.arenas["main"].rect
+	await place(Vector2(arena.position.x + 48.0, arena.end.y - 2.0))
+	main._on_boss_trigger("main")
+	if main.boss != null and main.boss.get("_rng") is RandomNumberGenerator:
+		main.boss._rng.seed = 1
+	await frames(wait)
 
-func _open() -> void:
-	main.start_stage("training")
-	await _frames(60)
-	_p()
-	await _frames(30)
-	print("hdshots: open idle draw calls %d" % Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME))
+
+## HD portrait of `node` (docs/hd/OWNERS.md "HD portrait"): the PORTRAIT_UNITS window
+## with the node's origin at PORTRAIT_ORIGIN, rendered at PORTRAIT_DENSITY px per unit
+## through a temporary zoomed camera (runtime vector art stays sharp; tiles are behind
+## it anyway), HUD, player and cut-in hidden, mirrored when `mirror` (bosses face left
+## toward the player; portraits face right), opaque. Always saved as
+## <out>/portraits/<id>.png; with --hd-write-portraits also as res://art/portraits/<id>.png
+## with a mipmapped .import (then run `godot --headless --path game --import`). Needs a
+## window at least 1280 x 896 pixels (--view=2940x1846).
+func save_portrait(id: String, node: Node2D, mirror := true) -> Image:
+	var vp := get_viewport()
+	var px := Vector2i(PORTRAIT_UNITS * PORTRAIT_DENSITY)
+	var win := Vector2i(vp.get_texture().get_size())
+	if win.x < px.x or win.y < px.y:
+		push_error("hdshots: save_portrait needs a window of at least %s (have %s): use --view=2940x1846" % [px, win])
+		return null
+	var hidden := []
+	for n in [main.hud, main.player]:
+		if n != null and n.visible:
+			n.visible = false
+			hidden.append(n)
+	for c in main.get_children():
+		if c is CanvasLayer and c.get_script() == main.BossCutin and c.visible:
+			c.visible = false
+			hidden.append(c)
+	var prev := vp.get_camera_2d()
+	var cam := Camera2D.new()
+	var scale := vp.get_stretch_transform().get_scale().x
+	cam.zoom = Vector2.ONE * (PORTRAIT_DENSITY / scale)
+	node.get_parent().add_child(cam)
+	cam.global_position = node.global_position - PORTRAIT_ORIGIN + PORTRAIT_UNITS * 0.5
+	cam.make_current()
+	cam.reset_smoothing()
+	var was_paused := get_tree().paused
 	get_tree().paused = true
-	await _frames(1)
-	_shot("open")
-	get_tree().paused = false
-
-
-func _showcase() -> void:
-	await _start_showcase()
-	var lv = main.level
-	# Screen A: IX holding a full charge (aura) by the catwalk, effects frozen around.
-	await _place(Vector2(5 * 16 + 8, 12 * 16))
-	var p = _p()
-	p.in_shoot = true
-	await _frames(150)
-	_tableau(lv, Vector2(5 * 16, 12 * 16))
-	await _frames(1)
-	get_tree().paused = true
-	await _frames(1)
-	_shot("showcase_a")
-	get_tree().paused = false
-	# Release: the full charge fires with its muzzle flash.
-	p.in_shoot = false
-	await _frames(2)
-	get_tree().paused = true
-	await _frames(1)
-	_shot("showcase_a_fire")
-	get_tree().paused = false
-	await _frames(30)
-	# Screen B: outside, by the kill-zone pit.
-	await _place(Vector2(26 * 16 + 10, 12 * 16))
-	p.in_shoot = true
-	await _frames(70)
-	_tableau(lv, Vector2(29 * 16, 12 * 16))
-	await _frames(1)
-	get_tree().paused = true
-	await _frames(1)
-	_shot("showcase_b")
-	get_tree().paused = false
-	_release()
-	# A special weapon selected: the weapon bar and its emblem show in the HUD.
-	if p.weapons.size() > 1:
-		p.weapon_index = 1
-		await _frames(4)
-		get_tree().paused = true
-		await _frames(1)
-		_shot("showcase_hud_weapon")
-		get_tree().paused = false
-		p.weapon_index = 0
-
-
-## Frozen effects to the right of `feet` (world): three buster levels in flight, a hit
-## spark, a small and a mid explosion, both drops.
-func _tableau(lv: Node, feet: Vector2) -> void:
-	for i in 3:
-		var s := PlayerShot.new()
-		s.setup(i, 1)
-		s.position = feet + Vector2(40 + i * 34, -22 - i * 4)
-		s.velocity = Vector2.ZERO
-		s.life = 99.0
-		lv.add_child(s)
-		s.set_physics_process(false)
-	var spark := HitSpark.new()
-	spark.position = feet + Vector2(150, -30)
-	spark.normal = Vector2.LEFT
-	spark.duration = 99.0
-	spark._t = 0.05
-	lv.add_child(spark)
-	for spec in [[Vector2(178, -40), 5.0, 0.3], [Vector2(214, -34), 14.0, 0.25]]:
-		var fx := Explosion.new()
-		fx.position = feet + spec[0]
-		fx.size = spec[1]
-		fx.duration = 99.0
-		fx._t = 99.0 * spec[2]
-		lv.add_child(fx)
-	for spec in [["hp", Vector2(92, -2)], ["energy", Vector2(106, -2)]]:
-		var d := Drop.new()
-		d.kind = spec[0]
-		d.position = feet + spec[1]
-		d.life = 99.0
-		d._landed = true
-		if lv.get("actors") != null:
-			lv.actors.add_child(d)
-		else:
-			lv.add_child(d)
-
-
-func _scroll() -> void:
-	main.start_stage("training")
-	await _frames(60)
-	await _place(Vector2(12 * 16, 17 * 16))
-	var cam: Camera2D = get_viewport().get_camera_2d()
-	get_tree().paused = true
-	for i in 8:
-		cam.offset = Vector2(i * 0.37, -i * 0.21)
-		cam.force_update_scroll()
-		await get_tree().process_frame
-		_shot("scroll_%d" % i)
-	cam.offset = Vector2.ZERO
-	get_tree().paused = false
+	await get_tree().process_frame
+	await get_tree().process_frame
+	RenderingServer.force_draw(false)
+	var img := vp.get_texture().get_image()
+	img.convert(Image.FORMAT_RGBA8)
+	var crop_img := img.get_region(Rect2i((win - px) / 2, px))
+	if mirror:
+		crop_img.flip_x()
+	var opaque := Image.create(px.x, px.y, false, Image.FORMAT_RGBA8)
+	opaque.fill(Color.BLACK)
+	opaque.blend_rect(crop_img, Rect2i(Vector2i.ZERO, px), Vector2i.ZERO)
+	get_tree().paused = was_paused
+	if prev != null:
+		prev.make_current()
+	cam.queue_free()
+	for n in hidden:
+		n.visible = true
+	DirAccess.make_dir_recursive_absolute(out_dir.path_join("portraits"))
+	opaque.save_png(out_dir.path_join("portraits").path_join(id + ".png"))
+	print("hdshots: portrait ", id, " ", opaque.get_size())
+	if write_portraits:
+		load("res://tools/hd/atlas.gd").save(opaque, "res://art/portraits/%s.png" % id)
+	return opaque
 
 
 ## --hd-bloom: real bloom for comparison (2D HDR + WorldEnvironment glow).
@@ -245,35 +296,30 @@ func _bloom() -> void:
 	print("hdshots: bloom on (use_hdr_2d, glow)")
 
 
-## Boss room of `stage` with the fight started (every other stage counted as cleared so
-## the boss is the stage's full version).
-func _boss_room(stage: String) -> void:
-	Game.data["cleared"] = []
-	for other in main.stages:
-		if other.id != stage:
-			Game.data["cleared"].append(other.id)
-	main.start_stage(stage)
-	await _frames(30)
-	var arena: Rect2 = main.level.arenas["main"].rect
-	await _place(Vector2(arena.position.x + 48.0, arena.end.y - 2.0))
-	main._on_boss_trigger("main")
-	await _frames(110)
+# --- perf (shared stress driver) ---------------------------------------------------------
 
-
+## 900 frames per scene (showcase A, training opening, the solar_fennec and
+## terra_pangolin boss fights) while IX runs, jumps and fires; stress adds an explosion +
+## spark every 6 frames and a drop every 30 (`--hd-natural`: none); vsync off. Wall
+## avg/p50/p95/p99, cpu, the physics / process monitors, draw calls and texture memory
+## are printed as "hdperf ..." and written to perf.txt. `--hd-nohalo` skips every halo
+## (to measure the additive fill), `--hd-scenes=a,b` picks scenes. Run one scene per
+## process: a second boss room after a first one does not start (main keeps boss state),
+## so the measurement stalls.
 func _perf() -> void:
 	DisplayServer.window_set_vsync_mode(DisplayServer.VSYNC_DISABLED)
 	var lines: Array[String] = []
 	for scene: String in perf_scenes:
 		Game.data["cleared"] = []
 		if scene == "showcase":
-			await _start_showcase()
-			await _place(Vector2(3 * 16 + 8, 12 * 16))
+			await start_showcase()
+			await place(Vector2(3 * 16 + 8, 12 * 16))
 		elif scene.begins_with("boss_"):
-			await _boss_room(scene.trim_prefix("boss_"))
+			await boss_room(scene.trim_prefix("boss_"))
 		else:
 			main.start_stage(scene)
-			await _frames(40)
-		var p = _p()
+			await frames(40)
+		var pl = p()
 		var lv = main.level
 		var times := PackedFloat32Array()
 		var cpu := PackedFloat32Array()
@@ -283,12 +329,12 @@ func _perf() -> void:
 		seed(1)
 		var t_prev := Time.get_ticks_usec()
 		for i in 900:
-			p.in_dir = 1 if (i / 120) % 2 == 0 else -1
-			p.in_shoot = i % 50 < 40
-			p.in_jump = i % 90 < 10
+			pl.in_dir = 1 if (i / 120) % 2 == 0 else -1
+			pl.in_shoot = i % 50 < 40
+			pl.in_jump = i % 90 < 10
 			if i % 6 == 0 and not natural:
 				var fx := Explosion.new()
-				fx.position = p.global_position + Vector2(randf_range(-150, 150), randf_range(-120, -10))
+				fx.position = pl.global_position + Vector2(randf_range(-150, 150), randf_range(-120, -10))
 				fx.size = [5.0, 9.0, 14.0, 22.0][i % 4]
 				lv.add_child(fx)
 				var sp := HitSpark.new()
@@ -297,7 +343,7 @@ func _perf() -> void:
 			if i % 30 == 0 and not natural:
 				var d := Drop.new()
 				d.kind = "hp" if i % 60 == 0 else "energy"
-				d.position = p.global_position + Vector2(randf_range(-80, 80), -60)
+				d.position = pl.global_position + Vector2(randf_range(-80, 80), -60)
 				lv.add_child(d)
 			await get_tree().process_frame
 			var t := Time.get_ticks_usec()
@@ -310,7 +356,7 @@ func _perf() -> void:
 				phys += Performance.get_monitor(Performance.TIME_PHYSICS_PROCESS) * 1000.0
 				proc += Performance.get_monitor(Performance.TIME_PROCESS) * 1000.0
 			t_prev = t
-		_release()
+		release()
 		if main.boss != null and is_instance_valid(main.boss):
 			main.boss.queue_free()
 		main.boss = null
@@ -340,4 +386,3 @@ func _perf() -> void:
 	var f := FileAccess.open(out_dir.path_join("perf.txt"), FileAccess.WRITE)
 	f.store_string("\n".join(lines) + "\n")
 	f.close()
-

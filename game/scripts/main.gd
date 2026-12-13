@@ -87,16 +87,7 @@ func _ready() -> void:
 			add_child(shot)
 			return
 		if arg.begins_with("--hdshots="):
-			# HD WORLD captures (tools/hd/hd_shots.gd; loaded, not preloaded: tools only).
-			Game.save_enabled = false
-			Game.new_game()
-			Game.silent = true
-			Game.pin_window()
-			Game.apply_settings()
-			var hd: Node = load("res://tools/hd/hd_shots.gd").new()
-			hd.out_dir = arg.split("=", true, 1)[1]
-			hd.main = self
-			add_child(hd)
+			_start_hd_shots(arg.split("=", true, 1)[1])
 			return
 		if arg == "--flowcheck" or arg == "--perfcheck":
 			Game.save_enabled = false
@@ -110,6 +101,21 @@ func _ready() -> void:
 			return
 	Game.load_settings()
 	show_title()
+
+
+## HD WORLD captures (`-- --hdshots=<dir>`; tools/hd/hd_shots.gd, loaded, not preloaded:
+## tools only). Track T1a owns this function (docs/hd/OWNERS.md); the rest of main.gd is
+## SHARED-LOGIC.
+func _start_hd_shots(out_dir: String) -> void:
+	Game.save_enabled = false
+	Game.new_game()
+	Game.silent = true
+	Game.pin_window()
+	Game.apply_settings()
+	var hd: Node = load("res://tools/hd/hd_shots.gd").new()
+	hd.out_dir = out_dir
+	hd.main = self
+	add_child(hd)
 
 
 func _process(delta: float) -> void:

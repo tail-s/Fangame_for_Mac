@@ -153,11 +153,15 @@ var _ice_tiles: Texture2D
 var _trim_tiles: Texture2D
 ## HD WORLD (scripts/hd/): the stage's tileset is baked at HD, so its trim, spikes,
 ## catwalks, panes and void are drawn with the HD kit too. Stages not converted yet keep
-## every 1x drawing path exactly as before.
+## every 1x drawing path exactly as before. Every drawing role of this file is one line
+## that calls a seam (level_tiles_hd.gd: architecture, track T1a; level_devices_hd.gd:
+## devices and hazards, track T2); the seam draws HD or calls back the role's 1x body
+## (`_draw_<role>_1x`), so no track edits this file (docs/hd/OWNERS.md). `_hd`, the
+## textures and `_hd_pal` are set by `_hd_tiles.setup()` in _build.
 var _hd := false
 var _hd_pal := {}
-var _hd_tiles: LevelTilesHd
-var _hd_dev: LevelDevicesHd
+var _hd_tiles: LevelTilesHd = LevelTilesHd.new(self)
+var _hd_dev: LevelDevicesHd = LevelDevicesHd.new(self)
 static var _tilesets := {}
 ## `func(req: String) -> bool` used for `; @alt` / `; @change` lines (GDD §5-4
 ## cross-stage changes). Unset = every requirement unmet (original layout).
@@ -710,16 +714,9 @@ func _build() -> void:
 	_tileset = tileset(theme)
 	_ice_tiles = tileset("ice")
 	_trim_tiles = tileset(meta.get("trim", "trim"))
-	var hd_set := HdTex.tileset(theme)
-	_hd = hd_set != null
-	if _hd:
-		_tileset = hd_set
-		_hd_pal = HdPalette.get_palette(theme)
-		_hd_tiles = LevelTilesHd.new(self)
-		_hd_dev = LevelDevicesHd.new(self)
-		var hd_trim := HdTex.tileset(meta.get("trim", "trim"))
-		if hd_trim != null:
-			_trim_tiles = hd_trim
+	# HD WORLD: the seams decide whether the stage draws HD and pick its textures.
+	_hd_tiles.setup(theme)
+	_hd_dev.setup(theme)
 	_index_spans()
 	# Switch groups open at load (E6): known before anything is built, so beams pass
 	# opened gates, gates start open and cut devices start off.
@@ -1451,7 +1448,7 @@ func draw_cells(ci: CanvasItem, r: Rect2i) -> void:
 			var c := cell(x, y)
 			var pos := Vector2(x * TILE, y * TILE)
 			if c != "~" and not is_solid(x, y) and _in_water(x, y):
-				_ci.draw_rect(Rect2(pos, Vector2(TILE, TILE)), Color(0.2, 0.5, 0.85, 0.28))
+				_draw_submerged(x, y, pos)
 			match c:
 				"#", "e":
 					_draw_solid(x, y, pos)
@@ -1475,30 +1472,60 @@ func draw_cells(ci: CanvasItem, r: Rect2i) -> void:
 				"~":
 					_draw_water(x, y, pos)
 				"z":
-					# Low gravity: sparse violet motes (a small star or a dot).
-					if (x + y) % 3 == 0:
-						var hz := absi((x * 73856093) ^ (y * 19349663))
-						var mp := pos + Vector2(4 + hz % 8, 4 + (hz >> 3) % 8)
-						if hz % 2 == 0:
-							_ci.draw_rect(Rect2(mp - Vector2(1, 0), Vector2(3, 1)), Color("b78af3", 0.3))
-							_ci.draw_rect(Rect2(mp - Vector2(0, 1), Vector2(1, 3)), Color("b78af3", 0.3))
-							_ci.draw_rect(Rect2(mp, Vector2(1, 1)), Color("e2d4ff", 0.6))
-						else:
-							_ci.draw_rect(Rect2(mp, Vector2(1, 1)), Color("b78af3", 0.5))
-							_ci.draw_rect(Rect2(mp + Vector2(0, 2), Vector2(1, 2)), Color("b78af3", 0.18))
+					_draw_lowg(x, y, pos)
 				"|":
-					# Updraft: light column between two rails, upward chevrons.
-					var lift := Color("71dedf")
-					_ci.draw_rect(Rect2(pos + Vector2(4, 0), Vector2(8, TILE)), Color(lift, 0.14))
-					for rx in [3, 12]:
-						_ci.draw_rect(Rect2(pos + Vector2(rx, 0), Vector2(1, TILE)), Color(lift, 0.45))
-						_ci.draw_rect(Rect2(pos + Vector2(rx, 6), Vector2(1, 3)), Color("d7edf3", 0.6))
-					for chev in [[3.0, 0.7], [10.0, 0.3]]:
-						var cy: float = chev[0]
-						for k in 4:
-							_ci.draw_rect(Rect2(pos + Vector2(7 - k, cy + k), Vector2(1, 2)), Color("d7edf3", chev[1]))
-							_ci.draw_rect(Rect2(pos + Vector2(8 + k, cy + k), Vector2(1, 2)), Color("d7edf3", chev[1]))
-					_ci.draw_rect(Rect2(pos + Vector2(7, 2), Vector2(2, 1)), Color(1, 1, 1, 0.75))
+					_draw_lift(x, y, pos)
+
+
+# --- drawing roles: one seam call each (HD WORLD; 1x bodies below them) ----------------
+# T2 (level_devices_hd.gd) draws: submerged cells, low gravity, updrafts, arena doors,
+# electric-floor edges, sealed gates, spikes, mirrors, water. T1a (level_tiles_hd.gd):
+# tiles, ice, fake tiles, catwalks, panes, cover, the back layer (windows, props), voids.
+
+func _draw_submerged(x: int, y: int, pos: Vector2) -> void:
+	_hd_dev.draw_submerged(_ci, x, y, pos)
+
+
+func _draw_lowg(x: int, y: int, pos: Vector2) -> void:
+	_hd_dev.draw_lowg(_ci, x, y, pos)
+
+
+func _draw_lift(x: int, y: int, pos: Vector2) -> void:
+	_hd_dev.draw_lift(_ci, x, y, pos)
+
+
+## A non-water cell inside a body of water: tinted like the water around it.
+func _draw_submerged_1x(_x: int, _y: int, pos: Vector2) -> void:
+	_ci.draw_rect(Rect2(pos, Vector2(TILE, TILE)), Color(0.2, 0.5, 0.85, 0.28))
+
+
+## Low gravity: sparse violet motes (a small star or a dot).
+func _draw_lowg_1x(x: int, y: int, pos: Vector2) -> void:
+	if (x + y) % 3 == 0:
+		var hz := absi((x * 73856093) ^ (y * 19349663))
+		var mp := pos + Vector2(4 + hz % 8, 4 + (hz >> 3) % 8)
+		if hz % 2 == 0:
+			_ci.draw_rect(Rect2(mp - Vector2(1, 0), Vector2(3, 1)), Color("b78af3", 0.3))
+			_ci.draw_rect(Rect2(mp - Vector2(0, 1), Vector2(1, 3)), Color("b78af3", 0.3))
+			_ci.draw_rect(Rect2(mp, Vector2(1, 1)), Color("e2d4ff", 0.6))
+		else:
+			_ci.draw_rect(Rect2(mp, Vector2(1, 1)), Color("b78af3", 0.5))
+			_ci.draw_rect(Rect2(mp + Vector2(0, 2), Vector2(1, 2)), Color("b78af3", 0.18))
+
+
+## Updraft: light column between two rails, upward chevrons.
+func _draw_lift_1x(_x: int, _y: int, pos: Vector2) -> void:
+	var lift := Color("71dedf")
+	_ci.draw_rect(Rect2(pos + Vector2(4, 0), Vector2(8, TILE)), Color(lift, 0.14))
+	for rx in [3, 12]:
+		_ci.draw_rect(Rect2(pos + Vector2(rx, 0), Vector2(1, TILE)), Color(lift, 0.45))
+		_ci.draw_rect(Rect2(pos + Vector2(rx, 6), Vector2(1, 3)), Color("d7edf3", 0.6))
+	for chev in [[3.0, 0.7], [10.0, 0.3]]:
+		var cy: float = chev[0]
+		for k in 4:
+			_ci.draw_rect(Rect2(pos + Vector2(7 - k, cy + k), Vector2(1, 2)), Color("d7edf3", chev[1]))
+			_ci.draw_rect(Rect2(pos + Vector2(8 + k, cy + k), Vector2(1, 2)), Color("d7edf3", chev[1]))
+	_ci.draw_rect(Rect2(pos + Vector2(7, 2), Vector2(2, 1)), Color(1, 1, 1, 0.75))
 
 
 ## Arena doors (the tiles themselves are drawn by the chunks).
@@ -1507,41 +1534,60 @@ func _draw() -> void:
 		var a: Dictionary = arenas[kind]
 		if a.get("door") == null:
 			continue
-		var r: Rect2 = a.door_rect
-		if a.closed:
-			# Blast shutter (DOOR_TEX cells: single / top / middle / bottom).
-			var n := int(r.size.y / TILE)
-			for cx in range(int(r.position.x), int(r.end.x), TILE):
-				for i in n:
-					var piece := 0 if n == 1 else (1 if i == 0 else (3 if i == n - 1 else 2))
-					draw_texture_rect_region(DOOR_TEX, Rect2(cx, r.position.y + i * TILE, TILE, TILE),
-							Rect2(piece * TILE, 0, TILE, TILE))
-		else:
-			# Open: the shutter's guide rails, faint, with ticks every half tile.
-			var rail := Color("497593", 0.4)
-			draw_rect(Rect2(r.position.x + 1, r.position.y, 1, r.size.y), rail)
-			draw_rect(Rect2(r.end.x - 2, r.position.y, 1, r.size.y), rail)
-			draw_rect(Rect2(r.position.x + 1, r.position.y, r.size.x - 2, 2), Color("497593", 0.5))
-			var yy := r.position.y + 4.0
-			while yy < r.end.y:
-				draw_rect(Rect2(r.position.x + 2, yy, 2, 1), rail)
-				draw_rect(Rect2(r.end.x - 4, yy, 2, 1), rail)
-				yy += 8.0
+		_draw_arena_door(a)
+
+
+func _draw_arena_door(a: Dictionary) -> void:
+	_hd_dev.draw_arena_door(self, a)
+
+
+## One arena's boss door on the level node: the closed shutter or the open rails.
+func _draw_arena_door_1x(a: Dictionary) -> void:
+	var r: Rect2 = a.door_rect
+	if a.closed:
+		# Blast shutter (DOOR_TEX cells: single / top / middle / bottom).
+		var n := int(r.size.y / TILE)
+		for cx in range(int(r.position.x), int(r.end.x), TILE):
+			for i in n:
+				var piece := 0 if n == 1 else (1 if i == 0 else (3 if i == n - 1 else 2))
+				draw_texture_rect_region(DOOR_TEX, Rect2(cx, r.position.y + i * TILE, TILE, TILE),
+						Rect2(piece * TILE, 0, TILE, TILE))
+	else:
+		# Open: the shutter's guide rails, faint, with ticks every half tile.
+		var rail := Color("497593", 0.4)
+		draw_rect(Rect2(r.position.x + 1, r.position.y, 1, r.size.y), rail)
+		draw_rect(Rect2(r.end.x - 2, r.position.y, 1, r.size.y), rail)
+		draw_rect(Rect2(r.position.x + 1, r.position.y, r.size.x - 2, 2), Color("497593", 0.5))
+		var yy := r.position.y + 4.0
+		while yy < r.end.y:
+			draw_rect(Rect2(r.position.x + 2, yy, 2, 1), rail)
+			draw_rect(Rect2(r.end.x - 4, yy, 2, 1), rail)
+			yy += 8.0
 
 
 func _draw_solid(x: int, y: int, pos: Vector2) -> void:
 	_draw_tile(_tileset, x, y, pos)
 	if cell(x, y) == "e" and not _looks_solid(x, y - 1):
-		_ci.draw_rect(Rect2(pos + Vector2(0, 1), Vector2(TILE, 2)), Color("efcf5f"))
+		_draw_electric_edge(x, y, pos)
+
+
+func _draw_electric_edge(x: int, y: int, pos: Vector2) -> void:
+	_hd_dev.draw_electric_edge(_ci, x, y, pos)
+
+
+## The live strip on top of an electric floor cell ('e' with open air above).
+func _draw_electric_edge_1x(_x: int, _y: int, pos: Vector2) -> void:
+	_ci.draw_rect(Rect2(pos + Vector2(0, 1), Vector2(TILE, 2)), Color("efcf5f"))
+
+
+func _draw_tile(tex: Texture2D, x: int, y: int, pos: Vector2) -> void:
+	_hd_tiles.draw_tile(_ci, tex, x, y, pos)
 
 
 ## One tile from a baked tileset (tools/bake_tiles.gd): the column is the mask of
 ## exposed sides (1 up, 2 right, 4 down, 8 left), the row a surface variant picked
 ## from the position (plain most of the time).
-func _draw_tile(tex: Texture2D, x: int, y: int, pos: Vector2) -> void:
-	if _hd and HdTex.is_hd(tex):
-		_hd_tiles.draw_tile(_ci, tex, x, y, pos)
-		return
+func _draw_tile_1x(tex: Texture2D, x: int, y: int, pos: Vector2) -> void:
 	# Under a kill zone the wall goes on down into the void: no floor cap there.
 	var m := (1 if not _looks_solid(x, y - 1) and cell(x, y - 1) != "*" else 0) | (2 if not _looks_solid(x + 1, y) else 0) \
 			| (4 if not _looks_solid(x, y + 1) else 0) | (8 if not _looks_solid(x - 1, y) else 0)
@@ -1581,10 +1627,18 @@ func _in_water(x: int, y: int) -> bool:
 
 
 func _draw_ice(x: int, y: int, pos: Vector2) -> void:
+	_hd_tiles.draw_ice(_ci, x, y, pos)
+
+
+func _draw_ice_1x(x: int, y: int, pos: Vector2) -> void:
 	_draw_tile(_ice_tiles, x, y, pos)
 
 
 func _draw_water(x: int, y: int, pos: Vector2) -> void:
+	_hd_dev.draw_water(_ci, x, y, pos)
+
+
+func _draw_water_1x(x: int, y: int, pos: Vector2) -> void:
 	_ci.draw_rect(Rect2(pos, Vector2(TILE, TILE)), Color(0.2, 0.5, 0.85, 0.28))
 	if cell(x, y - 1) != "~":
 		# Surface: bright rim with wave crests and troughs, a lit band under it.
@@ -1603,8 +1657,12 @@ func _draw_water(x: int, y: int, pos: Vector2) -> void:
 			_ci.draw_rect(Rect2(pos + Vector2(2 + hw % 10, 3 + (hw >> 4) % 10), Vector2(3, 1)), Color(0.6, 0.85, 1.0, 0.18))
 
 
-## Fake tiles look like solid ground unless Vanguard HEAD reveals them.
 func _draw_fake(x: int, y: int, pos: Vector2) -> void:
+	_hd_tiles.draw_fake(_ci, x, y, pos)
+
+
+## Fake tiles look like solid ground unless Vanguard HEAD reveals them.
+func _draw_fake_1x(x: int, y: int, pos: Vector2) -> void:
 	if reveal:
 		# Scanned void: faint gold fill, dashed frame, solid corner brackets, a pixel X.
 		var g := Color("f0b84a")
@@ -1632,8 +1690,12 @@ func _looks_solid(x: int, y: int) -> bool:
 	return is_solid(x, y) or (cell(x, y) == "f" and not reveal) or _cover_solid(x, y)
 
 
-## Sealed gate: solid until a cross-stage change opens it (see `; @alt`).
 func _draw_gate(x: int, y: int, pos: Vector2) -> void:
+	_hd_dev.draw_gate(_ci, x, y, pos)
+
+
+## Sealed gate: solid until a cross-stage change opens it (see `; @alt`).
+func _draw_gate_1x(x: int, y: int, pos: Vector2) -> void:
 	# Gold posts, shutter slats with a hazard band; the top cell carries the lock.
 	var top := cell(x, y - 1) != "g"
 	var bottom := cell(x, y + 1) != "g"
@@ -1642,12 +1704,13 @@ func _draw_gate(x: int, y: int, pos: Vector2) -> void:
 			Rect2(piece * TILE, 0, TILE, TILE))
 
 
+func _draw_spikes(pos: Vector2, side: Vector2i) -> void:
+	_hd_dev.draw_spikes(_ci, pos, side)
+
+
 ## Two steel spikes with red tips on a bolted base, turned so the base sits on the
 ## solid the strip is attached to (E7: floor, ceiling, left or right wall).
-func _draw_spikes(pos: Vector2, side: Vector2i) -> void:
-	if _hd:
-		_hd_dev.draw_spikes(_ci, pos, side)
-		return
+func _draw_spikes_1x(pos: Vector2, side: Vector2i) -> void:
 	if side == Vector2i.DOWN:
 		_ci.draw_texture(SPIKES_TEX, pos)
 		return
@@ -1658,18 +1721,23 @@ func _draw_spikes(pos: Vector2, side: Vector2i) -> void:
 
 
 func _draw_mirror(pos: Vector2, slash: bool) -> void:
+	_hd_dev.draw_mirror(_ci, pos, slash)
+
+
+func _draw_mirror_1x(pos: Vector2, slash: bool) -> void:
 	# Reflector plate on the diagonal, clamped at both ends.
 	_ci.draw_texture_rect_region(MIRROR_TEX, Rect2(pos, Vector2(TILE, TILE)),
 			Rect2((0 if slash else 1) * TILE, 0, TILE, TILE))
 
 
+func _draw_catwalk(x: int, y: int, pos: Vector2) -> void:
+	_hd_tiles.draw_catwalk(_ci, x, y, pos)
+
+
 ## Catwalk (E5): a steel deck across the top of the cell over a light truss. At an end
 ## against a wall a bracket holds it; at a free end a post runs down to the ground when
 ## there is ground within POST_REACH cells, else the truss just ends in a short cap.
-func _draw_catwalk(x: int, y: int, pos: Vector2) -> void:
-	if _hd:
-		_hd_tiles.draw_catwalk(_ci, x, y, pos)
-		return
+func _draw_catwalk_1x(x: int, y: int, pos: Vector2) -> void:
 	_ci.draw_rect(Rect2(pos, Vector2(TILE, 4)), STEEL[0])
 	_ci.draw_rect(Rect2(pos + Vector2(0, 0), Vector2(TILE, 1)), STEEL[4])
 	_ci.draw_rect(Rect2(pos + Vector2(0, 1), Vector2(TILE, 2)), STEEL[3])
@@ -1718,14 +1786,20 @@ func _post_ground(x: int, y: int) -> int:
 	return 0
 
 
+func _draw_pane(x: int, y: int, pos: Vector2) -> void:
+	_hd_tiles.draw_pane(_ci, x, y, pos)
+
+
+## The stage's pane look (PANES): "glass", "ice" or "grille".
+func pane_look() -> String:
+	return PANES.get(meta.get("id", ""), "glass")
+
+
 ## Pane (E2): a solid drawn as glass, ice or a grille over its own cell's back layer
 ## (which shows the sky when the pane looks out). Framed where it meets anything but
 ## another pane.
-func _draw_pane(x: int, y: int, pos: Vector2) -> void:
-	var look: String = PANES.get(meta.get("id", ""), "glass")
-	if _hd and look == "glass":
-		_hd_tiles.draw_pane(_ci, x, y, pos)
-		return
+func _draw_pane_1x(x: int, y: int, pos: Vector2) -> void:
+	var look: String = pane_look()
 	var cell_rect := Rect2(pos, Vector2(TILE, TILE))
 	var h := absi((x * 73856093) ^ (y * 19349663))
 	match look:
@@ -1772,6 +1846,11 @@ func _draw_pane(x: int, y: int, pos: Vector2) -> void:
 ## for '%' and trim for '&', joined with the walls around it.
 func draw_cover(ci: CanvasItem, cells: Dictionary) -> void:
 	_ci = ci
+	_hd_tiles.draw_cover(ci, cells)
+
+
+func _draw_cover_1x(ci: CanvasItem, cells: Dictionary) -> void:
+	_ci = ci
 	for c: Vector2i in cells:
 		_draw_tile(_trim_tiles if cells[c] == "&" else _tileset, c.x, c.y, Vector2(c) * TILE)
 
@@ -1784,9 +1863,11 @@ func draw_cover(ci: CanvasItem, cells: Dictionary) -> void:
 ## darkening as one rect per run, then edges and props), so a chunk is a few batches.
 func draw_back(ci: CanvasItem, r: Rect2i) -> void:
 	_ci = ci
-	if _hd:
-		_hd_tiles.draw_back(ci, r)
-		return
+	_hd_tiles.draw_back(ci, r)
+
+
+func _draw_back_1x(ci: CanvasItem, r: Rect2i) -> void:
+	_ci = ci
 	if _codes.size() != width * height or width == 0:
 		return
 	var star := 42  # '*'
@@ -1871,9 +1952,13 @@ func draw_back(ci: CanvasItem, r: Rect2i) -> void:
 				_draw_prop(b, x, y, Vector2(x * TILE, y * TILE))
 
 
+func _draw_window_frame(x: int, y: int, pos: Vector2) -> void:
+	_hd_tiles.draw_window(_ci, x, y, pos)
+
+
 ## `;B|` window '_' (E2b): a steel frame where it meets back wall (lintel, jambs and a
 ## deeper sill with a lit top), its inner edge lit.
-func _draw_window_frame(x: int, y: int, pos: Vector2) -> void:
+func _draw_window_frame_1x(x: int, y: int, pos: Vector2) -> void:
 	# side: [neighbour, frame rect, lit inner edge, its colour]
 	var sides := [
 		[Vector2i.UP, Rect2(0, 0, TILE, 2), Rect2(0, 1, TILE, 1), STEEL[2]],
@@ -1891,13 +1976,20 @@ func _draw_window_frame(x: int, y: int, pos: Vector2) -> void:
 		_ci.draw_rect(Rect2(pos + lit.position, lit.size), s[3])
 
 
+func _draw_void(x: int, y: int, pos: Vector2) -> void:
+	_hd_tiles.draw_void(_ci, x, y, pos)
+
+
+## The stage's kill-zone look (VOIDS): "vacuum", "shredder", "molten", "magnetic", "bus"
+## or "data".
+func void_style() -> String:
+	return VOIDS.get(meta.get("id", ""), "vacuum")
+
+
 ## Kill zone (E7): the stage's themed void, solid dark with its pattern and a hot edge
 ## where its surface is open.
-func _draw_void(x: int, y: int, pos: Vector2) -> void:
-	var style: String = VOIDS.get(meta.get("id", ""), "vacuum")
-	if _hd and style == "vacuum":
-		_hd_tiles.draw_void(_ci, x, y, pos)
-		return
+func _draw_void_1x(x: int, y: int, pos: Vector2) -> void:
+	var style: String = void_style()
 	var h := absi((x * 73856093) ^ (y * 19349663))
 	var top := cell(x, y - 1) != "*" and not is_solid(x, y - 1)
 	var cell_rect := Rect2(pos, Vector2(TILE, TILE))
@@ -1959,9 +2051,13 @@ func _draw_void(x: int, y: int, pos: Vector2) -> void:
 				_ci.draw_rect(Rect2(pos + Vector2(0, 1), Vector2(TILE, 2)), Color("8fd8ff", 0.25))
 
 
+func _draw_prop(b: String, x: int, y: int, pos: Vector2) -> void:
+	_hd_tiles.draw_prop(_ci, b, x, y, pos)
+
+
 ## `;B|` props (E2b), drawn dim over the back wall: column, lamp, pipe or rail, cable,
 ## shelf or sign.
-func _draw_prop(b: String, x: int, y: int, pos: Vector2) -> void:
+func _draw_prop_1x(b: String, x: int, y: int, pos: Vector2) -> void:
 	var dim := Color(0.55, 0.6, 0.7)
 	match b:
 		"T":

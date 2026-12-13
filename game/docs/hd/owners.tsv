@@ -1,0 +1,175 @@
+# HD WORLD file ownership, machine-readable (docs/hd/OWNERS.md explains it; tools/hd/check_owners.sh reads it).
+# Track T1a owns this file. Tab-separated columns:
+#   path      glob relative to game/ ("*" one path segment, "**" any depth, "{a,b}" alternatives,
+#             "{track}" any track id, which then becomes the owner); "X.uid" / "X.import" follow X
+#   owner     a track id (t1a ... t7b), {track}, FROZEN, LEVEL-EFFORT, CHARACTER-EFFORT or SHARED-LOGIC;
+#             a trailing "!" marks a documented exception (check_owners.sh --allow-exceptions)
+#   parts     optional: comma-separated declaration patterns this row owns inside the file ("_draw*",
+#             "Icicle._draw" for a function of an inner class, "var:_hd*", "const:Hd*", "header"), or
+#             "line:REGEX" for single changed lines; empty = the whole file
+# FIRST MATCH WINS, top to bottom: for a path, the rows whose glob matches are tried in order and each
+# changed declaration (or line) belongs to the first row whose parts match it. Every per-part group
+# ends with a whole-file row, so nothing is unassigned and nothing is owned twice.
+# New drawing functions in a shared file must be named _draw* / _paint* / paint_* / *_hd* (OWNERS.md).
+@tracks	t1a t1b t1c t2 t3 t4a t4b t4c t5 t5b t6 t7a t7b
+@owners	FROZEN LEVEL-EFFORT CHARACTER-EFFORT SHARED-LOGIC
+
+# --- per-track file-name conventions (any track) ---------------------------------------------------
+tools/hd/shots/{track}.gd	{track}
+tools/hd/bakes/{track}.gd	{track}
+tests/hd_{track}_test.gd	{track}
+docs/hd/tracks/{track}.md	{track}
+docs/hd/tracks/{track}/**	{track}
+
+# --- tilesets: painter, tile palette, HD atlas, 1x atlas -------------------------------------------
+tools/hd/tilesets/{training,trim,prism_gecko,gravity_albatross}.gd	t1a
+tools/hd/tilesets/{solar_fennec,cryo_narwhal,ice}.gd	t1b
+tools/hd/tilesets/{terra_pangolin,pulse_cicada,final_eden_core}.gd	t1c
+scripts/hd/palettes/tiles_{training,trim,prism_gecko,gravity_albatross}.gd	t1a
+scripts/hd/palettes/tiles_{solar_fennec,cryo_narwhal,ice}.gd	t1b
+scripts/hd/palettes/tiles_{terra_pangolin,pulse_cicada,final_eden_core}.gd	t1c
+art/hd/tiles/{training,trim,prism_gecko,gravity_albatross}.png	t1a
+art/hd/tiles/{solar_fennec,cryo_narwhal,ice}.png	t1b
+art/hd/tiles/{terra_pangolin,pulse_cicada,final_eden_core}.png	t1c
+art/tiles/{training,trim,prism_gecko,gravity_albatross}.png	t1a
+art/tiles/{solar_fennec,cryo_narwhal,ice}.png	t1b
+art/tiles/{terra_pangolin,pulse_cicada,final_eden_core}.png	t1c
+
+# --- the tracks' own palette tables ----------------------------------------------------------------
+scripts/hd/palettes/devices_t2.gd	t2
+scripts/hd/palettes/fx_t3.gd	t3
+scripts/hd/palettes/enemies_t4.gd	t4a
+scripts/hd/palettes/bosses_t4b.gd	t4b
+scripts/hd/palettes/bosses_t4c.gd	t4c
+scripts/hd/palettes/bosses_t5.gd	t5
+scripts/hd/palettes/bosses_t5b.gd	t5b
+scripts/hd/palettes/ui_t6.gd	t6
+scripts/hd/palettes/backdrops_t7.gd	t7a
+scripts/hd/palettes/backdrops_t7b.gd	t7b
+
+# --- T1a: kit, tools, architecture, docs -----------------------------------------------------------
+scripts/hd/{hd_style,hd_draw,hd_tex,hd_palette}.gd	t1a
+scripts/hd/**	t1a
+tools/hd/**	t1a
+tools/bake_tiles.gd	t1a
+scripts/level/level_tiles_hd.gd	t1a
+scripts/level/level_chunk.gd	t1a
+scripts/level/cover.gd	t1a	_draw*,_paint*,paint_*,*_hd*,hd_*,const:Hd*
+scripts/level/cover.gd	LEVEL-EFFORT
+scripts/main.gd	t1a	_start_hd_shots
+scripts/main.gd	SHARED-LOGIC
+tests/hd_kit_test.gd	t1a
+tests/hd_template_test.gd	t1a
+docs/HD_WORLD.md	t1a
+docs/hd/**	t1a
+art/hd/props/**	t1a
+
+# --- level.gd: one seam call per drawing role (T1a / T2), 1x bodies frozen, logic: level effort ------
+scripts/level/level.gd	t1a	_draw_tile,_draw_ice,_draw_fake,_draw_catwalk,_draw_pane,draw_cover,draw_back,_draw_window_frame,_draw_prop,_draw_void,var:_hd_tiles
+scripts/level/level.gd	t2	_draw_spikes,_draw_gate,_draw_mirror,_draw_water,_draw_submerged,_draw_lowg,_draw_lift,_draw_electric_edge,_draw_arena_door,var:_hd_dev
+scripts/level/level.gd	FROZEN	*_1x
+scripts/level/level.gd	LEVEL-EFFORT
+
+# --- T2: devices, hazards, pickups, doors ------------------------------------------------------------
+scripts/level/level_devices_hd.gd	t2
+scripts/level/gate.gd	t2	_draw,_draw_cable,_draw*,_paint*,paint_*,*_hd*,hd_*,const:Hd*
+scripts/level/laser.gd	t2	_draw,_facing_row,_band,_beam,_flare,_impact,_sight,_flame,_charge,_pilot,_hash,_draw*,_paint*,paint_*,*_hd*,hd_*,const:Hd*
+scripts/level/mover.gd	t2	_draw,_lamp,_frost,_draw*,_paint*,paint_*,*_hd*,hd_*,const:Hd*
+scripts/level/pickup.gd	t2	_draw,_draw_cell,_cross,_glass_sprite,_draw_glint,_sparkle,_draw*,_paint*,paint_*,*_hd*,hd_*,const:Hd*
+scripts/level/blink_platform.gd	t2	_draw,_panel,_ghost,_projectors,_draw*,_paint*,paint_*,*_hd*,hd_*,const:Hd*
+scripts/level/electric_floor.gd	t2	_draw,_bolt,_hash,_draw*,_paint*,paint_*,*_hd*,hd_*,const:Hd*
+scripts/level/drop.gd	t2	_draw,_paint,paint_body,_draw*,_paint*,paint_*,*_hd*,hd_*,const:Hd*
+scripts/level/{switch,checkpoint,goal,crumble_block,breakable,damage_zone,one_way}.gd	t2	_draw,_draw*,_paint*,paint_*,*_hd*,hd_*,const:Hd*
+scripts/level/{gate,laser,mover,switch,checkpoint,goal,pickup,crumble_block,blink_platform,breakable,electric_floor,damage_zone,one_way,drop}.gd	LEVEL-EFFORT
+art/hd/devices/**	t2
+art/devices/**	t2
+tools/bake_devices.gd	t2
+
+# --- T3: shots and effects -------------------------------------------------------------------------
+scripts/combat/player_shot.gd	t3	_draw,_draw_pixel_buster,_draw_breaker_ring,_draw_echo,_draw_copy,_tap_image,_mid_image,_full_image,_draw_armored,_draw_round,_draw_beam,_claw_image,_lance_image,_hd_ramp,_draw_hd_buster,paint_buster,_draw_hd_halo,_capsule,_spark_color,_draw*,_paint*,paint_*,*_hd*,hd_*,const:Hd*
+scripts/combat/weapon_shot.gd	t3	_draw,_draw_mirrored,_draw_prism,_draw_gravity,_arc_px,_draw_heat,_flame,_draw_plasma,_draw_pulse,_rand01,_lance_image,_drill_image,_draw*,_paint*,paint_*,*_hd*,hd_*,const:Hd*
+scripts/combat/shockwave.gd	t3	_draw,_draw*,_paint*,paint_*,*_hd*,hd_*,const:Hd*
+scripts/combat/{player_shot,weapon_shot,shockwave}.gd	SHARED-LOGIC
+scripts/fx/pixel_art.gd	FROZEN
+scripts/fx/pixel_shade.gdshader	t4a
+scripts/fx/{hd_fx,fx_overlay,hit_spark,explosion,afterimage,sprite_fx,armor_fx}.gd	t3
+art/fx/**	t3
+art/hd/fx/**	t3
+tools/bake_fx.gd	t3
+scripts/player/sprite_visual.gd	t3	line:^\s*_fx_overlay\.(update_charge|draw_fist)\(
+scripts/player/sprite_visual.gd	CHARACTER-EFFORT
+
+# --- T4a: regular enemies, enemy shots ---------------------------------------------------------------
+scripts/enemies/enemy.gd	t4a	_draw_frozen_on,_draw_frozen,_draw*,_paint*,paint_*,*_hd*,hd_*,const:Hd*
+scripts/enemies/walker.gd	t4a	_draw,_paint,paint_body,_draw*,_paint*,paint_*,*_hd*,hd_*,const:Hd*
+scripts/enemies/turret.gd	t4a	_draw,_paint,paint_base,paint_dome,_draw*,_paint*,paint_*,*_hd*,hd_*,const:Hd*
+scripts/enemies/{ceiling_turret,flyer}.gd	t4a	_draw,_draw*,_paint*,paint_*,*_hd*,hd_*,const:Hd*
+scripts/enemies/fragment_lambda.gd	t4a	_boss_draw,_draw_core,_draw_shell,_hex,_poly,_draw_shard,_crystal,_draw_telegraphs,_draw_inversion,_draw_shatter,_to_local_pt,ShardShot._draw,_boss_draw_hd,ShardShot.hd_look,_draw*,_paint*,paint_*,*_hd*,hd_*,const:Hd*,ShardShot._draw*
+scripts/combat/enemy_shot.gd	t4a	_draw,_draw_hd,paint_pellet,_draw_halo,hd_look,_draw*,_paint*,paint_*,*_hd*,hd_*,const:Hd*
+scripts/combat/prism_orb.gd	t4a	_draw,hd_look,_draw*,_paint*,paint_*,*_hd*,hd_*,const:Hd*
+art/hd/enemies/**	t4a
+art/portraits/fragment.png	t4a
+
+# --- T4b / T4c / T5 / T5b: bosses (drawing in each boss's own file; boss_base.gd is T5's) ------------
+scripts/enemies/prism_gecko.gd	t4b	_draw,_poly,_gecko_tail,_gecko_body,_gecko_crystals,_gecko_head,_gecko_leg,_draw*,_paint*,paint_*,*_hd*,hd_*,const:Hd*
+scripts/enemies/gravity_albatross.gd	t4b	_boss_draw,_poly,_wing,_draw_telegraphs,_draw*,_paint*,paint_*,*_hd*,hd_*,const:Hd*
+scripts/enemies/solar_fennec.gd	t4c	_boss_draw,_draw_fennec,_poly,_fennec_leg,_ear_tip,_draw_ear,_draw_mirage,_draw_heat,_draw_pillars,_draw_lance,_draw_dust,_draw_gravity_rings,_draw*,_paint*,paint_*,*_hd*,hd_*,const:Hd*
+scripts/enemies/cryo_narwhal.gd	t4c	_boss_draw,_tone,_fill,_draw_tail,_draw_hull,_spike,_draw_head,_draw_horn,_draw_telegraphs,Icicle._draw,Shard._draw,IcePillar._draw,*.hd_look,*._draw*,_draw*,_paint*,paint_*,*_hd*,hd_*,const:Hd*
+scripts/enemies/terra_pangolin.gd	t5	_boss_draw,_col,_fill,_draw_ball,_scale_ring,_draw_body,_scale_row,_flare_off,_dome_clip,_draw_leg,_draw_tail,_draw_head,_arch,_draw_mound,_draw_rock_marks,Chunk._draw,*.hd_look,*._draw*,_draw*,_paint*,paint_*,*_hd*,hd_*,const:Hd*
+scripts/enemies/pulse_cicada.gd	t5	_rib_color,_boss_draw,_fill,_draw_abdomen,_draw_thorax,_draw_head,_draw_wing,BeatHazard._draw,BeatHazard._draw_lane,BeatHazard._draw_bolt,ArenaDecor._draw,*.hd_look,*._draw*,_draw*,_paint*,paint_*,*_hd*,hd_*,const:Hd*
+scripts/enemies/boss_base.gd	t5	_draw,_boss_draw,_boss_draw_hd,hd_art,hd_redraw,var:_hd_art,const:HdDraw,_draw*,_paint*,paint_*,*_hd*,hd_*,const:Hd*
+scripts/enemies/arca.gd	t5b	_boss_draw,_draw_core,_panel,_spike,_ring_seg,_poly,Beam._draw,Field._draw,Drone._draw,PanelShard._draw,*.hd_look,*._draw*,_draw*,_paint*,paint_*,*_hd*,hd_*,const:Hd*
+scripts/enemies/{enemy,walker,turret,ceiling_turret,flyer,fragment_lambda,prism_gecko,gravity_albatross,solar_fennec,cryo_narwhal,terra_pangolin,pulse_cicada,boss_base,arca}.gd	FROZEN
+scripts/combat/{enemy_shot,prism_orb}.gd	FROZEN
+art/hd/bosses/{prism_gecko,gravity_albatross}/**	t4b
+art/hd/bosses/{solar_fennec,cryo_narwhal}/**	t4c
+art/hd/bosses/{terra_pangolin,pulse_cicada}/**	t5
+art/hd/bosses/arca/**	t5b
+art/portraits/{prism_gecko,gravity_albatross}.png	t4b
+art/portraits/{solar_fennec,cryo_narwhal}.png	t4c
+art/portraits/{terra_pangolin,pulse_cicada}.png	t5
+art/portraits/final_eden_core.png	t5b
+art/portraits/eclipse.png	CHARACTER-EFFORT
+
+# --- T6: UI, portrait display, title backdrop ---------------------------------------------------------
+scripts/ui/**	t6
+scripts/level/backdrops/title.gd	t6
+art/hd/ui/**	t6
+
+# --- T7a / T7b: backdrops ------------------------------------------------------------------------------
+scripts/level/{backdrop,backdrop_set}.gd	t7a
+scripts/level/backdrops/{batch,painter,theme_base,depth_props,training,prism_gecko,gravity_albatross,solar_fennec}.gd	t7a
+scripts/level/backdrops/{cryo_narwhal,terra_pangolin,pulse_cicada,final_eden_core}.gd	t7b
+art/hd/backdrops/{training,prism_gecko,gravity_albatross,solar_fennec}/**	t7a
+art/hd/backdrops/{cryo_narwhal,terra_pangolin,pulse_cicada,final_eden_core}/**	t7b
+tests/backdrop_test.gd	t7a
+
+# --- other efforts ---------------------------------------------------------------------------------------
+scripts/level/**	LEVEL-EFFORT
+scripts/player/player.gd	LEVEL-EFFORT
+levels/**	LEVEL-EFFORT
+tools/levels/**	LEVEL-EFFORT
+tools/{validate_levels.gd,level_metrics.json,level_lint.gd}	LEVEL-EFFORT
+tests/{level_engine_test,level_validator_test,stage_link_test}.gd	LEVEL-EFFORT
+tests/stage_*_test.gd	LEVEL-EFFORT
+tests/level_fixtures/**	LEVEL-EFFORT
+art/characters/**	CHARACTER-EFFORT
+tools/sprites/**	CHARACTER-EFFORT
+tools/{export_rigs,build_figures,bake_characters,preview_kit}.gd	CHARACTER-EFFORT
+scripts/enemies/eclipse.gd	CHARACTER-EFFORT
+scripts/player/{sprite_visual,preview_puppet}.gd	CHARACTER-EFFORT
+scripts/player/sprite_flash.gdshader	CHARACTER-EFFORT
+tests/{rig_quality_test,eclipse_rig_test}.gd	CHARACTER-EFFORT
+
+# --- frozen gameplay tests, shared logic -------------------------------------------------------------------
+tests/run_tests.gd	FROZEN!
+tests/{armor_combos,audio_test,combat_feel_test}.gd	FROZEN
+tests/boss_*_test.gd	FROZEN
+scripts/{armor,audio,autoload,core,debug,story}/**	SHARED-LOGIC
+scripts/player/{echo_attack,saber_attack}.gd	SHARED-LOGIC
+tools/balance_report.gd	SHARED-LOGIC
+docs/balance.md	SHARED-LOGIC
+art/hd/**	t1a
+# game/ root files (project.godot, export presets, icon, scenes/, README): shared, no art track edits them.
+{project.godot,export_presets.cfg,icon.svg,README.md,.gitignore}	SHARED-LOGIC
+scenes/**	SHARED-LOGIC

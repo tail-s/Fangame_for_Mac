@@ -37,7 +37,18 @@ const FACETS := [
 ]
 
 
+## HD WORLD look hook (enemy_shot.gd hd_look; track T4a owns both files): "" keeps the
+## 1x crystal below. T4a converts the orb by returning its look name here (e.g.
+## "prism_orb") and painting it in enemy_shot.gd _draw_hd; prism_gecko.gd (T4b) and
+## boss_base.shoot_orb need no edit.
+func hd_look() -> String:
+	return ""
+
+
 func _draw() -> void:
+	if _hd:
+		_draw_hd()
+		return
 	var f := int(_age * 20.0) % 2
 	var tex := PixelArt.cached("prism_orb%d" % f, func() -> Image:
 		var tones: Array = FACETS[f]

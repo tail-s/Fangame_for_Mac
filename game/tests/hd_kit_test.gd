@@ -4,13 +4,19 @@ extends SceneTree
 ## hues, and HD stages keep the value bands; per-track palette tables obey the same rule;
 ## HD atlases have the documented size and are flagged as HD (HdTex.is_hd); the cached
 ## mesh path bakes once per key and replays; the begin/end pairing state stays clean.
+## Everything is found by discovery (scripts/hd/palettes/*.gd, art/hd/tiles/*.png,
+## art/hd/devices|props/*.png), so a track's new palette or atlas is checked without
+## editing this file. Track T1a owns it; a track's own checks go in
+## tests/hd_<track>_test.gd (template: tests/hd_template_test.gd).
 ## Run: godot --headless --path game -s res://tests/hd_kit_test.gd
 
 const HdStyle = preload("res://scripts/hd/hd_style.gd")
 const HdPalette = preload("res://scripts/hd/hd_palette.gd")
 const HdTex = preload("res://scripts/hd/hd_tex.gd")
 const HdDraw = preload("res://scripts/hd/hd_draw.gd")
-const TRACK_TABLES := ["devices_t2", "fx_t3", "enemies_t4", "bosses_t5", "ui_t6", "backdrops_t7"]
+const PALETTES := "res://scripts/hd/palettes/"
+## Single-cell-grid HD art (one or more HD cells per image, HdTex.cell_src layout).
+const CELL_ART := ["res://art/hd/devices/", "res://art/hd/props/"]
 ## Keys of a palette that are "signal" colours (saturated ones may not clash).
 const SIGNAL_KEYS := ["cap", "cap_dark", "accent"]
 ## Hairline highlights (under 1 unit wide): only their hue is checked, near-white is
@@ -27,6 +33,7 @@ func _initialize() -> void:
 
 func _run() -> void:
 	test_reserved_hues()
+	test_discovery()
 	test_track_tables()
 	test_value_bands()
 	test_atlases()
@@ -44,7 +51,7 @@ func _check(ok: bool, what: String) -> void:
 
 
 func test_reserved_hues() -> void:
-	for theme in HdPalette.P:
+	for theme in HdPalette.themes():
 		var pal := HdPalette.get_palette(theme)
 		for k in SIGNAL_KEYS:
 			var c: Color = pal[k]
@@ -58,13 +65,31 @@ func test_reserved_hues() -> void:
 	_check(HdStyle.reserved_clash(HdStyle.ENEMY[1]).name == "enemy", "enemy ramp is recognised as reserved")
 
 
+## Palette files and baked tilesets are found, not listed: every palettes/*.gd has a P
+## table, a tiles_<id>.gd defines exactly the palette of <id>, every baked tileset has a
+## tile palette, and the two HD stages of the foundation stay HD.
+func test_discovery() -> void:
+	var tables := HdPalette.tables()
+	for f in ResourceLoader.list_directory(PALETTES):
+		if f.ends_with(".gd"):
+			_check(tables.has(f.get_basename()), "palettes/%s has a const P table (discovered)" % f)
+	for name: String in tables:
+		if name.begins_with(HdPalette.TILES_PREFIX):
+			var id := name.trim_prefix(HdPalette.TILES_PREFIX)
+			_check(tables[name].keys() == [id], "palettes/%s.gd defines exactly P[\"%s\"]" % [name, id])
+	for f in ResourceLoader.list_directory(HdPalette.TILES_ART):
+		if f.ends_with(".png"):
+			_check(HdPalette.themes().has(f.get_basename()), "baked tileset %s has a tile palette" % f)
+	for theme in ["training", "trim"]:
+		_check(HdPalette.hd_stages().has(theme), "%s is HD (art/hd/tiles/%s.png)" % [theme, theme])
+
+
 func test_track_tables() -> void:
-	for t in TRACK_TABLES:
-		var scr: GDScript = load("res://scripts/hd/palettes/%s.gd" % t)
-		_check(scr != null and scr.get_script_constant_map().has("P"), "palettes/%s.gd has a P table" % t)
-		if scr == null:
+	var tables := HdPalette.tables()
+	for t: String in tables:
+		if t.begins_with(HdPalette.TILES_PREFIX):
 			continue
-		var table: Dictionary = scr.get_script_constant_map().get("P", {})
+		var table: Dictionary = tables[t]
 		for theme in table:
 			var entry: Dictionary = table[theme]
 			for k in entry:
@@ -75,7 +100,7 @@ func test_track_tables() -> void:
 
 
 func test_value_bands() -> void:
-	for theme in HdPalette.HD_STAGES:
+	for theme in HdPalette.hd_stages():
 		var pal := HdPalette.get_palette(theme)
 		var fill: float = (pal.fill as Color).get_luminance()
 		var back: float = (pal.back as Color).get_luminance()
@@ -88,7 +113,7 @@ func test_value_bands() -> void:
 
 func test_atlases() -> void:
 	var stride := HdTex.CELL + 2 * HdTex.PAD
-	for theme in HdPalette.HD_STAGES:
+	for theme in HdPalette.hd_stages():
 		var tex := HdTex.tileset(theme)
 		_check(tex != null, "%s HD tileset loads" % theme)
 		if tex == null:
@@ -96,9 +121,13 @@ func test_atlases() -> void:
 		_check(HdTex.is_hd(tex), "%s HD tileset is flagged HD" % theme)
 		_check(tex.get_width() == 16 * stride and tex.get_height() == 6 * stride,
 				"%s atlas is 16 x 6 cells (%d x %d)" % [theme, tex.get_width(), tex.get_height()])
-	for p in ["res://art/hd/devices/spikes.png", "res://art/hd/props/catwalk.png"]:
-		var t := HdTex.get_tex(p)
-		_check(t != null and HdTex.is_hd(t) and t.get_width() == stride, "%s is one HD cell" % p)
+	for dir in CELL_ART:
+		for f in ResourceLoader.list_directory(dir):
+			if not f.ends_with(".png"):
+				continue
+			var t := HdTex.get_tex(dir + f)
+			_check(t != null and HdTex.is_hd(t) and t.get_width() % stride == 0 and t.get_height() % stride == 0,
+					"%s%s is a grid of HD cells" % [dir, f])
 	var plain := CanvasTexture.new()
 	_check(not HdTex.is_hd(plain), "a plain CanvasTexture is not HD")
 	_check(not HdTex.is_hd(null), "null is not HD")

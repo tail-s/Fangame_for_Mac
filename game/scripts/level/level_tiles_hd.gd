@@ -1,23 +1,32 @@
 extends RefCounted
-## HD WORLD drawing of a level's architecture (track T1 owns this file): tiles with
+## HD WORLD drawing of a level's architecture (track T1a owns this file): tiles with
 ## macro pieces and depth shading, the back layer (back wall, props, windows, contact
 ## shadows), kill-zone voids, catwalks and glass panes, for stages whose tileset is
-## baked at HD (HdPalette.HD_STAGES). level.gd keeps every rule about WHAT is where and
-## only calls in here (one line per role, behind `_hd`); nothing in this file changes
-## collision, the map or the camera. Devices and hazards are level_devices_hd.gd (T2).
+## baked at HD (HdPalette.is_hd: art/hd/tiles/<id>.png exists). level.gd keeps every rule
+## about WHAT is where and calls in here for every architecture role, one line each, on
+## every stage (docs/hd/OWNERS.md "level.gd seams"); a role this file does not draw at HD
+## calls back level.gd's 1x body (`lv._draw_<role>_1x`), which draws exactly what the game
+## drew before HD. Nothing in this file changes collision, the map or the camera.
+## Devices and hazards are level_devices_hd.gd (T2).
 ##
-## Atlas rows (tools/hd/bake_world.gd): 0..3 tiles (column = exposed-side mask, row =
+## Roles (level.gd function -> here): _build -> setup, _draw_tile -> draw_tile,
+## _draw_ice -> draw_ice, _draw_fake -> draw_fake, _draw_catwalk -> draw_catwalk,
+## _draw_pane -> draw_pane, draw_cover -> draw_cover, draw_back -> draw_back,
+## _draw_window_frame -> draw_window, _draw_prop -> draw_prop, _draw_void -> draw_void.
+##
+## Atlas rows (tools/hd/tilesets/tileset_painter.gd): 0..3 tiles (column = exposed-side mask, row =
 ## variant), 4 macro pieces (MACROS), 5 back-wall cells.
 
 const HdTex = preload("res://scripts/hd/hd_tex.gd")
 const HdDraw = preload("res://scripts/hd/hd_draw.gd")
 const HdStyle = preload("res://scripts/hd/hd_style.gd")
+const HdPalette = preload("res://scripts/hd/hd_palette.gd")
 
 const TILE := 16
 const ROW_MACRO := 4
 const ROW_BACK := 5
 ## Macro pieces: [name, cols, rows, first atlas column, 1-in-N chance per aligned block]
-## (same table as bake_world.gd MACROS, plus the frequency). A piece is placed only where
+## (the layout of tools/hd/tilesets/tileset_painter.gd MACROS, plus the frequency). A piece is placed only where
 ## every one of its cells is a wall interior (no exposed side), on a grid aligned to its
 ## own size, chosen by a hash of the block: frequency rules in HD_WORLD.md §2.3.
 const MACROS := [["bay", 2, 2, 0, 7], ["rib", 1, 3, 4, 6], ["plate", 3, 2, 7, 9], ["strip", 1, 2, 13, 8]]
@@ -40,6 +49,23 @@ func _init(level: Node2D) -> void:
 	lv = level
 
 
+## Called by level._build before anything is built: the stage draws HD when its tileset
+## is baked; then its trim and ice cells use their HD atlases too when those are baked.
+func setup(theme: String) -> void:
+	var hd_set := HdTex.tileset(theme)
+	lv._hd = hd_set != null
+	if not lv._hd:
+		return
+	lv._tileset = hd_set
+	lv._hd_pal = HdPalette.get_palette(theme)
+	var hd_trim := HdTex.tileset(lv.meta.get("trim", "trim"))
+	if hd_trim != null:
+		lv._trim_tiles = hd_trim
+	var hd_ice := HdTex.tileset("ice")
+	if hd_ice != null:
+		lv._ice_tiles = hd_ice
+
+
 ## The additive layer for every lamp cone of the level, right above the back layer.
 ## Made on the first lamp (a level without lamps gets none) and added deferred, since
 ## lamps are found while chunks draw.
@@ -60,6 +86,9 @@ func _ensure_lights() -> void:
 ## suppressed under floor spikes (their hazard plinth sits there instead), macro pieces
 ## in wall interiors of the stage tileset, and the depth overlay.
 func draw_tile(ci: CanvasItem, tex: Texture2D, x: int, y: int, pos: Vector2) -> void:
+	if not (lv._hd and HdTex.is_hd(tex)):
+		lv._draw_tile_1x(tex, x, y, pos)
+		return
 	var up_open: bool = not lv._looks_solid(x, y - 1) and lv.cell(x, y - 1) != "*" and lv.cell(x, y - 1) != "^"
 	var m := (1 if up_open else 0) | (2 if not lv._looks_solid(x + 1, y) else 0) \
 			| (4 if not lv._looks_solid(x, y + 1) else 0) | (8 if not lv._looks_solid(x - 1, y) else 0)
@@ -121,12 +150,31 @@ func _interior(x: int, y: int) -> bool:
 			and lv._looks_solid(x - 1, y) and lv.cell(x, y - 1) != "^"
 
 
+## Ice block 'i': a tile of the ice set (lv._ice_tiles, HD when art/hd/tiles/ice.png is
+## baked and the stage is HD; draw_tile picks the path).
+func draw_ice(_ci: CanvasItem, x: int, y: int, pos: Vector2) -> void:
+	lv._draw_ice_1x(x, y, pos)
+
+
+## Fake tile 'f': solid ground until revealed, then the 1x gold scan box (not HD yet).
+func draw_fake(_ci: CanvasItem, x: int, y: int, pos: Vector2) -> void:
+	lv._draw_fake_1x(x, y, pos)
+
+
+## Secret cover cells (cover.gd): wall tiles of the stage set ('%') or trim ('&').
+func draw_cover(ci: CanvasItem, cells: Dictionary) -> void:
+	lv._draw_cover_1x(ci, cells)
+
+
 # --- back layer ----------------------------------------------------------------------------
 
 ## The back layer of `r` (LevelChunk with `back`): back-wall cells (already at their
 ## value band), the void, the lighter ':' panels, contact shadows under the solids and
 ## the cut edge where the backdrop shows, then windows and props.
 func draw_back(ci: CanvasItem, r: Rect2i) -> void:
+	if not lv._hd:
+		lv._draw_back_1x(ci, r)
+		return
 	var codes: PackedByteArray = lv._codes
 	var kind: PackedByteArray = lv._back_kind
 	var width: int = lv.width
@@ -212,6 +260,9 @@ static func _side_quad(pos: Vector2, side: int, t: float) -> PackedVector2Array:
 ## mullions splitting the cell into four panes, and an inked steel frame where it meets
 ## back wall: lintel, jambs and a deep sill with a lit top.
 func draw_window(ci: CanvasItem, x: int, y: int, pos: Vector2) -> void:
+	if not lv._hd:
+		lv._draw_window_frame_1x(x, y, pos)
+		return
 	var glass: Color = lv._hd_pal.get("glass", Color("8cc8ff"))
 	var s: Array = HdStyle.STEEL
 	var h := absi((x * 73856093) ^ (y * 19349663))
@@ -248,6 +299,9 @@ func draw_window(ci: CanvasItem, x: int, y: int, pos: Vector2) -> void:
 ## T column, L lamp (fixture here, its light cone on the additive HdLights layer),
 ## = pipe, ! cable, S shelf with crates or a sign plate.
 func draw_prop(ci: CanvasItem, b: String, x: int, y: int, pos: Vector2) -> void:
+	if not lv._hd:
+		lv._draw_prop_1x(b, x, y, pos)
+		return
 	var s: Array = HdStyle.STEEL
 	var ink := HdStyle.INK
 	var dim := func(c: Color) -> Color: return c.lerp(Color("0b1428"), 0.35)
@@ -363,6 +417,9 @@ func _draw_lights() -> void:
 ## open a HAZARD LIP: a red glow hanging DOWN from the opening with small downward
 ## chevrons, never a light line on top (that would read as a ledge).
 func draw_void(ci: CanvasItem, x: int, y: int, pos: Vector2) -> void:
+	if not lv._hd or lv.void_style() != "vacuum":
+		lv._draw_void_1x(x, y, pos)
+		return
 	var void_c: Color = lv._hd_pal.get("void", Color("04050b"))
 	var edge: Color = lv._hd_pal.get("void_edge", HdStyle.HOT[1])
 	var d := 0
@@ -401,6 +458,9 @@ func draw_void(ci: CanvasItem, x: int, y: int, pos: Vector2) -> void:
 ## Catwalk: the baked deck and truss, then the ends (same rules as the 1x one: a wall
 ## bracket against a solid, else a post down to the ground within POST_REACH).
 func draw_catwalk(ci: CanvasItem, x: int, y: int, pos: Vector2) -> void:
+	if not lv._hd:
+		lv._draw_catwalk_1x(x, y, pos)
+		return
 	var tex := HdTex.get_tex("res://art/hd/props/catwalk.png")
 	ci.draw_texture_rect_region(tex, Rect2(pos, Vector2(TILE, TILE)), HdTex.cell_src(0, 0))
 	var s: Array = HdStyle.STEEL
@@ -430,6 +490,9 @@ func draw_catwalk(ci: CanvasItem, x: int, y: int, pos: Vector2) -> void:
 ## Glass pane: tinted glass over the cell's back layer, a soft reflection gradient, a
 ## diagonal glint on some cells, and a steel frame with an ink line where the pane ends.
 func draw_pane(ci: CanvasItem, x: int, y: int, pos: Vector2) -> void:
+	if not lv._hd or lv.pane_look() != "glass":
+		lv._draw_pane_1x(x, y, pos)
+		return
 	var glass: Color = lv._hd_pal.get("glass", Color("8cc8ff"))
 	var h := absi((x * 73856093) ^ (y * 19349663))
 	var cell_rect := Rect2(pos, Vector2(TILE, TILE))

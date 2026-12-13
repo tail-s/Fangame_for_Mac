@@ -5,6 +5,7 @@ extends Node2D
 ##   ✓ cleared (green)   ▲ environment changed (amber)   ◈ unknown signal (violet)
 ## Lives inside the menu's CanvasLayer; main.gd fills `entries` and calls show_index().
 
+const Portrait = preload("res://scripts/ui/portrait.gd")
 const PORTRAITS := "res://art/portraits/"
 const PORTRAIT_RECT := Rect2(10, 30, 160, 112)
 const MAP_RECT := Rect2(190, 124, 186, 44)
@@ -76,7 +77,7 @@ func _draw_portrait(e: Dictionary) -> void:
 	draw_rect(r.grow(1), C_BG)
 	var tex := _portrait(e.get("portrait", "")) if not e.get("locked", false) else null
 	if tex != null:
-		draw_texture_rect(tex, r, false)
+		draw_texture_rect(Portrait.display(tex), r, false)
 		# Scanline sheen over the feed.
 		for y in range(int(r.position.y) + 1, int(r.end.y), 4):
 			draw_rect(Rect2(r.position.x, y, r.size.x, 1), Color(0, 0, 0, 0.12))

@@ -6,6 +6,7 @@ extends CanvasLayer
 ## the bars sit on its top and bottom edges, the band spans its width and slides by
 ## it, and the band's content keeps its place in the centred 384 x 216 design frame.
 
+const Portrait = preload("res://scripts/ui/portrait.gd")
 const C_BG := Color("0a1326")
 const C_TEXT := Color("d7edf3")
 const C_WARN := Color("e34f5b")
@@ -73,7 +74,7 @@ func _draw_cutin() -> void:
 	var left := ox + frame.x
 	var pr := Rect2(left + 14, top + 2, 80, 56)
 	if portrait != null:
-		c.draw_texture_rect(portrait, pr, false)
+		c.draw_texture_rect(Portrait.display(portrait), pr, false)
 	c.draw_rect(pr, accent, false, 1.0)
 	var font := ThemeDB.fallback_font
 	var warn := "!! UNKNOWN SIGNAL !!" if hidden else "WARNING"

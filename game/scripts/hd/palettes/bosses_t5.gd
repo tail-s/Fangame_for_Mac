@@ -1,6 +1,8 @@
 extends RefCounted
-## Per-stage colours owned by track t5 (bosses); HD_WORLD.md §10. Read with
-## HdPalette.pick(P, theme). Only that track edits this file. Same reserved-hue rules as
-## scripts/hd/hd_palette.gd (tests/hd_kit_test.gd checks every "cap"/"accent"/"trim" key).
+## Per-stage colours of track T5 (bosses terra_pangolin and pulse_cicada).
+## Only that track edits this file (docs/hd/OWNERS.md). Read with HdPalette.pick(P,
+## theme) or HdPalette.for_track("bosses_t5", theme). HdPalette discovers this file, so
+## tests/hd_kit_test.gd checks it with the reserved-hue rules of the tile palettes
+## (every "cap" / "cap_dark" / "accent" / "signal*" key; scripts/hd/hd_palette.gd).
 
 const P := {}

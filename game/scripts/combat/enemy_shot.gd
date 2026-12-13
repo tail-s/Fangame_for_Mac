@@ -28,10 +28,11 @@ func _ready() -> void:
 	cs.shape = circle
 	add_child(cs)
 	body_entered.connect(func(_body: Node) -> void: hit())
-	# HD pellet (only this script: subclasses keep their own drawing). z_index lifts it
-	# out of the Actors group's pixel_shade (it carries its own look) and above the
-	# player: enemy shots are first in the readability order.
-	if get_script().resource_path == SELF_PATH:
+	# HD look (hd_look(): only this script's pellet so far; subclasses keep their own
+	# drawing until they opt in). z_index lifts it out of the Actors group's pixel_shade
+	# (it carries its own look) and above the player: enemy shots are first in the
+	# readability order.
+	if hd_look() != "":
 		_hd = true
 		z_index = 20
 		_halo = HdDraw.glow_layer(self, _draw_halo, true)
@@ -40,6 +41,16 @@ func _ready() -> void:
 func hit() -> void:
 	if not is_queued_for_deletion():
 		queue_free()
+
+
+## HD WORLD look hook (track T4a owns this file and prism_orb.gd; docs/hd/OWNERS.md):
+## the name of the HD painter this shot uses, "" = keep the script's own 1x _draw. The
+## plain enemy shot is "pellet"; a subclass (prism_orb.gd, a boss's own shot class)
+## returns a look name to follow the enemy-shot style, and its _draw starts with
+## `if _hd: _draw_hd(); return`. _draw_hd() paints by this name (T4a adds the painters),
+## so a boss track never edits enemy_shot.gd or prism_orb.gd to restyle its shots.
+func hd_look() -> String:
+	return "pellet" if get_script().resource_path == SELF_PATH else ""
 
 
 ## Hit strength for player.gd (Hit values): 1 = HEAVY, 0 = LIGHT.

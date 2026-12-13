@@ -7,6 +7,7 @@ extends Node2D
 
 const SpriteVisual = preload("res://scripts/player/sprite_visual.gd")
 const PreviewPuppet = preload("res://scripts/player/preview_puppet.gd")
+const Portrait = preload("res://scripts/ui/portrait.gd")
 const PORTRAITS := "res://art/portraits/"
 const FRAME := Rect2(10, 30, 160, 112)
 const C_FRAME := Color("497593")
@@ -91,7 +92,7 @@ func _draw() -> void:
 		"boss":
 			var tex := _portrait(e.get("portrait", "")) if e.unlocked else null
 			if tex != null:
-				draw_texture_rect(tex, r, false)
+				draw_texture_rect(Portrait.display(tex), r, false)
 				for y in range(int(r.position.y) + 1, int(r.end.y), 4):
 					draw_rect(Rect2(r.position.x, y, r.size.x, 1), Color(0, 0, 0, 0.12))
 			else:
