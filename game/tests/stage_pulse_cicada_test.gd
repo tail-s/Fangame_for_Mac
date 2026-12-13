@@ -261,7 +261,7 @@ func _hop_to(p, x: float, rise_to := INF) -> void:
 		else:
 			p.in_dir = (1 if d > 0.0 else -1) if absf(d) > 2.0 else 0
 		await physics_frame
-		if i == 16:
+		if i == 16 and rise_to == INF:
 			p.in_jump = false
 		if not p.is_on_floor():
 			airborne = true
@@ -612,8 +612,12 @@ func test_vault_breaker_keys() -> void:
 		# Into the riser: walk west, hop onto the step, jump up through the opening and
 		# step onto the vault floor beside it.
 		await _walk_to(p, 5.0 * T + 8.0, 120)
-		await _hop_to(p, 4.0 * T + 4.0)
+		await _hop_to(p, 4.0 * T)
+		await _walk_to(p, 4.0 * T, 30)   # under the opening, clear of its east lip
+		var on_step := _cell_of(p)
 		await _hop_to(p, 5.0 * T + 8.0, VAULT_FLOOR_Y - 2.0)
+		if not (p.is_on_floor() and p.global_position.y <= VAULT_FLOOR_Y + 1.0):
+			print("    riser debug %s: on the step at %s, ended at %s" % [k[0], on_step, _cell_of(p)])
 		var inside: bool = p.is_on_floor() and p.global_position.y <= VAULT_FLOOR_Y + 1.0
 		_check(inside, "defense_1 key %s: climbs the riser into the vault (cell %s)" % [k[0], _cell_of(p)])
 		await _walk_to(p, 10.0 * T + 8.0, 200)
@@ -770,7 +774,8 @@ func test_alcove_replay() -> void:
 # --- the default road ------------------------------------------------------------------------------------
 ## Each body walks right from CP1, jumping only where a wall stops it (the dais, the
 ## curbs), for 14 s: the one-way hatches and the tunnel lid hold, so it never drops into
-## the hall or the tunnel, and it ends at tower 1's foot (stopped by gate R in the duct).
+## the hall or the tunnel; it touches S1 on the dais and ends at tower 1's foot, stopped
+## in the feeder duct by gate U (S2 is up the climb).
 func test_default_road() -> void:
 	for ch in ["ix", "sable", "echo"]:
 		var lv = _stage()
@@ -793,8 +798,9 @@ func test_default_road() -> void:
 		_clear(p)
 		await _frames(20)
 		var c := _cell_of(p)
-		_check(not lower[0] and c.x >= 81 and c.x <= 104 and c.y >= 35 and p.is_on_floor(),
-				"default road: %s walks from CP1 through the gallery and the stairwell to tower 1's foot (cell %s)" % [ch.to_upper(), c])
+		# S1 lies on the dais of this road, so gate R is open: the body stops at gate U.
+		_check(not lower[0] and c.x >= 81 and c.x <= 106 and c.y >= 35 and p.is_on_floor() and lv.open_groups.has("d"),
+				"default road: %s walks from CP1 over S1, through the gallery and the stairwell to tower 1's foot and the duct (cell %s)" % [ch.to_upper(), c])
 		await _free(lv)
 	_done += 1
 
