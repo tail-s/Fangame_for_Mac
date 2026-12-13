@@ -20,9 +20,10 @@ extends SceneTree
 ##   sunken track bed, then the switchback down to the hidden door and back up;
 ## - terra_pangolin_depot (type F, ECHO_CRAWL): ECHO's crawler crosses the parked car's pipe
 ##   and takes the tank; IX, SABLE and a standing ECHO stop at the mouth;
-## - boost_2 (I + A, FLAG(cleared:pulse_cicada)): before the pulse clear the hatch L seals
-##   the trench wall for every body; after it, IX, SABLE and ECHO each ride the powered
-##   service line from CP2, pass the light-lie and take the capsule, and walk back out;
+## - boost_2 (I + A, FLAG(cleared:pulse_cicada)): before the pulse clear the hatch L in the
+##   first trench's floor holds every body; after it, IX, SABLE and ECHO each drop through
+##   it from CP2, ride the powered service line, pass the light-lie and take the capsule,
+##   and climb back out through the hatch;
 ## - terra_pangolin_gallery (open, ANY): replayed from CP1b over the deck and both slabs;
 ## - the stalactites over span C: a tap jump on a car is safe, a full jump kills;
 ## - the default road through the split chamber (main line, CP2) and respawn safety
@@ -53,7 +54,7 @@ const PULSE := "cleared:pulse_cicada"
 const P_CELL := Vector2i(4, 24)
 ## CP1 (station arch), CP1b (gallery landing), CP-bed (track bed, by the hidden door),
 ## CP2 (rejoin), CP3 (pylon P2), CP4 (loading dock by the boss door).
-const CHECKPOINTS := [Vector2i(38, 24), Vector2i(66, 22), Vector2i(77, 28), Vector2i(109, 22), Vector2i(145, 22), Vector2i(195, 23)]
+const CHECKPOINTS := [Vector2i(38, 24), Vector2i(66, 22), Vector2i(81, 28), Vector2i(113, 22), Vector2i(146, 24), Vector2i(195, 23)]
 ## brave_2: dip floor in front of the veiled crack (c22-23, r26-28); feet on row 28.
 const DIP_NEAR := Vector2i(20, 28)
 const DIP_FAR := Vector2i(17, 28)
@@ -70,22 +71,22 @@ const ECLIPSE_CRACK := Vector2i(71, 26)
 const ECLIPSE_FACE_X := 73.0 * T
 const ECLIPSE_TRIGGER := Vector2i(88, 39)
 const ARENA_FLOOR := Vector2i(92, 39)
-const BED_EXIT := Vector2i(78, 28)
-## Depot pipe through the parked car (c183-188, r24), tank at (186,24).
-const PIPE_WEST := Vector2i(182, 24)
-const PIPE_EAST_X := 189.0 * T
-const PIPE_MOUTH_X := 183.0 * T
+const BED_EXIT := Vector2i(77, 28)
+## Depot pipe through the parked car (c185-190, r24), tank at (187,24).
+const PIPE_WEST := Vector2i(184, 24)
+const PIPE_EAST_X := 191.0 * T
+const PIPE_MOUTH_X := 185.0 * T
 const DEPOT_TANK := "terra_pangolin_depot"
-## boost_2: the hatch L in the first trench's floor (c125-126, r29-30).
-const TRENCH_FLOOR := Vector2i(125, 28)
+## boost_2: the hatch L in the first trench's floor (c121-122, r29-30).
+const TRENCH_FLOOR := Vector2i(121, 28)
 const HATCH_L_TOP := 29.0 * T
 const BOOST2_CAPSULE := Vector2i(188, 34)
-const SERVICE_EXIT := Vector2i(118, 24)
+const SERVICE_EXIT := Vector2i(116, 24)
 ## Gallery tank (open).
 const GALLERY_TANK := Vector2i(103, 13)
 ## Span C (stalactites over the counter-moving cars): the west car's home cell, the pylon.
-const SPAN_C_CAR_CELL := Vector2i(171, 25)
-const P3_CELL := Vector2i(167, 24)
+const SPAN_C_CAR_CELL := Vector2i(173, 25)
+const P3_CELL := Vector2i(169, 24)
 
 var _pass := 0
 var _fail := 0
@@ -773,13 +774,13 @@ func test_stalactites() -> void:
 		# Wait for the west car at the pylon, step on, ride a moment, then jump.
 		for i in 300:
 			await physics_frame
-			if car.position.x <= 168.0 * T + 2.0:
+			if car.position.x <= 170.0 * T + 2.0:
 				break
 		p.in_dir = 1
 		await _frames(12)
 		p.in_dir = 0
 		await _frames(8)
-		var on_car: bool = p.is_on_floor() and p.global_position.x > 168.0 * T and p.global_position.y < 25.0 * T + 1.0
+		var on_car: bool = p.is_on_floor() and p.global_position.x > 170.0 * T and p.global_position.y < 25.0 * T + 1.0
 		p.in_jump = true
 		await _frames(1 if kind == "tap" else 20)
 		p.in_jump = false
@@ -850,21 +851,21 @@ func test_checkpoint_idle() -> void:
 const SHOTS := [
 	["z1_spawn", Vector2i(4, 24)], ["z1_crumble_teach", Vector2i(12, 24)], ["z1_dip_tell", Vector2i(18, 28)],
 	["z1_platform", Vector2i(28, 22)], ["cp1_arch", Vector2i(38, 24)],
-	["brave2_tunnel_span", Vector2i(25, 28)], ["brave2_cabin", Vector2i(40, 38)], ["brave2_return", Vector2i(18, 38)],
+	["brave2_tunnel_span", Vector2i(27, 28)], ["brave2_cabin", Vector2i(40, 38)], ["brave2_return", Vector2i(18, 38)],
 	["brave2_hatch_shaft", Vector2i(9, 30)],
 	["z2_spans", Vector2i(47, 24)], ["z2_turret_niche", Vector2i(51, 24)], ["z2_sunken_span", Vector2i(56, 24)],
 	["cp1b_landing", Vector2i(66, 22)],
-	["cpbed_track_bed", Vector2i(77, 28)], ["eclipse_tell", Vector2i(74, 28)], ["z3_main_line", Vector2i(90, 24)],
-	["z3_main_east", Vector2i(102, 24)], ["z3_deck_west", Vector2i(76, 19)], ["z3_deck_slabs", Vector2i(94, 19)],
-	["z3_high_gallery", Vector2i(88, 13)], ["z3_gallery_tank", Vector2i(103, 13)], ["cp2_rejoin", Vector2i(109, 22)],
-	["eclipse_behind_crack", Vector2i(68, 28)], ["eclipse_pillar_shaft", Vector2i(64, 33)], ["eclipse_span", Vector2i(70, 33)],
+	["eclipse_tell_track_bed", Vector2i(75, 28)], ["cpbed", Vector2i(81, 28)], ["z3_main_line", Vector2i(90, 24)],
+	["z3_main_east", Vector2i(102, 24)], ["z3_deck_west", Vector2i(76, 19)], ["z3_deck_walker", Vector2i(92, 19)],
+	["z3_high_gallery", Vector2i(88, 13)], ["z3_gallery_tank", Vector2i(103, 13)], ["cp2_rejoin", Vector2i(113, 22)],
+	["eclipse_behind_crack", Vector2i(68, 28)], ["eclipse_pillar_shaft", Vector2i(64, 33)], ["eclipse_span", Vector2i(69, 33)],
 	["eclipse_door", Vector2i(83, 39)], ["eclipse_arena", Vector2i(96, 39)],
-	["z4_trench_car1", Vector2i(118, 24)], ["z4_trench_hatch", Vector2i(124, 28)], ["z4_p1_glass", Vector2i(130, 24)],
-	["z4_span_a", Vector2i(137, 24)], ["cp3_p2", Vector2i(145, 22)], ["z4_span_b", Vector2i(159, 24)],
-	["z4_p3", Vector2i(166, 24)], ["z4_span_c_stalactites", Vector2i(172, 24)],
-	["z5_depot_walker", Vector2i(182, 24)], ["z5_car_roof", Vector2i(185, 21)], ["depot_pipe", Vector2i(186, 24)],
+	["z4_trench_car1", Vector2i(116, 24)], ["z4_trench_hatch", Vector2i(123, 28)], ["z4_p1_glass", Vector2i(131, 24)],
+	["z4_span_a", Vector2i(138, 24)], ["cp3_p2", Vector2i(146, 24)], ["z4_signal_box", Vector2i(153, 22)],
+	["z4_span_b", Vector2i(161, 24)], ["z4_p3", Vector2i(168, 24)], ["z4_span_c_stalactites", Vector2i(175, 24)],
+	["z5_depot_walker", Vector2i(184, 24)], ["z5_car_roof", Vector2i(187, 21)], ["depot_pipe", Vector2i(188, 24)],
 	["cp4_dock", Vector2i(195, 23)], ["boss_room", Vector2i(200, 24)],
-	["service_ledge", Vector2i(125, 31)], ["service_line_a", Vector2i(146, 34)], ["service_line_b", Vector2i(161, 34)],
+	["service_ledge", Vector2i(121, 31)], ["service_line_a", Vector2i(146, 34)], ["service_line_b", Vector2i(161, 34)],
 	["boost2_tell", Vector2i(179, 34)], ["boost2_cabin", Vector2i(187, 34)],
 ]
 
