@@ -485,6 +485,8 @@ func test_relay_key() -> void:
 	# East over the chimney, the spikes (low gravity) and into the FRAGMENT room.
 	p.global_position = Vector2(175 * T + 8.0, 20 * T - 1.0)
 	p.velocity = Vector2.ZERO
+	p.god_mode = false
+	var hp0: int = p.hp
 	await _frames(10)
 	p.in_dir = 1
 	p.in_jump = true
@@ -495,7 +497,8 @@ func test_relay_key() -> void:
 		if kinds.has("hidden"):
 			break
 	_clear(p)
-	_check(kinds.has("hidden"), "relay: a low-gravity jump over the spike strip reaches the FRAGMENT door and the hidden arena fires (%s)" % str(kinds))
+	_check(kinds.has("hidden") and p.is_alive() and p.hp == hp0,
+			"relay: a low-gravity jump over the spike strip (god mode off, no HP lost) reaches the FRAGMENT door and the hidden arena fires (%s)" % str(kinds))
 	await _free(lv)
 	_done += 1
 

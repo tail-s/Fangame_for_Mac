@@ -91,10 +91,11 @@ func test_low_gravity_route() -> void:
 	var ok: bool = await _hop(p, 32 * T + 8.0, 41 * T)
 	ok = ok and await _hop(p, 35 * T + 8.0, 35 * T)
 	_check(ok, "low gravity: a jump climbs the 6-tile teach block (top r35)")
-	var route := [[42 * T + 8.0, 34 * T], [47 * T + 8.0, 30 * T], [39 * T + 8.0, 27 * T], [46 * T + 8.0, 24 * T]]
-	for spot in route:
-		ok = ok and await _hop(p, spot[0], spot[1])
-	_check(ok and p.is_alive(), "low gravity: girders G1, G2, G3 over the shredder reach CP2's ledge")
+	ok = ok and await _hop(p, 42 * T + 8.0, 34 * T)
+	# G3 hangs up and back over G1: rise past its edge first, then drift onto it.
+	ok = ok and await _hop(p, 39 * T + 8.0, 27 * T, 26 * T)
+	ok = ok and await _hop(p, 46 * T + 8.0, 24 * T, 23 * T)
+	_check(ok and p.is_alive(), "low gravity: girders G1 and G3 over the shredder reach CP2's ledge")
 	await _free(lv)
 
 
@@ -342,14 +343,17 @@ func _boss(lv, p):
 	return b
 
 
-## Jumps (full hold) and steers toward x; true once standing at floor height y.
-func _hop(p, x: float, y: float) -> bool:
+## Jumps (full hold) and steers toward x; true once standing at floor height y. With
+## `clear_y`, it rises straight up until the feet are above that height before steering.
+func _hop(p, x: float, y: float, clear_y := INF) -> bool:
 	p.in_jump = false
 	await physics_frame
 	p.in_jump = true
+	var risen := clear_y == INF
 	for i in 420:
 		var dx: float = x - p.position.x
-		p.in_dir = 0 if absf(dx) < 3.0 else int(signf(dx))
+		risen = risen or p.position.y < clear_y
+		p.in_dir = 0 if absf(dx) < 3.0 or not risen else int(signf(dx))
 		await physics_frame
 		if not p.is_alive():
 			break
