@@ -27,6 +27,9 @@ extends Node
 ##             halo (to measure the additive fill), `--hd-scenes=a,b` picks scenes.
 ##             Run one scene per process: a second boss room after a first one does
 ##             not start (main keeps boss state), so the measurement stalls.
+##             Measuring starts after the stage's HdPrewarm has finished (steady
+##             state); the prewarm's own length is printed as "hdperf <scene> prewarm".
+##             Needs a window: run headless it never finishes.
 ## `--hd-nohelp` hides the HUD's control help line (reference crops for docs/hd).
 ## Everything is paused before a frame is grabbed, so a tableau is the same in every run.
 
@@ -377,6 +380,17 @@ func _perf() -> void:
 			await _frames(40)
 		var p = _p()
 		var lv = main.level
+		# Steady state: let the stage's HdPrewarm finish baking first (it bakes 3 ms per
+		# frame right after the stage loads, during the READY banner); its length is
+		# printed on its own line.
+		var pw_frames := 0
+		var pw_t0 := Time.get_ticks_usec()
+		while is_instance_valid(lv.get_node_or_null("HdPrewarm")) and pw_frames < 6000:
+			await get_tree().process_frame
+			pw_frames += 1
+		if pw_frames > 0:
+			lines.append("hdperf %s prewarm frames=%d time=%.0fms" % [scene, pw_frames, (Time.get_ticks_usec() - pw_t0) / 1000.0])
+			print(lines[-1])
 		var times := PackedFloat32Array()
 		var cpu := PackedFloat32Array()
 		var calls := 0.0
