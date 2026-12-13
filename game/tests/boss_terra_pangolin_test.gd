@@ -8,7 +8,7 @@ const InputSetup = preload("res://scripts/core/input_setup.gd")
 const Pangolin = preload("res://scripts/enemies/terra_pangolin.gd")
 const STAGE := "res://levels/terra_pangolin.txt"
 const ARENA_SIZE := Vector2(352, 176)
-const EXPECTED_CHECKS := 34
+const EXPECTED_CHECKS := 35
 
 var _pass := 0
 var _fail := 0
@@ -42,78 +42,134 @@ func test_stage() -> void:
 			"metadata: boss script and Core Drill reward")
 	_check(m.get("hidden_boss") == "res://scripts/enemies/eclipse.gd" and m.get("hidden_id") == "eclipse"
 			and m.get("hidden_require") == "bosses:3", "metadata: hidden boss ECLIPSE (bosses:3)")
-	_check(lv.width >= 150 and lv.width <= 190 and lv.height >= 20, "stage size %dx%d" % [lv.width, lv.height])
-	_check(lv.spawn != Vector2.ZERO and lv.checkpoints.size() == 2, "spawn and 2 checkpoints (%d)" % lv.checkpoints.size())
+	_check(lv.width == 222 and lv.height == 46 and lv.format == 2, "stage size %dx%d, format %d (BIBLE 7.6)" % [lv.width, lv.height, lv.format])
+	_check(lv.spawn != Vector2.ZERO and lv.checkpoints.size() == 6, "spawn and 6 checkpoints (%d)" % lv.checkpoints.size())
 	_check(lv.has_boss() and lv.boss_arena.size == ARENA_SIZE, "boss arena %s" % str(lv.boss_arena.size))
 	_check(lv.arenas.main.door != null and lv.arenas.main.door_rect.size == Vector2(16, 64), "boss door is 4 tiles tall")
 	_check(lv.has_arena("hidden") and lv.arenas.hidden.rect.size == ARENA_SIZE,
 			"hidden arena %s" % (str(lv.arenas.hidden.rect.size) if lv.has_arena("hidden") else "missing"))
 	_check(lv.arenas.hidden.door != null and lv.arenas.hidden.door_rect.size == Vector2(16, 64), "hidden door is 4 tiles tall")
-	_check(lv.breakables.size() > 0, "cracked walls (%d)" % lv.breakables.size())
+	_check(lv.breakables.size() == 2, "two cracked walls: brave_2's veiled crack and ECLIPSE's wall (%d)" % lv.breakables.size())
+	# A checkpoint within 8 tiles of each boss door (respawn next to either fight).
+	var near := []
+	for kind in ["main", "hidden"]:
+		var door: Rect2 = lv.arenas[kind].door_rect
+		var ok := false
+		for cp in lv.checkpoints:
+			var d: Vector2 = (cp.position - door.get_center()).abs()
+			if maxf(d.x, d.y) <= 8.0 * 16.0 + 32.0:
+				ok = true
+		near.append(ok)
+	_check(near == [true, true], "a checkpoint by the boss door and by the hidden door %s" % str(near))
 	var kinds := {}
+	var parts := []
+	var tanks := []
 	for c in lv.entities():
-		var s = c.get_script()
-		if s != null:
-			var key: String = s.resource_path.get_file()
+		var sc = c.get_script()
+		if sc != null:
+			var key: String = sc.resource_path.get_file()
 			kinds[key] = kinds.get(key, 0) + 1
-	_check(kinds.get("crumble_block.gd", 0) >= 5 and kinds.get("mover.gd", 0) >= 4,
+			if key == "pickup.gd":
+				if c.kind == "hp":
+					tanks.append(c.pickup_id)
+				else:
+					parts.append(c.part_id)
+	_check(kinds.get("crumble_block.gd", 0) >= 5 and kinds.get("mover.gd", 0) >= 5,
 			"gimmicks: crumbling floors (%d) and maglev cars (%d)" % [kinds.get("crumble_block.gd", 0), kinds.get("mover.gd", 0)])
-	_check(kinds.get("walker.gd", 0) >= 3 and kinds.get("turret.gd", 0) >= 2,
-			"enemies: walkers (%d) and turrets (%d)" % [kinds.get("walker.gd", 0), kinds.get("turret.gd", 0)])
-	_check(kinds.get("pickup.gd", 0) == 1, "one HP-up")
+	_check(kinds.get("walker.gd", 0) >= 3 and kinds.get("turret.gd", 0) + kinds.get("ceiling_turret.gd", 0) >= 2,
+			"enemies: walkers (%d) and turrets (%d + %d hung)" % [kinds.get("walker.gd", 0), kinds.get("turret.gd", 0), kinds.get("ceiling_turret.gd", 0)])
+	parts.sort()
+	tanks.sort()
+	_check(parts == ["boost_2", "brave_2"] and tanks == ["terra_pangolin_depot", "terra_pangolin_gallery"],
+			"pickups: capsules %s and HP-ups %s" % [str(parts), str(tanks)])
 	var reg: Array = Level.load_registry("res://levels")
 	var ids := reg.map(func(s): return s.id)
 	_check(ids.has("terra_pangolin"), "stage registry lists terra_pangolin")
 	await _free(lv)
 
 
-## The cracked wall seals the only way into the hidden room; once broken, neutral IX
-## can walk down to the hidden door and climb back out to the split chamber.
+## The cracked west wall of the sunken track bed seals the only way into the hidden room;
+## once broken, neutral IX walks the switchback down to the hidden door (dashing over the
+## crumble span) and climbs back out to the track bed.
 func test_hidden_branch() -> void:
 	var lv = _level()
 	var hidden: Rect2 = lv.arenas.hidden.rect
-	var wall = lv.breakables[0]
+	# The ECLIPSE wall: the cracked wall nearest the hidden room on its left (brave_2's crack
+	# comes first in row-major order).
+	var wall = null
+	for b in lv.breakables:
+		if b.rect.end.x <= hidden.position.x and (wall == null or b.rect.position.x > wall.rect.position.x):
+			wall = b
 	var wall_rect: Rect2 = wall.rect
-	_check(wall_rect.end.x <= hidden.position.x and wall_rect.position.y >= 17 * 16,
-			"the cracked wall sits below the main path, before the hidden room")
+	_check(wall_rect.position.y >= 26 * 16 and hidden.position.x - wall_rect.end.x <= 16 * 16,
+			"the cracked wall sits below the main path, left of the hidden room (%s)" % str(wall_rect))
 	var p = Player.new()
 	p.scripted = true
 	p.env = lv
-	# On the sunken track bed in front of the cracked wall.
-	p.position = Vector2(wall_rect.position.x - 20.0, wall_rect.end.y)
+	p.god_mode = true
+	# On the track bed east of the cracked wall.
+	p.position = Vector2(wall_rect.end.x + 20.0, wall_rect.end.y - 1.0)
 	lv.add_child(p)
 	await _frames(10)
-	p.in_dir = 1
+	p.in_dir = -1
 	await _frames(90)
-	_check(p.position.x < wall_rect.position.x, "cracked wall blocks the branch (x=%.0f)" % p.position.x)
+	_check(p.position.x > wall_rect.end.x, "cracked wall blocks the branch (x=%.0f)" % p.position.x)
 	wall.break_wall()
 	await _frames(2)
+	# Down: west through the wall and down the first shaft, then east along the lower tunnel
+	# (dash taps over the crumble span), down the second shaft and through the door.
 	var reached := false
-	for i in 300:
+	var east := false
+	for i in 900:
 		await physics_frame
-		p.invuln_timer = 1.0
+		if not east and p.is_on_floor() and p.position.y > 30 * 16:
+			east = true
+		p.in_dir = 1 if east else -1
+		p.in_dash = east and i % 24 < 12
+		if p.is_on_floor() and p.is_on_wall() and east:
+			p.in_jump = true
+		elif p.in_jump and p.velocity.y > 0.0:
+			p.in_jump = false
 		if hidden.grow(-2.0).has_point(p.position + Vector2(0, -4)):
 			reached = true
 			break
+	p.in_dash = false
+	p.in_jump = false
 	_check(reached, "broken wall leads down into the hidden room (at %s)" % str(p.position))
-	# Back out: walk left and hop up the steps.
-	p.in_dir = -1
+	# Back out: west along the bottom, hop up the pillar steps; on the first pillar turn east,
+	# jump to the upper tunnel and walk out into the track bed.
 	var out := false
 	var hold := 0
-	for i in 600:
+	var phase := 0
+	for i in 1500:
 		await physics_frame
-		p.invuln_timer = 1.0
 		if hold > 0:
 			hold -= 1
 			if hold == 0:
 				p.in_jump = false
-		elif p.is_on_floor() and p.is_on_wall():
-			p.in_jump = true
-			hold = 18
-		if p.position.y <= 17 * 16 + 1 and p.position.x < wall_rect.position.x - 48.0 and p.is_on_floor():
+			continue
+		if phase == 0:
+			p.in_dir = -1
+			p.in_dash = false
+			if p.is_on_floor() and p.position.y <= 31 * 16 + 1 and p.position.x < 64 * 16:
+				phase = 1
+				p.in_dir = 1
+				p.in_jump = true
+				hold = 24
+			elif p.is_on_floor() and p.is_on_wall():
+				p.in_jump = true
+				hold = 18
+			elif p.is_on_floor() and p.position.y > 33 * 16 and p.position.y < 35 * 16 and p.position.x < 76 * 16 and p.position.x > 69 * 16:
+				p.in_dash = true
+		else:
+			p.in_dir = 1
+			if p.is_on_floor() and p.is_on_wall():
+				p.in_jump = true
+				hold = 18
+		if p.position.x > wall_rect.end.x + 16.0 and p.position.y <= wall_rect.end.y and p.is_on_floor():
 			out = true
 			break
-	_check(out, "neutral IX climbs back out of the branch (at %s)" % str(p.position))
+	_check(out, "neutral IX climbs back out of the branch to the track bed (at %s)" % str(p.position))
 	await _free(lv)
 
 
