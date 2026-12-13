@@ -44,6 +44,7 @@ const HdPalette = preload("res://scripts/hd/hd_palette.gd")
 ## HD WORLD drawing seams: architecture (track T1) and devices / hazards (track T2).
 const LevelTilesHd = preload("res://scripts/level/level_tiles_hd.gd")
 const LevelDevicesHd = preload("res://scripts/level/level_devices_hd.gd")
+const HdPrewarm = preload("res://scripts/hd/hd_prewarm.gd")
 ## Tiles are drawn in CHUNK x CHUNK blocks so off-screen blocks are culled.
 const CHUNK := 16
 const TILESET_DIR := "res://art/tiles/"
@@ -720,6 +721,9 @@ func _build() -> void:
 		var hd_trim := HdTex.tileset(meta.get("trim", "trim"))
 		if hd_trim != null:
 			_trim_tiles = hd_trim
+		var hd_ice := HdTex.tileset("ice")  # ice cells turn HD once T1 bakes the ice atlas
+		if hd_ice != null:
+			_ice_tiles = hd_ice
 	_index_spans()
 	# Switch groups open at load (E6): known before anything is built, so beams pass
 	# opened gates, gates start open and cut devices start off.
@@ -905,6 +909,7 @@ func _build() -> void:
 	_build_covers()
 	for group in open_groups.keys():
 		_open_group(group, false)
+	HdPrewarm.attach(self)  # HD WORLD: bake the stage's cached meshes ahead of use
 	queue_redraw()
 
 
@@ -1585,6 +1590,8 @@ func _draw_ice(x: int, y: int, pos: Vector2) -> void:
 
 
 func _draw_water(x: int, y: int, pos: Vector2) -> void:
+	if _hd and _hd_dev.draw_water(_ci, x, y, pos):
+		return
 	_ci.draw_rect(Rect2(pos, Vector2(TILE, TILE)), Color(0.2, 0.5, 0.85, 0.28))
 	if cell(x, y - 1) != "~":
 		# Surface: bright rim with wave crests and troughs, a lit band under it.
@@ -1634,6 +1641,8 @@ func _looks_solid(x: int, y: int) -> bool:
 
 ## Sealed gate: solid until a cross-stage change opens it (see `; @alt`).
 func _draw_gate(x: int, y: int, pos: Vector2) -> void:
+	if _hd and _hd_dev.draw_gate(_ci, x, y, pos):
+		return
 	# Gold posts, shutter slats with a hazard band; the top cell carries the lock.
 	var top := cell(x, y - 1) != "g"
 	var bottom := cell(x, y + 1) != "g"
@@ -1658,6 +1667,8 @@ func _draw_spikes(pos: Vector2, side: Vector2i) -> void:
 
 
 func _draw_mirror(pos: Vector2, slash: bool) -> void:
+	if _hd and _hd_dev.draw_mirror(_ci, pos, slash):
+		return
 	# Reflector plate on the diagonal, clamped at both ends.
 	_ci.draw_texture_rect_region(MIRROR_TEX, Rect2(pos, Vector2(TILE, TILE)),
 			Rect2((0 if slash else 1) * TILE, 0, TILE, TILE))

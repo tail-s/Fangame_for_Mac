@@ -117,6 +117,15 @@ func _paint(ci: CanvasItem) -> void:
 	HdDraw.cached(ci, ["drop", hp, f], paint_body.bind(hp, f))
 
 
+## Every [key, painter] pair (HdDraw.prewarm at stage build).
+static func prewarm_entries() -> Array:
+	var out := []
+	for hp in [true, false]:
+		for f in LOOP:
+			out.append([["drop", hp, f], paint_body.bind(hp, f)])
+	return out
+
+
 ## HP = teal glass pill with a white cross, energy = amber cell with a bolt: SOLID
 ## pickups, so inked (HD_WORLD.md §2.6: shots are not, pickups are), plus a travelling
 ## glint on a third of the loop.

@@ -134,8 +134,9 @@ static func paint_spark(tones: Array, v: int, s: float, f: int) -> void:
 
 
 ## Hit spark, additive part: flash bloom, four-point glint, a thin bright shock front
-## that is gone by 40 % (no lingering disc: a dim warm fill over navy reads grey) and
-## six rays thrown from the centre.
+## that stays inside the ray heads and is gone by 25 % (no lingering disc: a dim warm
+## fill over navy reads grey; no ring with rays ending on it: that reads as a reticle)
+## and six rays thrown from the centre.
 static func paint_spark_add(tones: Array, v: int, s: float, f: int) -> void:
 	var k := (f + 0.5) / FRAMES
 	if k < 0.3:
@@ -143,14 +144,16 @@ static func paint_spark_add(tones: Array, v: int, s: float, f: int) -> void:
 		HdDraw.radial(null, Vector2.ZERO, s * (0.9 + 0.5 * fl), [[0.0, Color(tones[0], fl)], [0.35, Color(tones[1], 0.7 * fl)],
 				[1.0, Color(tones[2], 0.0)]])
 		HdDraw.star(null, Vector2.ZERO, s * (1.1 + 0.6 * (1.0 - fl)), 0.6, Color(tones[0], fl), PI * 0.25 + v * 0.3)
-	var kr := clampf((k - 0.05) / 0.35, 0.0, 1.0)
+	# The ring stays INSIDE the ray heads and is gone by 25 %: a thin ring with rays
+	# ending on it reads as a targeting reticle.
+	var kr := clampf((k - 0.03) / 0.22, 0.0, 1.0)
 	if kr > 0.0 and kr < 1.0:
-		HdDraw.ring_grad(null, Vector2.ZERO, s * (0.6 + 1.1 * kr), 0.8, Color(tones[1], 0.9 * pow(1.0 - kr, 1.5)))
+		HdDraw.ring_grad(null, Vector2.ZERO, s * (0.45 + 0.6 * kr), 0.8, Color(tones[1], 0.9 * pow(1.0 - kr, 1.5)))
 	var ease := 1.0 - (1.0 - k) * (1.0 - k)
 	for i in 6:
 		var d := Vector2.from_angle(i * TAU / 6.0 + _rnd(v, i) * 0.6)
-		var r := s * (0.5 + (0.9 + 0.6 * _rnd(v, i + 30)) * ease)
-		var length := s * (0.8 - 0.5 * k)
+		var r := s * (0.6 + (1.2 + 0.8 * _rnd(v, i + 30)) * ease)
+		var length := s * (0.9 - 0.5 * k)
 		HdDraw.streak(null, d * maxf(r - length, s * 0.15), d * r, 0.9 * (1.0 - k) + 0.25,
 				Color(tones[1 if i % 2 == 0 else 2], 1.0 - k * k), Color(tones[0], 1.0 - k))
 

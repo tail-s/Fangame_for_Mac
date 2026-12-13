@@ -110,6 +110,18 @@ static func paint_add(tones: Array, v: int, f: int, n: int, far_max: float) -> v
 		HdDraw.streak(null, head - d * length, head, 0.9 * (1.0 - k * 0.5), Color(col, 1.0 - k * k), Color(tones[0], 1.0 - k))
 
 
+## Every [key, painter] pair of the default (amber, 6 streaks, reach 12) spark, for
+## HdDraw.prewarm at stage build.
+static func prewarm_entries() -> Array:
+	var out := []
+	var k1: int = (TONES[1] as Color).to_rgba32()
+	for v in 3:
+		for f in FRAMES:
+			out.append([["spark", k1, v, f], paint.bind(TONES, v, f)])
+			out.append([["spark_add", k1, v, 6, 12, f], paint_add.bind(TONES, v, f, 6, 12.0)])
+	return out
+
+
 static func _rnd(v: int, n: int) -> float:
 	return float(posmod(hash(v * 131 + n * 7919), 1000)) / 1000.0
 

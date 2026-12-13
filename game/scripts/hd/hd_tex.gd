@@ -36,6 +36,22 @@ static func get_tex(path: String) -> Texture2D:
 	return out
 
 
+## Drops cached tileset atlases (art/hd/tiles/) that are not in `keep` (textures from
+## get_tex), so a playthrough holds only the current stage's tileset and trim atlases
+## (about 10.6 MB of VRAM each with mipmaps) instead of every stage visited. Device and
+## prop atlases are small and shared by every stage: they stay. Called at stage build
+## (HdPrewarm.attach); a texture still referenced elsewhere stays alive until released.
+static func retain(keep: Array) -> void:
+	for path in _cache.keys():
+		if String(path).begins_with(TILES_DIR) and not (_cache[path] in keep):
+			_cache.erase(path)
+
+
+## Number of cached textures (tests read it).
+static func cache_size() -> int:
+	return _cache.size()
+
+
 ## HD tileset of a theme, or null when the theme has not been converted yet.
 static func tileset(theme: String) -> Texture2D:
 	if not HdPalette.is_hd(theme):

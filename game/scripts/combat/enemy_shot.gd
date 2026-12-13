@@ -94,6 +94,14 @@ func _draw_hd() -> void:
 	HdDraw.cached(self, ["eshot", f], paint_pellet.bind(f), Transform2D(ang, Vector2.ZERO))
 
 
+## Every [key, painter] pair (HdDraw.prewarm at stage build).
+static func prewarm_entries() -> Array:
+	var out := [[["eshot_trail"], paint_trail]]
+	for f in HD_LOOP:
+		out.append([["eshot", f], paint_pellet.bind(f)])
+	return out
+
+
 ## Frame f of the pellet, flying toward +x.
 static func paint_pellet(f: int) -> void:
 	var e: Array = HdStyle.ENEMY

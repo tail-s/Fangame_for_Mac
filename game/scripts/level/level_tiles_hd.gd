@@ -22,11 +22,13 @@ const ROW_BACK := 5
 ## own size, chosen by a hash of the block: frequency rules in HD_WORLD.md §2.3.
 ## Checked in this order (the first piece that fits wins): the big plate and the rib
 ## carry the structure, the machinery bay is the rarest accent.
-const MACROS := [["plate", 3, 2, 7, 5], ["rib", 1, 3, 4, 5], ["strip", 1, 2, 13, 8], ["bay", 2, 2, 0, 10]]
+const MACROS := [["plate", 3, 2, 7, 7], ["rib", 1, 3, 4, 5], ["strip", 1, 2, 13, 8], ["bay", 2, 2, 0, 10]]
 ## Depth shading of wall interiors: alpha of the dark overlay per cell of distance from
 ## the nearest exposed surface (1..DEPTH_MAX), so the cap band stays the brightest
 ## walkable read and deep rock recedes.
 const DEPTH_STEP := 0.14
+## Atlas row of the "bold" variant (panel bolt strip / girder corner gusset).
+const BOLD := 2
 const DEPTH_MAX := 4
 const DEPTH_TINT := Color(0.01, 0.02, 0.06)
 ## Lamp light (additive, on the level's HdLights layer): colour and alpha at the lens.
@@ -65,8 +67,9 @@ func draw_tile(ci: CanvasItem, tex: Texture2D, x: int, y: int, pos: Vector2) -> 
 	var up_open: bool = not lv._looks_solid(x, y - 1) and lv.cell(x, y - 1) != "*" and lv.cell(x, y - 1) != "^"
 	var m := (1 if up_open else 0) | (2 if not lv._looks_solid(x + 1, y) else 0) \
 			| (4 if not lv._looks_solid(x, y + 1) else 0) | (8 if not lv._looks_solid(x - 1, y) else 0)
-	var hsh := absi((x * 73856093) ^ (y * 19349663)) % 20
-	var v := 0 if hsh < 11 else (1 if hsh < 15 else (2 if hsh < 18 else 3))
+	var v := _variant(x, y)
+	if v == BOLD and (_variant(x - 1, y) == BOLD or _variant(x, y - 1) == BOLD):
+		v = 0  # G9: the bold variant is never next to another one
 	var src := HdTex.cell_src(m, v)
 	if m == 0 and tex == lv._tileset:
 		var mc := _macro_cell(x, y)
@@ -81,6 +84,14 @@ func draw_tile(ci: CanvasItem, tex: Texture2D, x: int, y: int, pos: Vector2) -> 
 			var a1 := DEPTH_STEP * maxf(d2 - 0.5, d - 0.5)
 			ci.draw_polygon(PackedVector2Array([pos, pos + Vector2(TILE, 0), pos + Vector2(TILE, TILE), pos + Vector2(0, TILE)]),
 					PackedColorArray([Color(DEPTH_TINT, a0), Color(DEPTH_TINT, a0), Color(DEPTH_TINT, a1), Color(DEPTH_TINT, a1)]))
+
+
+## Atlas row of the variant a cell would get by its hash alone (§2.3 G4): plain 60 %,
+## vent 20 %, bold 10 % (bolt strip / corner gusset, demoted to plain beside another bold
+## cell, G9), light 10 %.
+func _variant(x: int, y: int) -> int:
+	var hsh := absi((x * 73856093) ^ (y * 19349663)) % 20
+	return 0 if hsh < 12 else (1 if hsh < 16 else (BOLD if hsh < 18 else 3))
 
 
 ## Cells to the nearest non-solid cell (0..DEPTH_MAX), by rings like level._surrounded.

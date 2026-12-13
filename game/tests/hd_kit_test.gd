@@ -10,6 +10,7 @@ const HdStyle = preload("res://scripts/hd/hd_style.gd")
 const HdPalette = preload("res://scripts/hd/hd_palette.gd")
 const HdTex = preload("res://scripts/hd/hd_tex.gd")
 const HdDraw = preload("res://scripts/hd/hd_draw.gd")
+const HdPrewarm = preload("res://scripts/hd/hd_prewarm.gd")
 const TRACK_TABLES := ["devices_t2", "fx_t3", "enemies_t4", "bosses_t5", "ui_t6", "backdrops_t7"]
 ## Keys of a palette that are "signal" colours (saturated ones may not clash). "fill" is
 ## here too: shots fly across it, so a saturated fill may not sit in a reserved hue.
@@ -38,6 +39,8 @@ func _run() -> void:
 	test_atlases()
 	test_new_shapes()
 	test_eviction_and_prewarm()
+	test_prewarm_sources()
+	test_tex_retain()
 	await test_cached_mesh()
 	print("hd_kit_test: %d passed, %d failed" % [_pass, _fail])
 	quit(1 if _fail > 0 else 0)
@@ -104,14 +107,21 @@ func test_no_void_edge() -> void:
 		_check(not (HdPalette.P[theme] as Dictionary).has("void_edge"), "%s has no void_edge key (the lip is always HOT)" % theme)
 
 
-## The training backdrop's lit windows (backdrop.gd light) and beacons stay out of the
-## reserved hues (cyan is player tech).
+## Backdrop lights stay out of the reserved hues (cyan is player tech, amber the
+## buster): the training towers' windows (backdrop.gd) and every theme's 2.5D prop
+## light (depth_props.gd PRESETS). They are dim (alpha <= GLOW_AMBIENT), so near-white
+## is allowed; the hue is what is checked.
 func test_backdrop_lights() -> void:
 	var Towers = load("res://scripts/level/backdrop.gd")
 	var t = Towers.new()
 	var r := HdStyle.reserved_clash(t.light)
-	_check(r.ok, "backdrop window light #%s clashes with reserved %s" % [t.light.to_html(false), r.name])
+	_check(r.ok or r.name == "white", "backdrop window light #%s clashes with reserved %s" % [t.light.to_html(false), r.name])
 	t.free()
+	var DepthProps = load("res://scripts/level/backdrops/depth_props.gd")
+	for theme in DepthProps.PRESETS:
+		var c := Color(DepthProps.PRESETS[theme].get("light", "ffffff"))
+		var r2 := HdStyle.reserved_clash(c)
+		_check(r2.ok or r2.name == "white", "depth_props[%s].light #%s clashes with reserved %s" % [theme, c.to_html(false), r2.name])
 
 
 ## radial / ring_grad / strip / haze build meshes (shapes the explosion and aura use).
@@ -135,6 +145,38 @@ func test_eviction_and_prewarm() -> void:
 	var before := HdDraw.cache_size()
 	HdDraw._evict()
 	_check(HdDraw.cache_size() == before - before / 4, "eviction drops a quarter (%d -> %d)" % [before, HdDraw.cache_size()])
+
+
+## Every painter source gives unique [key, painter] pairs that bake, within budget.
+func test_prewarm_sources() -> void:
+	var all := HdPrewarm.entries_for(HdPrewarm.ENEMY_SOURCES)
+	var keys := {}
+	for e in all:
+		keys[str(e[0])] = true
+	_check(all.size() > 300 and keys.size() == all.size(), "prewarm entries unique (%d, %d keys)" % [all.size(), keys.size()])
+	var t0 := Time.get_ticks_usec()
+	var verts := 0
+	for e in all:
+		var m := HdDraw.bake_mesh(e[1])
+		verts += m.surface_get_array_len(0) if m.get_surface_count() > 0 else 0
+	var ms := (Time.get_ticks_usec() - t0) / 1000.0
+	print("hd_kit_test: prewarm %d meshes, %d vertices, %.0f ms" % [all.size(), verts, ms])
+	# §7 budget: the whole stage set under 1.5 M vertices (about 34 MB); time is only
+	# reported (other agents load this machine).
+	_check(verts < 1500000, "prewarm vertex budget (%d)" % verts)
+	_check(HdPrewarm.entries_for([]).size() < all.size(), "enemy painters only for enemies on the map")
+
+
+## HdTex.retain drops tileset atlases not kept; get_tex reloads on demand.
+func test_tex_retain() -> void:
+	var a := HdTex.tileset("training")
+	var b := HdTex.tileset("trim")
+	_check(a != null and b != null, "both HD tilesets load")
+	var n := HdTex.cache_size()
+	HdTex.retain([a])
+	_check(HdTex.cache_size() == n - 1, "retain drops the trim atlas (%d -> %d)" % [n, HdTex.cache_size()])
+	_check(HdTex.tileset("training") == a, "the kept atlas is the same texture")
+	_check(HdTex.tileset("trim") != null, "a dropped atlas loads again on demand")
 
 
 func test_atlases() -> void:

@@ -6,7 +6,10 @@ extends Node2D
 ##   spacing  world px between props        jitter    random x offset
 ##   w, h     [min, max] width / height     z, d      [min, max] depth / box depth
 ##   base     how far below the horizon the bases sit (screen px at scale 1)
-##   front, side, top, line, light   colours (fog-blended by depth)
+##   front, side, top, line, light   colours (fog-blended by depth); `light` (lit windows,
+##            bands) stays out of the reserved hues (HD_WORLD.md §2.5: cyan is player
+##            tech, amber the buster and the energy pickup, red harm), checked by
+##            tests/hd_kit_test.gd
 ##   deco     "windows" | "bands" | "crystal" | "girder" | "tank" | "ice" | "pylon" | "monolith"
 ##   fog      colour the props fade towards with depth
 ## Stays darker and lower in contrast than the tiles (see theme_base.gd rules).
@@ -23,25 +26,25 @@ const FOCAL := 220.0
 const PRESETS := {
 	"training": {"deco": "windows", "spacing": 90.0, "jitter": 30.0, "w": [26, 44], "h": [90, 190],
 			"z": [40, 120], "d": [20, 40], "front": "1a2c4a", "side": "12203a", "top": "24406a",
-			"line": "0e1a30", "light": "3de0ee", "fog": "101b36"},
+			"line": "0e1a30", "light": "aab4dc", "fog": "101b36"},
 	"prism_gecko": {"deco": "crystal", "spacing": 70.0, "jitter": 24.0, "w": [14, 24], "h": [60, 150],
 			"z": [40, 130], "d": [14, 24], "front": "241c44", "side": "181232", "top": "4a3a8a",
 			"line": "120c26", "light": "9d7ae6", "fog": "120c26"},
 	"gravity_albatross": {"deco": "girder", "spacing": 120.0, "jitter": 40.0, "w": [16, 26], "h": [100, 200],
 			"z": [50, 140], "d": [16, 26], "front": "1c2436", "side": "131a28", "top": "2c3850",
-			"line": "0e1420", "light": "f0b84a", "fog": "0a0f1c"},
+			"line": "0e1420", "light": "d8c8a8", "fog": "0a0f1c"},
 	"solar_fennec": {"deco": "tank", "spacing": 130.0, "jitter": 40.0, "w": [30, 50], "h": [40, 110],
 			"z": [40, 130], "d": [24, 40], "front": "3a2430", "side": "2a1824", "top": "5a3a40",
-			"line": "1e1018", "light": "f0b84a", "fog": "2a1428"},
+			"line": "1e1018", "light": "d6c6a6", "fog": "2a1428"},
 	"cryo_narwhal": {"deco": "ice", "spacing": 110.0, "jitter": 36.0, "w": [20, 40], "h": [50, 130],
 			"z": [40, 140], "d": [18, 30], "front": "1e3450", "side": "162640", "top": "5a86b0",
-			"line": "0e1a30", "light": "8fd8ff", "fog": "0c1a30"},
+			"line": "0e1a30", "light": "a8c0e0", "fog": "0c1a30"},
 	"terra_pangolin": {"deco": "bands", "spacing": 100.0, "jitter": 10.0, "w": [16, 22], "h": [170, 230],
 			"z": [30, 90], "d": [16, 22], "front": "2a221e", "side": "1e1814", "top": "3a302a",
-			"line": "14100c", "light": "f0b84a", "fog": "151010"},
+			"line": "14100c", "light": "c8b898", "fog": "151010"},
 	"pulse_cicada": {"deco": "pylon", "spacing": 140.0, "jitter": 30.0, "w": [8, 12], "h": [120, 190],
 			"z": [50, 140], "d": [8, 12], "front": "1c2030", "side": "121520", "top": "2a3044",
-			"line": "0c0e18", "light": "71dedf", "fog": "0c0e18"},
+			"line": "0c0e18", "light": "9fe08a", "fog": "0c0e18"},
 	"final_eden_core": {"deco": "monolith", "spacing": 100.0, "jitter": 30.0, "w": [18, 30], "h": [80, 170],
 			"z": [40, 130], "d": [18, 30], "front": "1a1430", "side": "120e22", "top": "2c2350",
 			"line": "0c0a18", "light": "b78af3", "fog": "0e0a1c"},

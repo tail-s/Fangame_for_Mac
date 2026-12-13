@@ -63,24 +63,42 @@ func _draw() -> void:
 	HdDraw.redraw_art(self, _art)
 
 
-## Aim directions and recoil steps the cached meshes are made for.
-const AIM_STEPS := 48
+## Recoil steps the cached barrel meshes are made for. The barrel is ONE mesh per recoil
+## step and flash, turned to the aim by its transform (and mirrored when it points left,
+## so its lit edge stays on top); the dome and the eye are one mesh each: 14 meshes in
+## all instead of one per aim (HD_WORLD.md §7, prewarm).
 const KICK_STEPS := 4
+const PIVOT := Vector2(0, -9)
 
 
 func _paint(ci: CanvasItem) -> void:
 	var w := flash > 0.0
 	var kick := stun / maxf(hit_stun, 0.01)
 	var ks := clampi(int(round(kick * (KICK_STEPS - 1))), 0, KICK_STEPS - 1)
-	var ai := posmod(int(round(aim.angle() / TAU * AIM_STEPS)), AIM_STEPS)
-	var aim_q := Vector2.from_angle(ai * TAU / AIM_STEPS)
-	var kq := float(ks) / (KICK_STEPS - 1)
+	var aim_v := aim.normalized() if aim.length_squared() > 0.0001 else Vector2.LEFT
 	HdDraw.cached(ci, ["turret_base", w], paint_base.bind(w))
+	var kq := float(ks) / (KICK_STEPS - 1)
 	var off := Vector2(hit_dir * 2.0 * kq, -kq)
 	if not w:
-		HdDraw.glow(ci, off + Vector2(0, -8) + aim_q * 2.5, 4.5, EYE[1], HdStyle.GLOW_AMBIENT + 0.1)
-	HdDraw.cached(ci, ["turret_dome", ai, ks, w], paint_dome.bind(aim_q, kq, w), Transform2D(0.0, off))
+		HdDraw.glow(ci, off + Vector2(0, -8) + aim_v * 2.5, 4.5, EYE[1], HdStyle.GLOW_AMBIENT + 0.1)
+	var flip := -1.0 if aim_v.x < 0.0 else 1.0
+	HdDraw.cached(ci, ["turret_barrel", ks, w], paint_barrel.bind(kq, w),
+			Transform2D(aim_v.angle(), Vector2(1.0, flip), 0.0, off + PIVOT))
+	HdDraw.cached(ci, ["turret_dome", w], paint_dome.bind(w), Transform2D(0.0, off))
+	HdDraw.cached(ci, ["turret_eye", w], paint_eye.bind(w), Transform2D(0.0, off + Vector2(0, -8) + aim_v * 2.5))
 	_draw_frozen_on(ci)
+
+
+## Every [key, painter] pair (HdDraw.prewarm at stage build).
+static func prewarm_entries() -> Array:
+	var out := []
+	for w in [false, true]:
+		out.append([["turret_base", w], paint_base.bind(w)])
+		out.append([["turret_dome", w], paint_dome.bind(w)])
+		out.append([["turret_eye", w], paint_eye.bind(w)])
+		for ks in KICK_STEPS:
+			out.append([["turret_barrel", ks, w], paint_barrel.bind(float(ks) / (KICK_STEPS - 1), w)])
+	return out
 
 
 static func paint_base(w: bool) -> void:
@@ -97,17 +115,21 @@ static func paint_base(w: bool) -> void:
 	HdDraw.line(null, Vector2(-3.0, -2.6), Vector2(3.0, -2.6), HdStyle.DETAIL, c.call(STEEL_T[0]))
 
 
-## Barrel along `aim`, dome and the sensor eye; `kick` 0..1 pulls the barrel in.
-static func paint_dome(aim_v: Vector2, kick: float, w: bool) -> void:
+## Barrel along +x from the pivot (0, 0), lit edge on top; `kick` 0..1 pulls it in.
+static func paint_barrel(kick: float, w: bool) -> void:
 	var ink := HdStyle.INK
 	var c := func(col: Color) -> Color: return Color.WHITE if w else col
-	var pivot := Vector2(0, -9)
-	var tip := pivot + aim_v * (10.0 - 3.0 * kick)
-	HdDraw.line_o(null, pivot, tip, 3.0, c.call(STEEL_T[1]), ink, 0.45)
-	HdDraw.line(null, pivot + aim_v * 3.0 + aim_v.orthogonal() * 0.6, tip - aim_v + aim_v.orthogonal() * 0.6, 0.6, c.call(STEEL_T[3]))
+	var tip := Vector2(10.0 - 3.0 * kick, 0)
+	HdDraw.line_o(null, Vector2.ZERO, tip, 3.0, c.call(STEEL_T[1]), ink, 0.45)
+	HdDraw.line(null, Vector2(3.0, -0.6), tip + Vector2(-1.0, -0.6), 0.6, c.call(STEEL_T[3]))
 	HdDraw.disc_o(null, tip, 1.9, c.call(STEEL_T[2]), ink, 0.4)
 	HdDraw.disc(null, tip, 1.0, ink)
-	# Dome: ink disc, shaded body, lit cap off towards the light, highlight arc.
+
+
+## Dome: ink disc, shaded body, lit cap off towards the light, highlight arc.
+static func paint_dome(w: bool) -> void:
+	var ink := HdStyle.INK
+	var c := func(col: Color) -> Color: return Color.WHITE if w else col
 	HdDraw.disc_o(null, Vector2(0, -7), 5.5, c.call(DOME[0]), ink, HdStyle.OUTLINE)
 	HdDraw.disc(null, Vector2(-0.6, -7.8), 4.6, c.call(DOME[1]))
 	HdDraw.disc(null, Vector2(-1.4, -9.0), 2.8, c.call(DOME[2]))
@@ -117,7 +139,11 @@ static func paint_dome(aim_v: Vector2, kick: float, w: bool) -> void:
 	for i in 6:
 		HdDraw.line(null, arc[i], arc[i + 1], 0.6, c.call(DOME[3]))
 	HdDraw.rect(null, Rect2(-5.5, -7.4, 11.0, 0.6), c.call(DOME[0].darkened(0.3)))
-	# Sensor eye follows the aim.
-	var eye := Vector2(0, -8) + aim_v * 2.5
-	HdDraw.disc_o(null, eye, 1.6, c.call(EYE[1]), ink, 0.35)
-	HdDraw.disc(null, eye + Vector2(-0.45, -0.5), 0.55, c.call(EYE[2]))
+
+
+## Sensor eye (drawn where the aim points, over the dome).
+static func paint_eye(w: bool) -> void:
+	var ink := HdStyle.INK
+	var c := func(col: Color) -> Color: return Color.WHITE if w else col
+	HdDraw.disc_o(null, Vector2.ZERO, 1.6, c.call(EYE[1]), ink, 0.35)
+	HdDraw.disc(null, Vector2(-0.45, -0.5), 0.55, c.call(EYE[2]))
