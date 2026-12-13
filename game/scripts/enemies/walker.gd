@@ -40,9 +40,10 @@ func _ground_ahead(d: float) -> bool:
 # outside the Actors group (HdDraw.actor_art) so its shader leaves it as drawn.
 # Detail budget (HD_WORLD.md §2.7, grunt): a faceted armour carapace in three tones with
 # two panel seams, a riveted skirt band, a vent grille and a lit edge; a sensor housing
-# with a visor and the red eye; three legs, each an inked thigh plate coming out from
-# under the skirt, an inked knee joint, a piston shin (sleeve + rod with a highlight)
-# and a foot pad standing on the ground line (y = 0) whenever the foot is planted.
+# with a visor and the red eye; four legs (two near, two far a tone darker) on an inked
+# belly housing, each an inked thigh plate from a hip disc, an inked knee joint, a
+# piston shin (sleeve + rod with a highlight) and a foot pad standing on the ground line
+# (y = 0) whenever the foot is planted.
 # One cached mesh per leg frame and hit flash, mirrored by facing (HdDraw.cached).
 const HdDraw = preload("res://scripts/hd/hd_draw.gd")
 const HdStyle = preload("res://scripts/hd/hd_style.gd")
@@ -53,7 +54,7 @@ const EYE := [Color("8e1430"), Color("ff3b4f"), Color("ffd0d6")]
 ## Leg animation frames per stride (the stride is 12 rad/s: about 0.52 s).
 const LEG_FRAMES := 12
 ## Underside of the carapace (the skirt band's lower edge), units above the feet.
-const SKIRT_Y := -5.6
+const SKIRT_Y := -6.2
 
 
 func _draw() -> void:
@@ -66,7 +67,7 @@ func _paint(ci: CanvasItem) -> void:
 	var w := flash > 0.0
 	var lf := int(fposmod(_t * 12.0, TAU) / TAU * LEG_FRAMES) % LEG_FRAMES
 	if not w:
-		HdDraw.glow(ci, Vector2(9.7 * dir, -8.2), 4.0, EYE[1], HdStyle.GLOW_AMBIENT + 0.1)
+		HdDraw.glow(ci, Vector2(9.7 * dir, -8.8), 4.0, EYE[1], HdStyle.GLOW_AMBIENT + 0.1)
 	HdDraw.cached(ci, ["walker", lf, w], paint_body.bind(lf, w), Transform2D(0.0, Vector2(dir, 1), 0.0, Vector2.ZERO))
 	_draw_frozen_on(ci)
 
@@ -80,39 +81,49 @@ static func prewarm_entries() -> Array:
 	return out
 
 
-## One leg: hip under the skirt -> knee -> foot on the ground. `side` -1 back, 1 front,
-## 0 the far middle leg (darker, drawn first). `step` -1..1 is the stride phase.
+## One leg: hip on the belly -> knee out and down -> foot pad on the ground line.
+## `side` -1 back, 1 front; `far` = the leg pair on the far side (a tone darker, offset
+## back, drawn before the body). `step` -1..1 is the stride phase (a raised foot lifts 1.5 units).
+## Parts (HD_WORLD.md §2.7): inked thigh plate with a lit top edge and a shadowed
+## underside, inked knee joint (disc, lit cap, pin), piston shin (inked sleeve + rod
+## with a highlight line), inked foot pad whose sole is y = 0 when planted.
 static func _leg(side: float, step: float, far: bool, c: Callable) -> void:
 	var ink := HdStyle.INK
 	var lift := maxf(0.0, -step) * 1.5
-	var hip := Vector2(side * 4.2 + (0.6 if far else 0.0), SKIRT_Y - 0.6)
-	var foot := Vector2(side * 7.6 + step * 1.6 + (1.0 if far else 0.0), -lift)
-	var knee := Vector2(side * 7.0 + step * 0.7 + (1.2 if far else 0.0) + (0.0 if side != 0.0 else 2.0), -3.6 - lift * 0.5)
-	var t0: Color = LEG[0].darkened(0.25) if far else LEG[0]
-	var t1: Color = LEG[0].lerp(LEG[1], 0.45) if far else LEG[1]
-	var t2: Color = LEG[1].lerp(LEG[2], 0.4) if far else LEG[2]
-	# Thigh: a tapered armour plate, inked, with a lit upper edge.
+	var sh := 0.6 if far else 0.0
+	var hip := Vector2(side * 4.4 + sh, SKIRT_Y + 0.5)
+	var knee := Vector2(side * 8.4 + step * 0.6 + sh, -3.9 - lift * 0.4)
+	var foot := Vector2(side * 9.2 + step * 1.8 + sh, -lift)
+	var dk := 0.3 if far else 0.0
+	var t0: Color = LEG[0].darkened(dk)
+	var t1: Color = LEG[1].lerp(LEG[2], 0.35).darkened(dk)
+	var t2: Color = LEG[2].darkened(dk)
+	var t3: Color = LEG[3].darkened(dk)
+	# Thigh: a tapered armour plate, inked; lit upper edge, shadowed underside.
 	var d := (knee - hip).normalized()
-	var n := Vector2(-d.y, d.x)
-	var thigh := PackedVector2Array([hip + n * 1.3, knee + n * 0.85, knee - n * 0.85, hip - n * 1.3])
+	var n := Vector2(-d.y, d.x) * signf(side if side != 0.0 else 1.0)
+	var thigh := PackedVector2Array([hip - n * 1.35, knee - n * 1.0, knee + n * 1.0, hip + n * 1.35])
 	HdDraw.poly_o(null, thigh, c.call(t1), ink, 0.45)
-	HdDraw.line(null, hip + n * 0.85 + d * 0.4, knee + n * 0.45 - d * 0.5, HdStyle.DETAIL, c.call(t2))
-	# Shin: sleeve from the knee, then the piston rod down to the foot (highlight line).
-	var ds := (foot - knee)
-	var mid := knee + ds * 0.5
-	HdDraw.line_o(null, mid, foot + Vector2(0, -0.6), 0.7, c.call(t2.lerp(LEG[3], 0.3)), ink, 0.35)
-	HdDraw.line_o(null, knee, mid, 1.5, c.call(t1), ink, 0.45)
-	HdDraw.line(null, knee + ds * 0.08 + Vector2(-0.35, 0), mid + Vector2(-0.35, 0), HdStyle.HAIR * 1.5, c.call(t2))
-	HdDraw.line(null, mid + Vector2(-0.15, 0.2), foot + Vector2(-0.15, -0.8), HdStyle.HAIR, c.call(LEG[3]))
-	# Knee joint: inked disc, lit cap, pin.
-	HdDraw.disc_o(null, knee, 1.0, c.call(t2), ink, 0.4)
-	HdDraw.disc(null, knee + Vector2(0.2, 0.2), 0.45, c.call(t0))
-	HdDraw.disc(null, knee + Vector2(-0.3, -0.3), 0.28, c.call(LEG[3]))
-	# Foot pad: inked wedge whose sole is the ground line when planted.
-	var pad := PackedVector2Array([foot + Vector2(-1.5, 0), foot + Vector2(1.7, 0), foot + Vector2(1.1, -1.1),
-			foot + Vector2(-1.1, -1.1)])
-	HdDraw.poly_o(null, pad, c.call(t0), ink, 0.4)
-	HdDraw.line(null, foot + Vector2(-0.9, -0.95), foot + Vector2(0.9, -0.95), HdStyle.HAIR, c.call(t2))
+	HdDraw.poly(null, PackedVector2Array([hip + n * 0.35, knee + n * 0.2, knee + n * 1.0, hip + n * 1.35]), c.call(t0.lerp(t1, 0.4)))
+	HdDraw.line(null, hip - n * 0.85 + d * 0.5, knee - n * 0.55 - d * 0.6, HdStyle.DETAIL, c.call(t3))
+	# Shin: inked sleeve below the knee, then the piston rod to the foot.
+	var ds := foot + Vector2(0, -1.0) - knee
+	var mid := knee + ds * 0.55
+	HdDraw.line_o(null, mid - ds.normalized() * 0.4, foot + Vector2(0, -0.9), 0.85, c.call(t2), ink, 0.35)
+	HdDraw.line(null, mid + Vector2(-0.18, 0.1), foot + Vector2(-0.18, -1.0), HdStyle.HAIR * 1.4, c.call(t3))
+	HdDraw.line_o(null, knee, mid, 1.9, c.call(t1), ink, 0.45)
+	HdDraw.line(null, knee + ds * 0.12 + Vector2(-0.5, 0), mid + Vector2(-0.5, 0), HdStyle.HAIR * 1.6, c.call(t2))
+	HdDraw.rect(null, Rect2(mid.x - 1.15, mid.y - 0.35, 2.3, 0.5), c.call(ink))
+	# Knee joint: inked disc, lit cap upper left, dark pin.
+	HdDraw.disc_o(null, knee, 1.25, c.call(t2), ink, 0.45)
+	HdDraw.disc(null, knee + Vector2(-0.3, -0.35), 0.6, c.call(t3))
+	HdDraw.disc(null, knee + Vector2(0.15, 0.15), 0.38, c.call(t0))
+	# Foot pad: inked wedge, sole on the ground line when planted, lit top edge.
+	var pad := PackedVector2Array([foot + Vector2(-1.9, 0), foot + Vector2(2.1, 0), foot + Vector2(1.4, -1.3),
+			foot + Vector2(-1.3, -1.3)])
+	HdDraw.poly_o(null, pad, c.call(t1), ink, 0.45)
+	HdDraw.line(null, foot + Vector2(-1.1, -1.12), foot + Vector2(1.2, -1.12), HdStyle.DETAIL, c.call(t3))
+	HdDraw.rect(null, Rect2(foot.x - 1.9, foot.y - 0.35, 4.0, 0.35), c.call(t0))
 
 
 ## The walker facing +x at leg frame lf (white silhouette when `w`, the hit flash).
@@ -120,10 +131,18 @@ static func paint_body(lf: int, w: bool) -> void:
 	var ink := HdStyle.INK
 	var c := func(col: Color) -> Color: return Color.WHITE if w else col
 	var ph := lf * TAU / LEG_FRAMES
-	# Far middle leg first, then back and front legs (all under the skirt).
-	_leg(0.0, sin(ph + 2.1), true, c)
+	# Far legs first (a tone darker, offset back), then the belly housing the hips sit
+	# on; the near legs go over the belly, under the carapace's skirt.
+	_leg(-1.0, sin(ph + PI), true, c)
+	_leg(1.0, sin(ph + 4.2 + PI), true, c)
+	var belly := HdDraw.rrect_points(Rect2(-6.6, SKIRT_Y - 0.4, 13.0, 2.3), 0.8)
+	HdDraw.poly_o(null, belly, c.call(LEG[0].lerp(LEG[1], 0.4)), ink, 0.45)
+	HdDraw.line(null, Vector2(-5.8, SKIRT_Y + 1.4), Vector2(5.8, SKIRT_Y + 1.4), HdStyle.HAIR, c.call(LEG[1]))
 	_leg(-1.0, sin(ph), false, c)
 	_leg(1.0, sin(ph + 4.2), false, c)
+	for hx in [-4.4, 4.4]:
+		HdDraw.disc_o(null, Vector2(hx, SKIRT_Y + 0.5), 1.05, c.call(LEG[2]), ink, 0.4)
+		HdDraw.disc(null, Vector2(hx - 0.25, SKIRT_Y + 0.25), 0.4, c.call(LEG[3]))
 	# Carapace: faceted armour shell, inked; body tone, a lit upper-left facet, crown
 	# highlight line.
 	var y0 := SKIRT_Y - 1.0

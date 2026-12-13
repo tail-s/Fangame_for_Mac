@@ -57,6 +57,9 @@ func _ramp() -> Array:
 ## AURA_LOOP frames at HdStyle.FX_FPS.
 const MUZZLE_FRAMES := 6
 const AURA_LOOP := 30
+## The aura's ground ring sits this far below its centre (fx_overlay.gd scales the aura
+## so this lands on the figure's feet).
+const AURA_FEET := 17.5
 
 
 func _draw() -> void:
@@ -150,11 +153,11 @@ static func paint_aura(big: bool, ramp: Array, f: int, flick: bool) -> void:
 	# Ground glow: mid charge pulses twice a second, full charge four times and brighter.
 	var pulse := 0.5 + 0.5 * cos(ph * TAU * (4.0 if big else 2.0))
 	var ga := (0.5 if big else 0.32) + (0.3 if big else 0.18) * pulse
-	HdDraw.radial(null, Vector2(0, 15.5), 13.0 + 2.0 * lvl, [[0.0, Color(ramp[2], ga)], [0.45, Color(ramp[1], ga * 0.55)],
+	HdDraw.radial(null, Vector2(0, AURA_FEET), 13.0 + 2.0 * lvl, [[0.0, Color(ramp[2], ga)], [0.45, Color(ramp[1], ga * 0.55)],
 			[1.0, Color(ramp[1], 0.0)]], Vector2(1.0, 0.22))
-	var gr := HdDraw.arc_pts(Vector2(0, 15.0), 12.0 + lvl, 2.8, 0.0, TAU, 0.0, 40)
+	var gr := HdDraw.arc_pts(Vector2(0, AURA_FEET - 0.5), 12.0 + lvl, 2.8, 0.0, TAU, 0.0, 40)
 	HdDraw.strip(null, gr, 1.4, Color(ramp[1], 0.35 + 0.25 * pulse), true)
-	HdDraw.strip(null, HdDraw.arc_pts(Vector2(0, 15.0), 12.0 + lvl, 2.8, 0.15, PI - 0.15, 0.0, 20), 0.5,
+	HdDraw.strip(null, HdDraw.arc_pts(Vector2(0, AURA_FEET - 0.5), 12.0 + lvl, 2.8, 0.15, PI - 0.15, 0.0, 20), 0.5,
 			Color(ramp[3], 0.7 + 0.3 * pulse))
 	# Two rings turning opposite ways round the body: each a soft wide band, a bright
 	# inner edge broken into three arcs (so the turning reads), and a comet head.
@@ -191,7 +194,7 @@ static func paint_aura(big: bool, ramp: Array, f: int, flick: bool) -> void:
 	for i in m:
 		var p1 := fmod(ph * lvl + i / float(m), 1.0)
 		var x := sin(i * 2.1) * 10.0 + sin(ph * TAU + i) * 1.2
-		var y := lerpf(14.0, -16.0, p1)
+		var y := lerpf(AURA_FEET - 1.5, -16.0, p1)
 		var a := 1.0 - p1 * p1
 		HdDraw.streak(null, Vector2(x, y + 4.5), Vector2(x, y), 1.0, Color(ramp[2], a), Color(ramp[3], a))
 		HdDraw.poly(null, HdDraw.ngon(Vector2(x, y), 0.75, 4), Color(ramp[3], a))
@@ -199,7 +202,7 @@ static func paint_aura(big: bool, ramp: Array, f: int, flick: bool) -> void:
 		for i in 4:
 			var p2 := fmod(ph * 2.0 + i * 0.25, 1.0)
 			var x := (-12.0 if i % 2 == 0 else 12.0) + sin(ph * TAU * 2.0 + i) * 1.5
-			var y := lerpf(14.0, -18.0, p2)
+			var y := lerpf(AURA_FEET - 1.5, -18.0, p2)
 			HdDraw.streak(null, Vector2(x, y + 9.0), Vector2(x, y), 1.6, Color(ramp[2], 1.0 - p2), Color(ramp[3], 1.0 - p2))
 		if flick and f % 4 < 2:
 			HdDraw.star(null, Vector2(sin(ph * TAU) * 8.0, -15.0), 3.4, 0.6, ramp[3], ph * TAU)

@@ -90,18 +90,18 @@ func _draw() -> void:
 func _hero_tower(b: Batch, r: Rect2) -> void:
 	var rim := color.lerp(light, 0.55)
 	var top_c := color.lightened(0.09)
-	var tiers := [Rect2(r.position.x + r.size.x * 0.12, r.position.y - 16.0, r.size.x * 0.76, 16.0),
+	var tiers: Array[Rect2] = [Rect2(r.position.x + r.size.x * 0.12, r.position.y - 16.0, r.size.x * 0.76, 16.0),
 			Rect2(r.position.x + r.size.x * 0.27, r.position.y - 30.0, r.size.x * 0.46, 14.0)]
 	for t in tiers:
 		b.vgradient(t, top_c, color)
 		b.rect(Rect2(t.position, Vector2(0.6, t.size.y)), Color(rim, 0.6))
 		b.rect(Rect2(t.end.x - 1.0, t.position.y, 1.0, t.size.y), Color(color.darkened(0.25), 0.8))
 	# Lit crown edges: the roof and both setbacks, a chamfered corner on the lit side.
-	for t in [r, tiers[0], tiers[1]]:
+	for t: Rect2 in [r, tiers[0], tiers[1]]:
 		b.rect(Rect2(t.position.x, t.position.y, t.size.x, 0.5), Color(rim, 0.85))
 		b.tri(t.position, t.position + Vector2(2.0, 0), t.position + Vector2(0, 2.0), Color(rim, 0.5))
 	# Rooftop plant on the first setback's ledge and on the roof.
-	for box in [Rect2(r.position.x + 2.0, r.position.y - 3.0, 4.0, 3.0), Rect2(tiers[0].end.x - 6.0, tiers[0].position.y - 2.4, 4.5, 2.4),
+	for box: Rect2 in [Rect2(r.position.x + 2.0, r.position.y - 3.0, 4.0, 3.0), Rect2(tiers[0].end.x - 6.0, tiers[0].position.y - 2.4, 4.5, 2.4),
 			Rect2(tiers[0].position.x + 1.5, tiers[0].position.y - 1.8, 2.6, 1.8)]:
 		b.rect(box, color)
 		b.rect(Rect2(box.position, Vector2(box.size.x, 0.4)), Color(rim, 0.5))
@@ -110,9 +110,9 @@ func _hero_tower(b: Batch, r: Rect2) -> void:
 	var at := tiers[1].position.y - 22.0
 	b.quad(Vector2(ax - 1.6, tiers[1].position.y), Vector2(ax - 0.3, at), Vector2(ax + 0.3, at), Vector2(ax + 1.6, tiers[1].position.y), color)
 	for k in 5:
-		var y := tiers[1].position.y - 4.0 - k * 3.6
-		var hw := lerpf(1.5, 0.4, (tiers[1].position.y - y) / 22.0)
-		b.line(Vector2(ax - hw, y), Vector2(ax + hw, y - 1.8), Color(rim, 0.35), 0.25)
+		var ly := tiers[1].position.y - 4.0 - k * 3.6
+		var hw := lerpf(1.5, 0.4, (tiers[1].position.y - ly) / 22.0)
+		b.line(Vector2(ax - hw, ly), Vector2(ax + hw, ly - 1.8), Color(rim, 0.35), 0.25)
 	b.line(Vector2(ax, at + 4.0), Vector2(tiers[1].position.x - 2.0, tiers[1].position.y), Color(color, 0.9), 0.3)
 	b.line(Vector2(ax, at + 4.0), Vector2(tiers[1].end.x + 2.0, tiers[1].position.y), Color(color, 0.9), 0.3)
 	b.circle(Vector2(ax, at - 0.6), 2.4, Color(light, 0.1), 12)

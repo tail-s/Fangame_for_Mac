@@ -133,8 +133,9 @@ static func paint_spark(tones: Array, v: int, s: float, f: int) -> void:
 				[tones[3], tones[2], tones[1], tones[0]], s * 0.45, Vector2.ZERO)
 
 
-## Hit spark, additive part: flash bloom, four-point glint, a soft shock front (thick
-## inside, fading out: never a thin reticle) and six rays thrown from the centre.
+## Hit spark, additive part: flash bloom, four-point glint, a thin bright shock front
+## that is gone by 40 % (no lingering disc: a dim warm fill over navy reads grey) and
+## six rays thrown from the centre.
 static func paint_spark_add(tones: Array, v: int, s: float, f: int) -> void:
 	var k := (f + 0.5) / FRAMES
 	if k < 0.3:
@@ -142,9 +143,9 @@ static func paint_spark_add(tones: Array, v: int, s: float, f: int) -> void:
 		HdDraw.radial(null, Vector2.ZERO, s * (0.9 + 0.5 * fl), [[0.0, Color(tones[0], fl)], [0.35, Color(tones[1], 0.7 * fl)],
 				[1.0, Color(tones[2], 0.0)]])
 		HdDraw.star(null, Vector2.ZERO, s * (1.1 + 0.6 * (1.0 - fl)), 0.6, Color(tones[0], fl), PI * 0.25 + v * 0.3)
-	var kr := clampf((k - 0.08) / 0.6, 0.0, 1.0)
+	var kr := clampf((k - 0.05) / 0.35, 0.0, 1.0)
 	if kr > 0.0 and kr < 1.0:
-		HdDraw.ring_grad(null, Vector2.ZERO, s * (0.6 + 1.0 * kr), s * 0.45 * (1.0 - kr * 0.5), Color(tones[1], 0.8 * (1.0 - kr)))
+		HdDraw.ring_grad(null, Vector2.ZERO, s * (0.6 + 1.1 * kr), 0.8, Color(tones[1], 0.9 * pow(1.0 - kr, 1.5)))
 	var ease := 1.0 - (1.0 - k) * (1.0 - k)
 	for i in 6:
 		var d := Vector2.from_angle(i * TAU / 6.0 + _rnd(v, i) * 0.6)
@@ -154,76 +155,95 @@ static func paint_spark_add(tones: Array, v: int, s: float, f: int) -> void:
 				Color(tones[1 if i % 2 == 0 else 2], 1.0 - k * k), Color(tones[0], 1.0 - k))
 
 
-## Blast, opaque part at REF size, frame f: smoke behind (desaturated ramp, lit tops,
-## soft edges), then the fire puffs: radial ramps from the heart colour out to a cooler
-## rim, cooling through HdStyle.FIRE as the blast ages.
+## Smoke tones [shadow, base, lit]: a desaturated violet-grey a step LIGHTER than the
+## back wall (smoke darker than the wall vanishes on navy), lit lobe toward LIGHT.
+const SMOKE_T := [Color("3c384e"), Color("5a5470"), Color("8c86a2")]
+
+
+## One fire puff in cel layers (HD_WORLD.md §2.6 E5): rim, body, lit lobe and white heart,
+## each a disc offset toward LIGHT with a soft edge (0.12 r) so the tones meet without a
+## hard step. `heat` 0 = white-hot .. 3.4 = cooling dark red; every layer reads the
+## fire ramp `heat` + its offset, so the whole puff cools together.
+static func _puff_cel(pos: Vector2, r: float, heat: float) -> void:
+	var lo := HdStyle.LIGHT
+	var fe := r * 0.12 + 0.15
+	HdDraw.disc(null, pos, r, _fire(heat + 2.2), fe)
+	HdDraw.disc(null, pos + lo * r * 0.15, r * 0.78, _fire(heat + 1.4), fe)
+	HdDraw.disc(null, pos + lo * r * 0.32, r * 0.5, _fire(heat + 0.6), fe)
+	if heat < 1.1:
+		HdDraw.disc(null, pos + lo * r * 0.42, r * (0.1 + 0.2 * (1.0 - heat / 1.1)), HdStyle.FIRE[0], fe)
+
+
+## A smoke puff in the same cel layers (shadow, base, lit lobe), translucent.
+static func _smoke_cel(pos: Vector2, r: float, a: float) -> void:
+	var lo := HdStyle.LIGHT
+	var fe := r * 0.18 + 0.2
+	HdDraw.disc(null, pos, r, Color(SMOKE_T[0], a), fe)
+	HdDraw.disc(null, pos + lo * r * 0.12, r * 0.8, Color(SMOKE_T[1], a), fe)
+	HdDraw.disc(null, pos + lo * r * 0.32, r * 0.42, Color(SMOKE_T[2], a * 0.9), fe)
+
+
+## Blast, opaque part at REF size, frame f: smoke puffs behind (from 25 % of the life,
+## rising, growing, fading), then the fire puffs in cel layers, cooling as they age.
 static func paint_blast(v: int, big: bool, f: int) -> void:
 	var k := (f + 0.5) / FRAMES
 	var s := REF
-	if k > 0.3:
-		var sk := (k - 0.3) / 0.7
-		for i in (5 if big else 3):
-			var p := Vector2((_rnd(v, i + 120) - 0.5) * s * 1.2, -s * (0.2 + 0.75 * sk) - i * 2.0)
-			var r := s * (0.28 + 0.28 * sk) * (0.8 + 0.4 * _rnd(v, i + 140))
-			var a := 0.85 * minf(sk * 4.0, 1.0) * (1.0 - sk * sk)
-			HdDraw.radial(null, p, r, [[0.0, Color(HdStyle.SMOKE, a)], [0.6, Color(HdStyle.SMOKE.darkened(0.25), a)],
-					[1.0, Color(HdStyle.SMOKE.darkened(0.4), 0.0)]])
-			HdDraw.radial(null, p + Vector2(-0.22, -0.3) * r, r * 0.5, [[0.0, Color(HdStyle.SMOKE.lightened(0.28), a * 0.9)],
-					[1.0, Color(HdStyle.SMOKE.lightened(0.1), 0.0)]])
+	var n_smoke := 6 if big else 4
+	for i in n_smoke:
+		var start := 0.22 + i * 0.07
+		if k < start:
+			continue
+		var sk := (k - start) / (1.0 - start)
+		var p := Vector2((_rnd(v, i + 120) - 0.5) * s * 1.1, -s * (0.1 + 0.85 * sk) - i * 1.2 * (1.0 - sk))
+		var r := s * (0.2 + 0.26 * sk) * (0.8 + 0.4 * _rnd(v, i + 140))
+		var a := 0.95 * smoothstep(0.0, 0.18, sk) * (1.0 - pow(sk, 1.6))
+		if a > 0.02:
+			_smoke_cel(p, r, a)
 	for i in _puffs(big):
 		var pf := _puff(v, big, i, k)
-		if pf.is_empty():
-			continue
-		var heat: float = pf.heat
-		var r: float = pf.r
-		HdDraw.radial(null, pf.pos, r, [[0.0, _fire(heat)], [0.45, _fire(heat + 0.8)], [0.8, _fire(heat + 1.5)],
-				[1.0, _fire(heat + 1.9)]])
+		if not pf.is_empty():
+			_puff_cel(pf.pos, pf.r, pf.heat)
 
 
-## Blast, additive part at REF size: the opening flash (frames 0..2), the white heart
-## bleeding out of each young puff, the double shock ring, debris streaks and embers.
+## Blast, additive part at REF size (rule E1): the opening flash (k < 0.12), a soft glow
+## bleeding out of every young puff, the double shock ring (wide faint + thin bright,
+## both gone by 26 %), debris streaks of different lengths (white head, deep tail) and
+## embers drifting down after 30 %.
 static func paint_blast_add(tones: Array, v: int, big: bool, f: int) -> void:
 	var k := (f + 0.5) / FRAMES
 	var s := REF
 	var fire: Array = HdStyle.FIRE
-	if k < 0.13:
-		var fl := 1.0 - k / 0.13
-		HdDraw.radial(null, Vector2.ZERO, s * 1.25, [[0.0, Color(fire[0], fl)], [0.4, Color(fire[1], 0.85 * fl)],
+	if k < 0.12:
+		var fl := 1.0 - k / 0.12
+		HdDraw.radial(null, Vector2.ZERO, s * 1.2, [[0.0, Color(fire[0], fl)], [0.4, Color(fire[1], 0.85 * fl)],
 				[1.0, Color(fire[2], 0.0)]])
 		HdDraw.star(null, Vector2.ZERO, s * 1.5, s * 0.08, Color(fire[0], fl), PI * 0.25 + v * 0.2)
 	for i in _puffs(big):
 		var pf := _puff(v, big, i, k)
-		if pf.is_empty():
+		if pf.is_empty() or float(pf.heat) > 1.8:
 			continue
-		var heat: float = pf.heat
+		var hot: float = 1.0 - float(pf.heat) / 1.8
 		var r: float = pf.r
-		HdDraw.radial(null, pf.pos, r * 1.55, [[0.0, Color(_fire(heat), 0.0)], [0.55, Color(_fire(heat + 0.6), 0.45)],
-				[1.0, Color(_fire(heat + 1.2), 0.0)]])
-		if heat < 2.2:
-			var hot := 1.0 - heat / 2.2
-			HdDraw.radial(null, pf.pos + Vector2(-0.2, -0.22) * r, r * 0.6, [[0.0, Color(fire[0], 0.9 * hot)],
-					[1.0, Color(fire[1], 0.0)]])
-	# Double shock ring: wide faint, then a thin bright front just inside it.
+		HdDraw.radial(null, pf.pos, r * 1.5, [[0.0, Color(fire[1], 0.0)], [0.6, Color(fire[1], 0.55 * hot)],
+				[1.0, Color(fire[2], 0.0)]])
 	var ease := 1.0 - pow(1.0 - k, 2.0)
-	if k < 0.5:
-		var kr := k / 0.5
-		HdDraw.ring_grad(null, Vector2.ZERO, s * (0.5 + 1.35 * ease), s * (0.55 * (1.0 - kr) + 0.15),
-				Color(fire[2], 0.4 * (1.0 - kr)), 0.6)
-	if k < 0.36:
-		var kr := k / 0.36
-		HdDraw.ring_grad(null, Vector2.ZERO, s * (0.45 + 1.15 * ease), 1.4, Color(fire[0], 0.95 * (1.0 - kr)))
-	# Debris: hot-headed streaks of different lengths, 1.5 wide, sagging under gravity.
-	if k < 0.75:
+	if k < 0.26:
+		var kr := k / 0.26
+		HdDraw.ring_grad(null, Vector2.ZERO, s * (0.45 + 1.25 * ease), s * 0.35 * (1.0 - kr) + 0.6,
+				Color(fire[1], 0.55 * pow(1.0 - kr, 2.0)), 0.6)
+	if k < 0.22:
+		var kr := k / 0.22
+		HdDraw.ring_grad(null, Vector2.ZERO, s * (0.5 + 1.4 * ease), 1.0, Color(fire[1], 0.95 * pow(1.0 - kr, 1.5)))
+	if k < 0.7:
 		var m := 10 if big else 8
 		for j in m:
 			var dir := Vector2.from_angle(_rnd(v, j + 200) * TAU)
 			var speed := 0.8 + 0.9 * _rnd(v, j + 240)
 			var p := dir * s * (0.35 + speed * 1.2 * ease) + Vector2(0, s * 0.6 * k * k)
-			var length := s * (0.15 + 0.35 * _rnd(v, j + 260)) * (1.0 - k * 0.6)
-			var a := 1.0 - smoothstep(0.5, 0.75, k)
+			var length := s * (0.12 + 0.4 * _rnd(v, j + 260)) * (1.0 - k * 0.6)
+			var a := 1.0 - smoothstep(0.45, 0.7, k)
 			HdDraw.streak(null, p - dir * length, p, 1.5 * (0.7 + 0.6 * _rnd(v, j + 280)),
-					Color(tones[2], a), Color(tones[0], a))
-	# Embers: small bright motes drifting down and cooling, flickering.
+					Color(tones[3], a), Color(tones[0], a))
 	if k > 0.3:
 		var ek := (k - 0.3) / 0.7
 		for j in (10 if big else 7):
@@ -253,7 +273,7 @@ static func _puff(v: int, big: bool, i: int, k: float) -> Dictionary:
 	var grow := 1.0 - pow(1.0 - minf(kk * 3.0, 1.0), 2.0)
 	var shrink := 1.0 - smoothstep(0.4, 0.92, kk) * 0.9
 	var r := maxf(s * (0.36 + 0.16 * _rnd(v, i + 80)) * (0.4 + 0.6 * grow) * shrink, 0.5)
-	return {"pos": off, "r": r, "heat": clampf(kk * 3.6, 0.0, 3.4)}
+	return {"pos": off, "r": r, "heat": clampf(kk * 2.7, 0.0, 2.6)}
 
 
 ## Fire ramp sampled smoothly (0 = white-hot .. 5 = ember).
@@ -266,6 +286,8 @@ static func _fire(heat: float) -> Color:
 func _draw_halo(ci: CanvasItem) -> void:
 	var k := clampf(_t / duration, 0.0, 0.999)
 	if _is_spark():
-		HdDraw.glow(ci, Vector2.ZERO, minf(size * 1.8, HdStyle.HALO_MAX), _accent()[1], HdStyle.GLOW_BURST * (1.0 - k))
-	else:
-		HdDraw.glow(ci, Vector2.ZERO, minf(size * 1.5, HdStyle.HALO_MAX), HdStyle.FIRE[2], HdStyle.GLOW_BURST * (1.0 - k) * (1.0 - k))
+		if k < 0.45:
+			HdDraw.glow(ci, Vector2.ZERO, minf(size * 1.8, HdStyle.HALO_MAX), _accent()[1], HdStyle.GLOW_BURST * pow(1.0 - k / 0.45, 2.0))
+	elif k < 0.5:
+		# The halo lives only while the fire is hot (a dim warm halo over navy reads grey).
+		HdDraw.glow(ci, Vector2.ZERO, minf(size * 1.5, HdStyle.HALO_MAX), HdStyle.FIRE[2], HdStyle.GLOW_BURST * pow(1.0 - k / 0.5, 2.0))

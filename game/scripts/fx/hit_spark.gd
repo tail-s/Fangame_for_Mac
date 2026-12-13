@@ -86,8 +86,9 @@ static func paint(tones: Array, v: int, f: int) -> void:
 		HdDraw.energy(null, HdDraw.ngon(Vector2.ZERO, 2.6 * (0.5 + fl), 6, v * 0.4), ramp, 2.6, Vector2.ZERO)
 
 
-## Additive part (rule E1): flash bloom and glint, a soft shock front (thick inside,
-## fading out), then hot-headed streaks fanning within 60 degrees, sagging and cooling.
+## Additive part (rule E1): flash bloom and glint, a thin bright shock front gone by
+## 45 % (no lingering disc), then hot-headed streaks fanning within 60 degrees, sagging
+## and cooling.
 static func paint_add(tones: Array, v: int, f: int, n: int, far_max: float) -> void:
 	var k := (f + 0.5) / FRAMES
 	if k < 0.4:
@@ -95,9 +96,9 @@ static func paint_add(tones: Array, v: int, f: int, n: int, far_max: float) -> v
 		HdDraw.radial(null, Vector2.ZERO, 4.0 * fl + 2.0, [[0.0, Color(tones[0], fl)], [0.4, Color(tones[1], 0.7 * fl)],
 				[1.0, Color(tones[2], 0.0)]])
 		HdDraw.star(null, Vector2.ZERO, 5.5 * (0.6 + 0.6 * fl), 0.7, Color(tones[0], fl))
-	if k > 0.1 and k < 0.7:
-		var kr := (k - 0.1) / 0.6
-		HdDraw.ring_grad(null, Vector2.ZERO, 2.5 + 5.0 * kr, 2.2 * (1.0 - kr * 0.5), Color(tones[1], 0.8 * (1.0 - kr)))
+	if k > 0.05 and k < 0.45:
+		var kr := (k - 0.05) / 0.4
+		HdDraw.ring_grad(null, Vector2.ZERO, 2.5 + 5.0 * kr, 0.8, Color(tones[1], 0.9 * pow(1.0 - kr, 1.5)))
 	var ease := 1.0 - (1.0 - k) * (1.0 - k)
 	for i in n:
 		var r0 := _rnd(v, i)
@@ -118,4 +119,5 @@ func _draw_halo(ci: CanvasItem) -> void:
 	if duration < HdStyle.HALO_MIN_LIFE:
 		return
 	var tones := _tones()
-	HdDraw.glow(ci, Vector2.ZERO, 7.0 * (0.6 + k), tones[1], HdStyle.GLOW_BURST * (1.0 - k))
+	if k < 0.5:
+		HdDraw.glow(ci, Vector2.ZERO, 7.0 * (0.6 + k), tones[1], HdStyle.GLOW_BURST * pow(1.0 - k / 0.5, 2.0))

@@ -30,7 +30,12 @@ func update_charge(strip: String, charge: int, anim_time: float, centre: Vector2
 	var on := charge > 0 and HdFx.paints(strip)
 	_aura.visible = on
 	if on:
+		# The aura is painted for a body whose feet are AURA_FEET below its centre; the
+		# figure's feet are at y = 0, so it is scaled to reach them (heroes stand 48
+		# units tall, the others about 32), a little less across than up.
+		var sy := clampf(-centre.y / HdFx.AURA_FEET, 0.6, 2.0)
 		_aura.position = centre
+		_aura.scale = Vector2(lerpf(1.0, sy, 0.6), sy)
 		_aura.strip = strip
 		_aura.set_time(anim_time)
 

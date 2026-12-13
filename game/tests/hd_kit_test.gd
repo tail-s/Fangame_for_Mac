@@ -77,7 +77,7 @@ func test_track_tables() -> void:
 			var entry: Dictionary = table[theme]
 			for k in entry:
 				var v = entry[k]
-				var is_sig := k in SIGNAL_KEYS
+				var is_sig: bool = k in SIGNAL_KEYS
 				for pre in TRACK_SIGNAL_PREFIXES:
 					is_sig = is_sig or String(k).begins_with(pre)
 				if v is String and String(v).is_valid_html_color() and is_sig:

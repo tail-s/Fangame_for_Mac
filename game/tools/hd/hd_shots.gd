@@ -11,6 +11,11 @@ extends Node
 ##             screen B (outside), each with a frozen tableau of the exemplar effects
 ##             (tap / mid / full buster shots, muzzle flash, charge aura, hit spark,
 ##             small explosion, HP / energy drops, walker, turret)    showcase_a.png, showcase_b.png
+##   fx        tools/hd/fx_sheet.txt: a reference sheet over plain back wall, frozen:
+##             explosion (size 14) at 7 points of its life, the big burst at 4, hit
+##             sparks and the small spark burst at 4 each, walker frames + hit flash,
+##             HP / energy drops, IX holding a full charge (aura)            fx_sheet.png
+##             and holding a mid charge (cyan aura)                          fx_mid.png
 ##   scroll    training opening, the camera moved in 8 sub-unit steps (0.37 units
 ##             each): tile seams or bleeding show up as lines that come and go  scroll_0..7.png
 ##   perf      900 frames per scene (showcase A, training opening, the solar_fennec
@@ -30,6 +35,8 @@ const HitSpark = preload("res://scripts/fx/hit_spark.gd")
 const Drop = preload("res://scripts/level/drop.gd")
 const HdDraw = preload("res://scripts/hd/hd_draw.gd")
 const SHOWCASE := "res://tools/hd/showcase.txt"
+const FX_SHEET := "res://tools/hd/fx_sheet.txt"
+const Walker = preload("res://scripts/enemies/walker.gd")
 
 var out_dir := ""
 var main: Node
@@ -64,6 +71,8 @@ func _run() -> void:
 		await _open()
 	if which in ["all", "showcase"]:
 		await _showcase()
+	if which in ["all", "fx"]:
+		await _fx()
 	if which in ["all", "scroll"]:
 		await _scroll()
 	if which == "perf":
@@ -212,6 +221,92 @@ func _tableau(lv: Node, feet: Vector2) -> void:
 			lv.actors.add_child(d)
 		else:
 			lv.add_child(d)
+
+
+## World position of the screen's top-left corner (the effects are laid out on screen).
+func _screen_origin() -> Vector2:
+	return get_viewport().get_canvas_transform().affine_inverse() * Vector2.ZERO
+
+
+func _fx() -> void:
+	main.stage = {"id": "training", "name": "HD FX", "path": FX_SHEET}
+	Game.clear_checkpoint()
+	main.load_level()
+	await _frames(40)
+	var lv = main.level
+	await _place(Vector2(3 * 16 + 8, 14 * 16))
+	var p = _p()
+	p.in_shoot = true
+	await _frames(150)
+	var o := _screen_origin()
+	var nodes: Array[Node] = []
+	# Row 1: explosion size 14 (enemy death) through its life.
+	var ks := [0.03, 0.1, 0.2, 0.35, 0.5, 0.7, 0.88]
+	for i in ks.size():
+		nodes.append(_fx_burst(lv, o + Vector2(70 + i * 44, 36), 14.0, false, ks[i]))
+	# Row 2: big burst (boss / player death) at four points.
+	var kb := [0.05, 0.2, 0.45, 0.75]
+	for i in kb.size():
+		nodes.append(_fx_burst(lv, o + Vector2(92 + i * 76, 94), 30.0, true, kb[i]))
+	# Row 3: hit sparks (enemy.gd) and the small burst (size 5, shot impacts).
+	var kh := [0.05, 0.3, 0.55, 0.8]
+	for i in kh.size():
+		var sp := HitSpark.new()
+		sp.position = o + Vector2(80 + i * 34, 152)
+		sp.normal = Vector2.LEFT
+		sp.duration = 99.0
+		sp._t = 99.0 * kh[i]
+		lv.add_child(sp)
+		nodes.append(sp)
+		nodes.append(_fx_burst(lv, o + Vector2(232 + i * 34, 152), 5.0, false, kh[i]))
+	# Row 4 (on the floor): walker leg frames and its hit flash, the drops.
+	var floor_y: float = 14 * 16
+	for i in 4:
+		var w := Walker.new()
+		w.position = Vector2(o.x + 150 + i * 30, floor_y)
+		lv.actors.add_child(w)
+		w.set_physics_process(false)
+		w._t = (i * 3) * TAU / 144.0  # leg frame 3i of 12
+		w.flash = 0.2 if i == 3 else 0.0
+		w.queue_redraw()
+		nodes.append(w)
+	for spec in [["hp", 290.0], ["energy", 312.0]]:
+		var d := Drop.new()
+		d.kind = spec[0]
+		d.position = Vector2(o.x + spec[1], floor_y - 2.0)
+		d.life = 99.0
+		d._landed = true
+		lv.actors.add_child(d)
+		nodes.append(d)
+	await _frames(1)
+	get_tree().paused = true
+	await _frames(1)
+	_shot("fx_sheet")
+	get_tree().paused = false
+	for n in nodes:
+		if is_instance_valid(n):
+			n.queue_free()
+	# Mid charge: release, then hold again just past the first charge level.
+	p.in_shoot = false
+	await _frames(20)
+	p.in_shoot = true
+	await _frames(55)
+	get_tree().paused = true
+	await _frames(1)
+	_shot("fx_mid")
+	get_tree().paused = false
+	_release()
+
+
+func _fx_burst(lv: Node, pos: Vector2, size: float, big: bool, k: float) -> Node:
+	var fx := Explosion.new()
+	fx.position = pos
+	fx.size = size
+	fx.big = big
+	lv.add_child(fx)
+	fx.duration = 99.0
+	fx._t = 99.0 * k
+	return fx
 
 
 func _scroll() -> void:
