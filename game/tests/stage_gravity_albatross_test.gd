@@ -14,7 +14,7 @@ extends SceneTree
 ##   validator's BASIC_MIN route (trapdoor, girder exam, kick shaft), replayed by
 ##   tools/levels/replay.gd (enemies removed);
 ## - the well exit: gate Q is solid from the stern shaft until a body touches switch J, and
-##   the capsule's ledge leads out through Q once it has;
+##   the kick shaft's foot leads out along the bottom corridor through Q once it has;
 ## - gravity_albatross_relay and FRAGMENT `b` (type I + H, IX_BOOST + FLAG(cleared:...)): Boost
 ##   flight with the flag reaches the relay, takes the tank and fires the hidden arena; the
 ##   flag without Boost (IX neutral / Brave dive / Ultimate air dash / Defense / Ranger, ECHO
@@ -45,10 +45,11 @@ const PIPE_X1 := 22
 const CRATE_TANK := "gravity_albatross_crate"
 const PIPE_WEST := Vector2i(13, 40)
 const PIPE_EAST := Vector2i(23, 40)
-## Ballast Well: capsule (95,32) on the slab's top, switch J (106,32), gate Q c150 r30-32.
-const CAPSULE := Vector2i(95, 32)
+## Ballast Well: capsule (95,34) on the slab's top, switch J (106,33) at the kick shaft's top,
+## exit corridor c107-149 r38-40 along the bottom to gate Q (c150 r38-40) onto the shaft floor.
+const CAPSULE := Vector2i(95, 34)
 const CP3B := Vector2i(106, 27)
-const SHAFT_LEDGE := Vector2i(152, 32)
+const SHAFT_FLOOR := Vector2i(152, 40)
 ## FRAGMENT flight stub: chimney c172-173 (updraft r15-32, hatch r33-34), hangar floor r41.
 const UNDER_CHIMNEY := Vector2i(172, 40)
 const RELAY_TANK := "gravity_albatross_relay"
@@ -365,7 +366,7 @@ func test_well_exit() -> void:
 	var lv = _stage()
 	await _frames(2)
 	_check(not lv.open_groups.has("c"), "gate Q closed on a first visit")
-	var p = await _player(lv, SHAFT_LEDGE, ["ix"])
+	var p = await _player(lv, SHAFT_FLOOR, ["ix"])
 	var min_x := [INF]
 	var track := func(): min_x[0] = minf(min_x[0], p.global_position.x)
 	physics_frame.connect(track)
@@ -384,24 +385,23 @@ func test_well_exit() -> void:
 	physics_frame.disconnect(track)
 	_check(not lv.open_groups.has("c") and min_x[0] > 151.0 * T, "from the shaft, Q stays shut and the body stays out (min x %.1f)" % min_x[0])
 	await _free(lv)
-	# From the capsule's ledge: hop the kick shaft's mouth (touching J), walk the corridor, out through Q.
+	# From the top of the kick shaft (J): drop to the shore, walk the bottom corridor, out through Q.
 	for ch in ["ix", "sable", "echo"]:
 		lv = _stage()
-		p = await _player(lv, Vector2i(104, 32), [ch])
+		p = await _player(lv, Vector2i(106, 33), [ch])
 		p.in_dir = 1
-		p.in_jump = true
-		await _frames(24)
-		p.in_jump = false
 		var out := false
-		for i in 600:
+		for i in 900:
+			# Walk east; hop the corridor's two stair steps at its east end.
+			p.in_jump = p.global_position.x > 143.0 * T and (i % 40) < 20
 			await physics_frame
 			if p.global_position.x > 151.0 * T + 4.0:
 				out = true
 				break
 		_clear(p)
 		await _frames(10)
-		_check(lv.open_groups.has("c") and out and _cell_of(p).y == 32,
-				"well exit: %s fires J above the kick shaft and walks out through Q onto the shaft ledge (cell %s)" % [ch.to_upper(), _cell_of(p)])
+		_check(lv.open_groups.has("c") and out and _cell_of(p).y == 40,
+				"well exit: %s fires J at the kick shaft's top, drops to the shore, walks the corridor and its stair out through Q onto the shaft floor (cell %s)" % [ch.to_upper(), _cell_of(p)])
 		await _free(lv)
 	_done += 1
 
@@ -654,8 +654,8 @@ const SHOTS := [
 	["z4_deck_cp4", Vector2i(130, 11)], ["z4_deck_hatch", Vector2i(147, 11)],
 	["ranger2_tell_bay", Vector2i(92, 27)], ["ranger2_bay_inside", Vector2i(88, 26)], ["z4_hold_cp3b", Vector2i(106, 27)],
 	["z4_hold_crate", Vector2i(114, 24)], ["z4_hold_catwalk", Vector2i(125, 27)], ["z4_hold_east", Vector2i(144, 27)],
-	["well_pad", Vector2i(86, 40)], ["well_exam", Vector2i(94, 37)], ["well_capsule", Vector2i(95, 32)],
-	["well_corridor", Vector2i(128, 32)], ["well_gate_shaft_side", Vector2i(152, 32)],
+	["well_pad", Vector2i(86, 42)], ["well_exam", Vector2i(94, 40)], ["well_capsule", Vector2i(95, 34)],
+	["well_corridor", Vector2i(128, 40)], ["well_gate_shaft_side", Vector2i(152, 40)],
 	["z5_shaft_top", Vector2i(152, 11)], ["z5_shaft_l2", Vector2i(157, 16)], ["z5_cp4b", Vector2i(153, 27)],
 	["z5_shaft_floor", Vector2i(156, 40)],
 	["z6_hangar", Vector2i(166, 40)], ["relay_tell_chimney", Vector2i(172, 40)], ["cp6", Vector2i(183, 40)],
