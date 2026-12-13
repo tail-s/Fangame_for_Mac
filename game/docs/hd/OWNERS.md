@@ -51,8 +51,9 @@ logic of the player's shots SHARED-LOGIC.
    whole-file row for the rest, so nothing is unassigned and nothing is owned twice. Blank
    lines and `##` doc comments count with the function below them.
 2. **Shared files: name new drawing code so it is yours.** In a file you own per function,
-   new functions must be named `_draw*`, `_paint*`, `paint_*` or contain `_hd` / start with
-   `hd_` (e.g. `_draw_hd`, `_paint_wing`, `hd_look`); HD consts are `Hd*` (`const HdDraw =
+   new functions must be named `_draw*`, `_paint*`, `paint_*`, `prewarm_*` or contain
+   `_hd` / start with `hd_` (e.g. `_draw_hd`, `_paint_wing`, `hd_look`,
+   `prewarm_entries`); HD consts are `Hd*` (`const HdDraw =
    preload(...)`) and HD vars contain `_hd` (`var _hd_art`). Anything else you touch in a
    shared file is someone else's and the checker lists it.
 3. **Logic is frozen.** Collision shapes, hitboxes, timings, spawn points, damage, AI,

@@ -18,7 +18,7 @@ or map format. HD work is drawing code and art only.
 | Spikes (4 orientations), one-way, panes, void, cover | `level.gd` `_draw_spikes/_draw_catwalk/_draw_pane/_draw_void`, `cover.gd` | `draw_rect` stacks in whole units | 1 px/wu blocks | 1-unit rects, integer offsets |
 | Props (lamps, pipes, windows, columns) | `level.gd` back-layer `;B|` | `draw_rect` | 1 px/wu | whole-unit rects |
 | Backdrops (9 themes + title) | `level/backdrops/*.gd`, `backdrop.gd`, `depth_props.gd` | `Batch` triangle arrays, one draw per painter | vector | `roundf` positions, 1-unit windows/lines |
-| Player / partner sprites | `player/sprite_visual.gd`, `art/characters` | atlas sprites | 2–3 texels/wu, mipmaps off | shimmer when minified (T9) |
+| Player / partner sprites | `player/sprite_visual.gd`, `art/characters` | atlas sprites | 2–3 texels/wu, mipmaps off | shimmer when minified (character effort) |
 | Player shots | `combat/player_shot.gd` | `PixelArt` polygons in whole units | 1 px/wu | `PixelArt` snaps to the unit grid |
 | Weapon / enemy shots | `combat/weapon_shot.gd`, `enemy_shot.gd`, `prism_orb.gd`, `shockwave.gd` | `draw_*` + `PixelArt` | 1 px/wu | same |
 | Muzzle, charge, dust, smoke strips | `fx/sprite_fx.gd`, `fx/armor_fx.gd`, `art/fx/*.png` | sprite strips | 1 texel/wu | nearest strips |
@@ -83,7 +83,8 @@ crisp highlight, from `HdStyle.tone(base, step)`:
 | solid fill | `BAND_FILL 0.08–0.28`, ≥ back + `FILL_OVER_BACK 0.04` | 0.219 | 0.264 |
 | walkable cap | ≥ fill + `CAP_OVER_FILL 0.3` | 0.824 | 0.784 |
 
-`tests/hd_kit_test.gd` checks the bands for every theme in `HD_STAGES`.
+`tests/hd_kit_test.gd` checks the bands for every theme in `HdPalette.hd_stages()` (the
+themes whose `art/hd/tiles/<id>.png` is baked).
 
 ### 2.5 Reserved hues (only these things may use them)
 
@@ -154,15 +155,23 @@ the hazard lip is a red glow hanging DOWN with downward chevrons.
 
 ## 3. Palettes
 
-`scripts/hd/hd_palette.gd` (`HdPalette.P`) holds one dictionary per tileset —
-`training, trim, prism_gecko, gravity_albatross, solar_fennec, cryo_narwhal,
-terra_pangolin, pulse_cicada, final_eden_core, ice` — with keys
-`fill, dark, light, hi, cap, cap_light, cap_dark, accent, back, void, void_edge, glass,
-pattern, cap_style`. The file is T1's. Every other track keeps its own colour table in
-`scripts/hd/palettes/<area>_t<N>.gd` (`devices_t2, fx_t3, enemies_t4, bosses_t5, ui_t6,
-backdrops_t7`, each `const P := {theme: {...}}`) and reads it with
-`HdPalette.pick(P, theme)` (falls back to `"training"`). `HD_STAGES` lists the themes
-whose HD atlas is baked; any other theme renders exactly as before (1x, nearest).
+Every colour table is a file in `scripts/hd/palettes/`, and `scripts/hd/hd_palette.gd`
+(`HdPalette`) discovers them (any `*.gd` with a `const P`; no list to edit):
+
+- **Tile palettes** `tiles_<id>.gd`, one per tileset — `training, trim, prism_gecko,
+  gravity_albatross, solar_fennec, cryo_narwhal, terra_pangolin, pulse_cicada,
+  final_eden_core, ice` — each `const P := {"<id>": {...}}` with keys `fill, dark, light,
+  hi, cap, cap_light, cap_dark, accent, back, void, void_edge, glass, pattern,
+  cap_style` (meanings in `hd_palette.gd`). `HdPalette.get_palette(theme)` merges them
+  (unknown themes fall back to training). Each file belongs to its tileset's track.
+- **Track tables** `devices_t2, fx_t3, enemies_t4, bosses_t4b, bosses_t4c, bosses_t5,
+  bosses_t5b, ui_t6, backdrops_t7, backdrops_t7b`, each `const P := {theme: {...}}`, read
+  with `HdPalette.pick(P, theme)` or `HdPalette.for_track("bosses_t4b", theme)` (falls
+  back to `"training"`). All exist (empty until the track fills them).
+
+A stage is HD when its tileset atlas `art/hd/tiles/<id>.png` is baked
+(`HdPalette.is_hd`, `hd_stages()`); any other theme renders exactly as before (1x,
+nearest). Owners: `docs/hd/OWNERS.md`.
 
 ## 4. Kit API
 
@@ -178,9 +187,14 @@ whose HD atlas is baked; any other theme renders exactly as before (1x, nearest)
 - `tools/hd/atlas.gd` — `Atlas.pack(cells, cols, cell=128, pad=8)` packs and extrudes
   every edge 8 texels (stride 144); `Atlas.save(img, "res://art/hd/...png")` writes the
   PNG and its `.import` with `mipmaps/generate=true`.
-- `tools/hd/bake_world.gd` — training/trim tilesets (16 × 6 cells: rows 0–3 tiles,
-  row 4 macros `MACROS`, row 5 back wall), spikes (hazard plinth), catwalk. Run
-  `godot --headless --path game -s res://tools/hd/bake_world.gd` (≈7 s), then
+- `tools/hd/bake_world.gd` — the bake driver. It finds every tileset painter
+  `tools/hd/tilesets/<id>.gd` (extends `tileset_painter.gd`: 16 × 6 cells, rows 0–3
+  tiles, row 4 macros `MACROS`, row 5 back wall; the painter overrides `_pattern`,
+  `_macro_piece`, `_back_cell`, `_cap`) and bakes it to `art/hd/tiles/<id>.png`, then
+  runs every bake module `tools/hd/bakes/<track>.gd` (`bake(only)` returns res path →
+  Image: T1a's catwalk, T2's spikes). Run
+  `godot --headless --path game -s res://tools/hd/bake_world.gd [-- <id or track> ...]`
+  (≈7 s on a quiet machine; `--only=tiles,spikes,catwalk` still works), then
   `godot --headless --path game --import`.
 - `tools/hd/hd_bench.gd` — per-painter redraw cost, headless:
   `godot --headless --path game -s res://tools/hd/hd_bench.gd` (µs per redraw, median
@@ -240,18 +254,23 @@ static func paint_orb(f: int) -> void:
 
 ## 6. Seams in shared code (how an element switches to HD)
 
-- **Level drawing**: `level.gd` keeps every rule about what is where and, behind `_hd`
-  (set in `_build` when `HdTex.tileset(theme)` exists), only delegates one line per
-  role: architecture to **`level/level_tiles_hd.gd`** (T1: `draw_tile`, `draw_back`,
-  `draw_window`, `draw_prop`, `draw_void`, `draw_catwalk`, `draw_pane`, lamp cones on
-  one additive `HdLights` node right above the back chunks), devices and hazards to
-  **`level/level_devices_hd.gd`** (T2: `draw_spikes`, then gates, doors, mirrors,
-  water...). Both hold a reference to the level and read its helpers (`cell`,
-  `is_solid`, `_looks_solid`, `_surrounded`, `back_glyph`, `has_back_wall`, `_codes`,
-  `_back_kind`, `_back_edges`, `back_lines`, `_post_ground`, `_hd_pal`, `_tileset`).
+- **Level drawing**: `level.gd` keeps every rule about what is where; each drawing role
+  is a one-line function that calls a seam on every stage, and the seam either draws HD
+  or calls back the role's 1x body `_draw_<role>_1x` (unchanged old code). Architecture
+  goes to **`level/level_tiles_hd.gd`** (T1a: `setup` (decides `_hd`, picks the HD
+  tileset / trim / ice atlases), `draw_tile`, `draw_ice`, `draw_fake`, `draw_cover`,
+  `draw_back`, `draw_window`, `draw_prop`, `draw_void`, `draw_catwalk`, `draw_pane`, lamp
+  cones on one additive `HdLights` node right above the back chunks), devices and
+  hazards to **`level/level_devices_hd.gd`** (T2: `setup`, `draw_spikes`, `draw_gate`,
+  `draw_mirror`, `draw_water`, `draw_submerged`, `draw_lowg`, `draw_lift`,
+  `draw_electric_edge`, `draw_arena_door`). Both hold a reference to the level and read
+  its helpers (`cell`, `is_solid`, `_looks_solid`, `_surrounded`, `back_glyph`,
+  `has_back_wall`, `_codes`, `_back_kind`, `_back_edges`, `back_lines`, `_post_ground`,
+  `pane_look`, `void_style`, `_hd`, `_hd_pal`, `_tileset`). The role table is in
+  `docs/hd/OWNERS.md`; no track edits `level.gd`.
 - **Sprite strips**: add a name to `HdFx.PAINTED` and a painter case in `hd_fx.gd`.
-- **Player visual effects**: `sprite_visual.gd` calls `fx_overlay.gd` (T3); T9 owns the
-  rest of `sprite_visual.gd`.
+- **Player visual effects**: `sprite_visual.gd` calls `fx_overlay.gd` (T3); the
+  character effort owns the rest of `sprite_visual.gd`.
 - **Actors** (enemies, bosses, their shots, drops): the Actors CanvasGroup shader
   outlines and bevels flat art; HD art carries its own, so it is drawn outside the
   group on `ActorsHd` via `HdDraw.actor_art(self, _paint)` + `HdDraw.redraw_art(self,
@@ -260,6 +279,16 @@ static func paint_orb(f: int) -> void:
   actors, tree order (spawn order); the art follows its owner's visibility. A node
   that needs to sit above everything else on its own uses `z_index 20` (lifts it out of
   the group shade; enemy shots do this). Frozen tint: `_draw_frozen_on(ci)`.
+- **Bosses**: `boss_base.gd` (T5 only) `_draw` asks `_boss_draw_hd(white)` first; a boss
+  track overrides it in the boss's own file and draws with `hd_art(painter)` (made once
+  with `actor_art`) + `hd_redraw()` (carries the reduced-flash dim). `prism_gecko.gd`
+  draws in its own `_draw`.
+- **Enemy shots**: `enemy_shot.gd` `hd_look()` names the HD painter a shot uses
+  (`"pellet"`; `""` keeps the script's own 1x `_draw`). `prism_orb.gd` and boss inner
+  shot classes override it to follow T4a's enemy-shot style without edits elsewhere.
+- **Portraits**: `scripts/ui/portrait.gd` (T6) lays portraits out in 80 × 56 portrait
+  units whatever their pixel size; HD portraits are 1280 × 896, baked with
+  `hd_shots.save_portrait` (spec in `docs/hd/OWNERS.md`).
 - **Player shots**: `player_shot.gd` neutral buster path calls `_draw_hd_buster`; other
   kinds still go through the old path — T3 adds HD per kind.
 
@@ -342,11 +371,17 @@ window/size/initial_position_type=0
 window/size/initial_position=Vector2i(1380, 1010)
 ```
 
-- Captures: `godot --path game -- --hdshots=/abs/out --view=2940x1846 --hd-set=all`
-  (`open`, `showcase`, `scroll`, `perf` with `--hd-scenes=`, `--hd-natural`,
-  `--hd-nohalo`; `--hd-bloom` for the bloom comparison). Never
-  fullscreen. `--view=1536x864` and `--view=1764x1108` (the "medium" preset) check
-  minification.
+- Captures: `godot --fixed-fps 60 --path game -- --hdshots=/abs/out --view=2940x1846
+  --hd-set=all` (sets are files in `tools/hd/shots/`, discovered: `open`, `showcase`,
+  `scroll` are in `all`; `stages` (every stage's opening screen), `screens` (title, stage
+  select, gallery, cut-in, boss room, HUD crops), `portraits` (example HD portrait bake),
+  each track's `<track>`; `perf` with `--hd-scenes=`, `--hd-natural`, `--hd-nohalo`;
+  `--hd-bloom` for the bloom comparison). `--fixed-fps 60` makes runs repeatable to the
+  pixel. Never fullscreen. `--view=1536x864` and `--view=1764x1108` (the "medium"
+  preset) check minification.
+- Image diff: `godot --headless --path game -s res://tools/hd/img_diff.gd -- /abs/a
+  /abs/b [--out=/abs/masks] [--tol=N]` compares every PNG of two capture folders (changed
+  pixels, bounding box, largest channel difference; exit 1 if any differ).
 - Showcase map: `tools/hd/showcase.txt` (every training role, both sides of the
   interior/exterior; not a stage, no `@id`).
 - Crops: `godot --headless --path game -s res://tools/hd/crop.gd -- /abs/in.png
@@ -362,7 +397,7 @@ window/size/initial_position=Vector2i(1380, 1010)
 Do: ink outline on every solid thing; 2–3 tones + highlight; light from the upper left;
 fractional-unit positions (no 1-unit blocks); halos on an additive layer; batch shapes;
 mipmapped linear textures with padded cells; keep backdrops dark and calm; keep the
-1x path working for themes not yet in `HD_STAGES`.
+1x path working for themes without a baked tileset.
 
 Don't: change collision, timings or the map format; draw HD art inside the Actors
 CanvasGroup; use red/magenta for player-owned energy; add bright horizontal lines to
@@ -371,44 +406,44 @@ backdrops; create Images per frame; change `default_texture_filter`; commit
 
 ## 10. Track split (disjoint file ownership, with seams)
 
-Every file (or, in the four shared files at the bottom, every named function) has ONE
-owner. A track that needs something in a file it does not own asks the owner.
+Thirteen tracks; the exact owner of every file (and, in shared files, of every
+function) is **`docs/hd/OWNERS.md`** (rules in `docs/hd/owners.tsv`, checked by
+`tools/hd/check_owners.sh <track>`). A track finishes by adding files
+(`tools/hd/shots/<track>.gd`, `tools/hd/bakes/<track>.gd`, `tools/hd/tilesets/<id>.gd`,
+`scripts/hd/palettes/tiles_<id>.gd`, `tests/hd_<track>_test.gd`,
+`docs/hd/tracks/<track>.md`, its art folders) or editing files it owns.
 
-| Track | Scope | Owns |
-|---|---|---|
-| T1 kit + architecture | other eight tilesets, back layer, voids, catwalks, panes, cover; the kit | `scripts/hd/{hd_style,hd_draw,hd_tex,hd_palette}.gd` (frozen API: additions by T1 only, on request), `tools/hd/*` (`vec_raster, atlas, bake_world, hd_shots, crop, hd_bench`, `showcase.txt`), `scripts/level/level_tiles_hd.gd`, `level/level_chunk.gd`, `level/cover.gd` drawing, `art/hd/tiles/*`, `art/hd/props/*`, `tests/hd_kit_test.gd`, `main.gd` `--hdshots` branch |
-| T2 devices + hazards | spikes, gates, doors, mirrors, water, lasers, movers, switches, checkpoints, goal, capsules, crumble/blink/breakable, electric floor, drops | `scripts/level/level_devices_hd.gd`, `level/{gate,laser,mover,switch,checkpoint,goal,pickup,crumble_block,blink_platform,breakable,electric_floor,damage_zone,one_way,drop}.gd` drawing, `palettes/devices_t2.gd`, `art/hd/devices/*`, `tests/hd_t2_test.gd` |
-| T3 shots + effects | every weapon and armor shot, muzzle, aura, sparks, explosions, dust, afterimages | `combat/{player_shot,weapon_shot,shockwave,prism_orb}.gd` drawing, `fx/{hd_fx,fx_overlay,hit_spark,explosion,afterimage,sprite_fx,armor_fx}.gd`, `art/fx/*`, `palettes/fx_t3.gd`, `tests/hd_t3_test.gd` |
-| T4 enemies + bosses 1 | walker, turret, ceiling_turret, flyer, fragment_lambda, prism_gecko, gravity_albatross, solar_fennec, cryo_narwhal, enemy shots | those `enemies/*.gd` painters, `enemies/enemy.gd` drawing helpers, `combat/enemy_shot.gd`, `fx/pixel_shade.gdshader`, `palettes/enemies_t4.gd`, `art/hd/enemies/*`, `tests/hd_t4_test.gd` |
-| T5 bosses 2 | terra_pangolin, pulse_cicada, arca, shared boss drawing | those `enemies/*.gd` painters, **`enemies/boss_base.gd` (only T5 edits it; T4 and T8 ask)**, `palettes/bosses_t5.gd`, `art/hd/bosses/*`, `tests/hd_t5_test.gd` |
-| T6 UI | HUD, menus, portraits, boss cut-in, title art | `ui/*.gd` (all of `hud.gd`), `level/backdrops/title.gd`, `art/portraits/*`, `palettes/ui_t6.gd`, `tests/hd_t6_test.gd` |
-| T7 backdrops | every stage backdrop and the backdrop engine | `level/backdrops/*.gd` except `title.gd` (including `batch.gd`, `painter.gd`, `theme_base.gd`, `training.gd`, `depth_props.gd`), `level/backdrop.gd`, `level/backdrop_set.gd`, `palettes/backdrops_t7.gd`, `tests/backdrop_test.gd` |
-| T8 ECLIPSE | final boss at HD | `enemies/eclipse.gd` and its art |
-| T9 characters | player / partner sprites | `art/characters/*` (+ `.import`), `player/sprite_visual.gd` except the two `_fx_overlay` call lines, `player/preview_puppet.gd`, `player/sprite_flash.gdshader` |
+| Track | Scope |
+|---|---|
+| T1a | kit, tools, architecture seam, tilesets training / trim / prism_gecko / gravity_albatross, props, this contract |
+| T1b | tilesets solar_fennec, cryo_narwhal, ice |
+| T1c | tilesets terra_pangolin, pulse_cicada, final_eden_core |
+| T2 | devices, hazards, pickups, capsules, doors, checkpoints, goal (`level_devices_hd.gd`) |
+| T3 | shots and effects of every weapon and armor, muzzle, aura, sparks, explosions, dust, afterimages |
+| T4a | regular enemies, fragment_lambda, enemy shots and the prism orb |
+| T4b | bosses prism_gecko, gravity_albatross |
+| T4c | bosses solar_fennec, cryo_narwhal |
+| T5 | bosses terra_pangolin, pulse_cicada, shared boss drawing (`boss_base.gd`) |
+| T5b | final boss ARCA |
+| T6 | HUD, menus, portrait display, cut-in, title art |
+| T7a | backdrop engine, backdrops training, prism_gecko, gravity_albatross, solar_fennec |
+| T7b | backdrops cryo_narwhal, terra_pangolin, pulse_cicada, final_eden_core |
 
-Shared files, owned per function:
+Frozen for every track: the logic of `level.gd`, `player.gd` and every enemy / boss /
+device script, `fx/pixel_art.gd`, `tests/run_tests.gd` (except checks that assert the 1x
+drawing or texture size of an element the track converted, named in the commit).
+ECLIPSE (`enemies/eclipse.gd`) and the player characters belong to the character effort.
 
-- `level/level.gd`: logic is frozen for everyone. T1 owns the delegation lines in
-  `_build` (the `_hd` block), `_draw_tile`, `draw_back`, `_draw_void`, `_draw_catwalk`,
-  `_draw_pane`, `_draw_prop`, `_draw_window_frame`, `_draw_fake`; T2 owns them in
-  `_draw_spikes`, `_draw_gate`, `_draw_mirror`, `_draw_water`, `_draw_ice`. A delegation
-  is one `if _hd: <seam>.draw_x(...); return` line; drawing code goes in the seam file.
-- `tests/run_tests.gd`: frozen except `test_*` functions that assert texture sizes or
-  1x drawing of an element the track converted; each track edits only those it names in
-  its commit. New checks go in `tests/hd_<track>_test.gd`.
-- `fx/pixel_art.gd`: frozen (1x paths still use it; converted elements stop calling it).
-- `player/sprite_visual.gd`: T9, except the two `_fx_overlay` lines (T3).
-
-**T9 hard target**: `ACTOR_DENSITY 8` texels/wu (today 2–3), mipmaps on with 8-texel
-extruded padding per frame cell, `LINEAR_WITH_MIPMAPS` via `HdTex`, ink line `OUTLINE`
-at that density (4 texels), heads per the design sheet. Until then the characters are
-the softest thing on screen (known mixed element).
+**Character target** (character effort): `ACTOR_DENSITY 8` texels/wu (today 2–3),
+mipmaps on with 8-texel extruded padding per frame cell, `LINEAR_WITH_MIPMAPS` via
+`HdTex`, ink line `OUTLINE` at that density (4 texels), heads per the design sheet.
+Until then the characters are the softest thing on screen (known mixed element).
 
 **Known mixed elements** (1x next to HD until their track lands): character sprites
-(T9), boss portraits and the cut-in (T6), the HUD core-gauge ticks and boss name text
-(T6), weapon / armor shots other than the buster (T3), every enemy except walker and
-turret (T4/T5), gates, doors, lasers and other devices (T2), the other 8 tilesets (T1)
-and backdrops (T7).
+(character effort), boss portraits and the cut-in (boss tracks, T6), the HUD core-gauge
+ticks and boss name text (T6), weapon / armor shots other than the buster (T3), every
+enemy except walker and turret (T4a, T4b, T4c, T5, T5b), gates, doors, lasers and other
+devices (T2), the other 8 tilesets (T1a, T1b, T1c) and backdrops (T7a, T7b).
 
 ## 11. Crops in docs/hd (reference, 100% device pixels unless noted)
 
