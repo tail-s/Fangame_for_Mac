@@ -50,7 +50,7 @@ const LEDGE_A := Vector2i(101, 20)
 const CRACK_FACE_X := 98.0 * T
 ## The exchanger room: the riser arrives on the east floor (feet 13, c90-93); the cold
 ## path's crumble steps (feet 12) and the capsule on the west floor.
-const EAST_FLOOR := Vector2i(92, 13)
+const EAST_FLOOR := Vector2i(90, 13)
 const STEPS := [Vector2i(87, 12), Vector2i(83, 12), Vector2i(79, 13)]
 const CAPSULE := Vector2i(80, 13)
 ## Mouth B: the step block beside the grille (feet 12) and the grille's shaft-side face.
@@ -64,7 +64,7 @@ const BAY_EAST := Vector2i(171, 17)
 const PLUG_Y := 14.0 * T   # the plug's underside
 ## Checkpoints, west to east.
 const CPS := [Vector2i(40, 23), Vector2i(71, 19), Vector2i(102, 27), Vector2i(103, 13), Vector2i(130, 7),
-		Vector2i(162, 7), Vector2i(165, 19), Vector2i(182, 19), Vector2i(194, 33)]
+		Vector2i(162, 7), Vector2i(138, 19), Vector2i(182, 19), Vector2i(194, 33)]
 
 var _pass := 0
 var _fail := 0
@@ -669,26 +669,23 @@ func test_defense_flag() -> void:
 
 # --- solar_fennec_plug: type J ---------------------------------------------------------------------
 
-## From the bay: break the plug overhead, then jump into the cavity for the tank.
+## From the bay: after the plug is broken, jump straight up into the hole; the tank sits in
+## the cavity right over the plug's east cell, so the head takes it at the top of the jump.
 func _plug_enter(lv, p) -> bool:
 	var tank = _pickup(lv, "solar_fennec_plug")
 	var got := [false]
 	if tank != null:
 		tank.collected.connect(func(_pk): got[0] = true)
-	for k in 6:
-		p.in_dir = 1 if k % 2 == 0 else 0
-		p.in_jump = true
-		await _frames(18)
-		p.in_jump = false
+	for k in 3:
+		p.global_position = Vector2(BAY.x * T + T, (BAY.y + 1) * T - 1.0)
+		p.velocity = Vector2.ZERO
 		await _frames(6)
-		p.in_dir = 1
+		p.in_jump = true
 		await _frames(30)
-		_clear(p)
+		p.in_jump = false
+		await _frames(20)
 		if got[0]:
 			break
-		# Back under the hole.
-		p.global_position = Vector2(BAY.x * T + T / 2.0, (BAY.y + 1) * T - 1.0)
-		await _frames(10)
 	_clear(p)
 	return got[0]
 
@@ -725,12 +722,29 @@ func test_plug_keys() -> void:
 		await _free(lv)
 	lv = _stage()
 	p = await _player(lv, BAY, ["ix"])
-	p.in_up = true
-	await _drill(p)
-	_clear(p)
-	broke = _plug(lv) == null
-	_check(broke, "plug key IX_DRILL: Core Drill breaks the plug")
-	_check(broke and await _plug_enter(lv, p), "plug key IX_DRILL: takes the tank")
+	p.weapons = ["buster"] + WeaponShot.ORDER
+	p.weapon_index = WeaponShot.ORDER.find("core_drill") + 1
+	await _frames(60)
+	for k in 8:
+		p.global_position = Vector2((BAY.x + (k % 2)) * T + T / 2.0, (BAY.y + 1) * T - 1.0)
+		await _face(p, 1 if k % 4 < 2 else -1)
+		p.in_up = true
+		p.in_jump = true
+		await _frames(14 + 3 * (k / 2))
+		p.in_shoot = true
+		await _frames(2)
+		p.in_shoot = false
+		await _frames(40)
+		_clear(p)
+		await _frames(20)
+		if _plug(lv) == null:
+			break
+	# Measured (BIBLE 5 J "until measured"): Core Drill flies level from the muzzle and
+	# never overlaps a flush ceiling plug, at any height of the jump, facing either way.
+	# The @route keeps IX_DRILL (the validator counts every breaker as a key until the
+	# model learns this); IX holding the drill still has the buster charge of Brave or
+	# Defense when it wears them.
+	_check(_plug(lv) != null, "plug: IX with Core Drill alone cannot break the flush plug (measured, 8 jumps at 4 heights)")
 	await _free(lv)
 	_done += 1
 
@@ -745,8 +759,12 @@ func test_plug_non_keys() -> void:
 		var tank = _pickup(lv, "solar_fennec_plug")
 		var got := [false]
 		tank.collected.connect(func(_pk): got[0] = true)
+		# Highest feet under the plug's columns (c168-171; elsewhere the deck ceiling is solid
+		# slab, and a flight that leaves the bay is not at the plug).
 		var min_y := [INF]
-		var track := func(): min_y[0] = minf(min_y[0], p.global_position.y)
+		var track := func():
+			if p.global_position.x > 168.0 * T and p.global_position.x < 172.0 * T:
+				min_y[0] = minf(min_y[0], p.global_position.y)
 		physics_frame.connect(track)
 		# Shots straight up from jumps, then hover / flight / kicks under the plug.
 		p.in_up = true

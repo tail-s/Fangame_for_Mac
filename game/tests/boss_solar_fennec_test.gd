@@ -46,8 +46,9 @@ func test_stage() -> void:
 	_check(m.get("desc") == "사막 태양열 발전소 · 약점 GRAVITY WING", "stage description names the weakness")
 	_check(m.get("boss") == "res://scripts/enemies/solar_fennec.gd" and m.get("weapon") == "heat_mirage",
 			"stage metadata: boss script and Heat Mirage reward")
-	_check(lv.height == 20 and lv.width >= 150 and lv.width <= 190,
-			"stage size %dx%d (150-190 columns, 20 rows)" % [lv.width, lv.height])
+	_check(lv.height == 40 and lv.width >= 200 and lv.width <= 230,
+			"stage size %dx%d (BIBLE 7.4: 200-230 columns, 40 rows)" % [lv.width, lv.height])
+	_check(lv.format == 2, "format 2 map (level redesign)")
 	_check(lv.spawn != Vector2.ZERO, "stage has a player spawn")
 	_check(lv.has_boss(), "stage has a boss room")
 	var arena: Rect2 = lv.boss_arena
@@ -56,12 +57,14 @@ func test_stage() -> void:
 	var door: Rect2 = lv.arenas.main.door_rect
 	_check(door.size == Vector2(16, 64) and is_equal_approx(door.end.y, arena.end.y),
 			"boss door is one column, 4 tiles tall, on the arena floor")
-	_check(lv.checkpoints.size() == 2, "two checkpoints (%d)" % lv.checkpoints.size())
-	var last_cp: float = lv.checkpoints[lv.checkpoints.size() - 1].position.x
-	var mid_cp: float = lv.checkpoints[0].position.x
-	_check(last_cp < door.position.x and door.position.x - last_cp <= 10 * 16,
-			"second checkpoint sits right before the boss door")
-	_check(mid_cp > lv.width * 16 * 0.35 and mid_cp < lv.width * 16 * 0.65, "first checkpoint is mid-stage")
+	# BIBLE 7.4: CP1, CP2, CP2b at the shaft foot, CP3, CP4, CP4b, CP4c, CP4d, CP5.
+	_check(lv.checkpoints.size() == 9, "nine checkpoints (%d)" % lv.checkpoints.size())
+	var xs: Array = lv.checkpoints.map(func(cp): return cp.position.x)
+	xs.sort()
+	var last_cp: float = xs[xs.size() - 1]
+	_check(last_cp < door.position.x and door.position.x - last_cp <= 8 * 16,
+			"last checkpoint sits within 8 tiles of the boss door")
+	_check(xs[0] < lv.width * 16 * 0.25, "first checkpoint is in the heliostat field")
 	var vents := 0
 	var bent := 0
 	for laser in lv.lasers:
@@ -69,8 +72,8 @@ func test_stage() -> void:
 			vents += 1
 			if laser.segments.size() >= 2:
 				bent += 1
-	_check(vents == lv.lasers.size() and vents >= 6, "heat vents only, %d of them" % vents)
-	_check(bent >= 3, "mirrors bend vent flames (%d bent)" % bent)
+	_check(vents == lv.lasers.size() and vents >= 20, "heat vents only, %d of them" % vents)
+	_check(bent >= 8, "mirrors bend vent flames (%d bent)" % bent)
 	var crumbles := 0
 	var sliders := 0
 	var lifts := 0
@@ -91,10 +94,10 @@ func test_stage() -> void:
 			turrets += 1
 		elif c.get("kind") == "hp":
 			hp_ups += 1
-	_check(crumbles >= 3, "crumbling sand floors (%d)" % crumbles)
-	_check(sliders >= 2 and lifts >= 1, "moving platforms: %d sliders, %d lifts" % [sliders, lifts])
-	_check(walkers + turrets >= 3, "a few enemies (%d walkers, %d turrets)" % [walkers, turrets])
-	_check(hp_ups == 1, "one optional HP-up")
+	_check(crumbles >= 6, "crumbling sandstone spans and steps (%d)" % crumbles)
+	_check(sliders == 2 and lifts == 2, "moving platforms: %d quicksand sliders, %d shaft lifts" % [sliders, lifts])
+	_check(walkers + turrets >= 10, "enemies along the climb (%d walkers, %d turrets)" % [walkers, turrets])
+	_check(hp_ups == 2, "two optional HP tanks (cistern, plug): %d" % hp_ups)
 	var reg: Array = Level.load_registry("res://levels")
 	var ids := reg.map(func(s): return s.id)
 	_check(ids.has("solar_fennec") and ids[0] == "training", "stage registry lists solar_fennec (%s)" % str(ids))
