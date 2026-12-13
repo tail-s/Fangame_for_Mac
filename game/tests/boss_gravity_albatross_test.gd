@@ -1,5 +1,5 @@
 extends SceneTree
-## GRAVITY ALBATROSS: stage layout, route checks and boss fight (headless).
+## GRAVITY ALBATROSS: stage layout, main-line route checks and boss fight (headless).
 ## Run: godot --headless --fixed-fps 60 --path game -s res://tests/boss_gravity_albatross_test.gd
 
 const Level = preload("res://scripts/level/level.gd")
@@ -33,6 +33,9 @@ func _run_all() -> void:
 
 
 # --- stage ---------------------------------------------------------------------------
+## The map is BIBLE 7.3 (212 x 46): dock, keel bay (low gravity), gantry (lifts and bobbing
+## platforms), hull deck / hold 2, stern shaft, hangar. Secrets and checkpoints are proved
+## in tests/stage_gravity_albatross_test.gd; these checks drive the main line's devices.
 
 func test_stage_layout() -> void:
 	var lv = _level()
@@ -49,8 +52,8 @@ func test_stage_layout() -> void:
 	_check(lv.has_arena("hidden") and lv.arenas.hidden.rect.size == Vector2(352, 176),
 			"hidden arena (b / d / Y) is 22 x 11 tiles")
 	_check(lv.arenas.main.door != null and lv.arenas.hidden.door != null, "both arenas have a door")
-	_check(lv.width >= 150 and lv.width <= 190 and lv.height >= 20, "stage size %dx%d" % [lv.width, lv.height])
-	_check(lv.spawn != Vector2.ZERO and lv.checkpoints.size() == 2, "spawn and 2 checkpoints")
+	_check(lv.width == 212 and lv.height == 46, "stage size %dx%d (BIBLE 7.3: 212 x 46)" % [lv.width, lv.height])
+	_check(lv.spawn != Vector2.ZERO and lv.checkpoints.size() == 8, "spawn and 8 checkpoints (%d)" % lv.checkpoints.size())
 	var parts := []
 	var hp_tanks := 0
 	var movers := {"m": 0, "n": 0}
@@ -62,15 +65,15 @@ func test_stage_layout() -> void:
 		elif c is AnimatableBody2D:
 			movers["m" if c.axis == Vector2.RIGHT else "n"] += 1
 	_check(parts == ["ranger_2"], "Ranger armor capsule 2/2 (GDD §4-4) %s" % str(parts))
-	_check(hp_tanks == 1, "one optional HP-up")
-	_check(movers.m >= 2 and movers.n >= 2, "moving platforms: %d slide, %d bob" % [movers.m, movers.n])
+	_check(hp_tanks == 2, "two optional HP-ups (crate pipe, relay) (%d)" % hp_tanks)
+	_check(movers.m >= 1 and movers.n >= 2, "moving platforms: %d slide, %d bob" % [movers.m, movers.n])
 	var zones := {"lowg": 0, "lift": 0}
 	for y in lv.height:
 		for x in lv.width:
 			var z: String = lv.zone_at(Vector2(x * T + 8.0, y * T + 8.0))
 			if zones.has(z):
 				zones[z] += 1
-	_check(zones.lowg > 100 and zones.lift > 50, "low-g zones and updraft lifts (%s)" % str(zones))
+	_check(zones.lowg > 400 and zones.lift > 30, "low-g zones and updraft lifts (%s)" % str(zones))
 	var reg: Array = Level.load_registry("res://levels")
 	var ids := reg.map(func(s): return s.id)
 	_check(ids.has("gravity_albatross") and ids.find("gravity_albatross") > ids.find("prism_gecko"),
@@ -80,125 +83,71 @@ func test_stage_layout() -> void:
 
 # --- routes (neutral IX, no armor) ------------------------------------------------------
 
-## Low-g bay: the 6-tile step, then stepping stones over the spike pit.
+## Keel bay: the 6-tile teach block only low gravity climbs, then the free girders over the
+## vacuum shredder up to CP2's ledge.
 func test_low_gravity_route() -> void:
 	var lv = _level()
-	var got := []
-	lv.pickup_collected.connect(func(pk) -> void: got.append(pk.part_id))
-	var p = await _put(lv, Vector2(19 * T + 8.0, 29 * T))
-	# Capsule shelf: rise straight up in low gravity, then drift over it.
-	p.in_jump = true
-	for i in 180:
-		var dx: float = 16.5 * T - p.position.x
-		p.in_dir = 0 if i < 54 or absf(dx) < 3.0 else int(signf(dx))
-		await physics_frame
-		if i > 60 and p.is_on_floor():
-			break
-	p.in_jump = false
-	p.in_dir = 0
-	_check(got.has("ranger_2") and absf(p.position.y - 18 * T) < 1.0,
-			"low gravity: a high jump reaches the Aero LEG shelf")
-	p.position = Vector2(19 * T + 8.0, 29 * T - 1.0)
-	p.velocity = Vector2.ZERO
-	await _frames(4)
-	var ok: bool = await _hop(p, 24 * T, 23 * T)
-	_check(ok, "low gravity: jump onto the 6-tile step")
-	p.position.x = 26 * T + 8.0
-	await _frames(2)
-	var route := [[31 * T, 24 * T], [36 * T, 21 * T], [40 * T, 24 * T], [45 * T, 22 * T]]
+	var p = await _put(lv, Vector2(28 * T + 8.0, 41 * T))
+	var ok: bool = await _hop(p, 32 * T + 8.0, 41 * T)
+	ok = ok and await _hop(p, 35 * T + 8.0, 35 * T)
+	_check(ok, "low gravity: a jump climbs the 6-tile teach block (top r35)")
+	var route := [[42 * T + 8.0, 34 * T], [47 * T + 8.0, 30 * T], [39 * T + 8.0, 27 * T], [46 * T + 8.0, 24 * T]]
 	for spot in route:
 		ok = ok and await _hop(p, spot[0], spot[1])
-	_check(ok and p.is_alive(), "low gravity: spike pit crossed on the stepping stones")
+	_check(ok and p.is_alive(), "low gravity: girders G1, G2, G3 over the shredder reach CP2's ledge")
 	await _free(lv)
 
 
-## Lift up the 11-tile wall, then ride the updraft chain over the spike floor.
+## Gantry, first half: from CP2 through the airlock hatch (switch under the feet) into lift A,
+## which carries IX up beside tower T1 onto its top.
 func test_lift_route() -> void:
 	var lv = _level()
-	var p = await _put(lv, Vector2(51 * T, 29 * T))
+	var p = await _put(lv, Vector2(50 * T + 8.0, 24 * T))
 	var on_top := false
-	for i in 240:
-		p.in_dir = 1 if p.position.x < 58 * T else 0
-		await physics_frame
-		if p.is_on_floor() and absf(p.position.y - 18 * T) < 1.0 and p.position.x > 57 * T:
-			on_top = true
-			break
-	_check(on_top, "updraft lift carries IX up the 11-tile wall")
-	var landed := false
-	for i in 900:
-		var c: Vector2 = p.position + Vector2(0, -13)
-		if lv.zone_at(c) == "lift":
-			p.in_dir = 1 if c.y < _lift_top(lv, c.x) + 4.0 else 0
-		else:
-			p.in_dir = 1
+	for i in 360:
+		p.in_dir = 1
 		await physics_frame
 		if not p.is_alive():
 			break
-		if p.is_on_floor() and p.position.x > 82 * T:
-			landed = absf(p.position.y - 18 * T) < 1.0
+		if p.is_on_floor() and absf(p.position.y - 19 * T) < 1.0 and p.position.x > 62 * T:
+			on_top = true
 			break
-	_check(landed and p.is_alive(), "lift chain over the spikes reaches the mid checkpoint")
+	p.in_dir = 0
+	_check(on_top and lv.open_groups.has("k"), "the airlock hatch opens and lift A carries IX onto tower T1")
 	await _free(lv)
 
 
-## Teach: ride the slide platform over the spike trench, the bobbing one up to S.
-## Test (bottomless pit): slide platform M1 -> bobbing N1 (at its top) -> ledge H.
+## Gantry, second half: bobbing platform n1 from T1 up to lift B, lift B beside tower T2, then
+## T2's arm and a jump down onto the hull deck at CP3.
 func test_mover_route() -> void:
 	var lv = _level()
-	var mt = _mover(lv, 93, 29)
-	var nt = _mover(lv, 105, 25)
-	var m1 = _mover(lv, 117, 21)
-	var n1 = _mover(lv, 124, 21)
-	if null in [mt, nt, m1, n1]:
-		_check(false, "D section movers found")
+	var n1 = _mover(lv, 65, 17)
+	if n1 == null:
+		_check(false, "gantry mover n1 found")
 		await _free(lv)
 		return
-	var p = await _put(lv, Vector2(88 * T + 8.0, 29 * T))
-	await _wait_phase(mt, -0.95, false)
-	for i in 50:
-		p.in_dir = 1 if p.position.x < mt.position.x + 32.0 else 0
-		await physics_frame
-	p.in_dir = 0
-	await _wait_phase(mt, 0.95, true)
+	var p = await _put(lv, Vector2(62 * T + 8.0, 19 * T))
+	await _wait_phase(n1, -0.9, false)
 	for i in 60:
-		p.in_dir = 1
-		await physics_frame
-		if p.position.x > 101 * T:
-			break
-	p.in_dir = 0
-	_check(p.is_alive() and p.is_on_floor() and absf(p.position.y - 29 * T) < 1.0 and p.position.x > 100 * T,
-			"slide platform carries IX over the spike trench")
-	p.position = Vector2(103 * T + 8.0, 29 * T - 1.0)
-	await _frames(4)
-	await _wait_phase(nt, -0.95, false)
-	var at_nt := func() -> bool: return p.position.x > 105 * T and p.position.x < 108 * T
-	var at_s := func() -> bool: return p.position.x > 108 * T and absf(p.position.y - 21 * T) < 1.0
-	var on_nt: bool = await _jump_to(p, at_nt)
-	await _wait_phase(nt, 0.95, true)
-	var on_s: bool = await _jump_to(p, at_s)
-	_check(on_nt and on_s, "bobbing platform lifts IX onto the 6-tile block")
-	p.position = Vector2(112 * T + 8.0, 21 * T - 1.0)
-	await _frames(4)
-	# Board M1 at its left end, ride to the right end: N1 is at its top then.
-	await _wait_phase(m1, -0.95, false)
-	for i in 60:
-		p.in_dir = 1 if p.position.x < m1.position.x + 24.0 else 0
+		p.in_dir = 1 if p.position.x < n1.position.x + 24.0 else 0
 		await physics_frame
 	p.in_dir = 0
-	var ok: bool = p.is_on_floor() and absf(p.position.y - 21 * T) < 2.0
-	await _wait_phase(m1, 0.93, true)
-	var at_n1 := func() -> bool: return p.position.x > n1.position.x and p.position.x < n1.position.x + 48.0
-	var at_h := func() -> bool: return p.position.x > 128 * T - 6.0 and absf(p.position.y - 19 * T) < 1.0
-	var on_n1: bool = await _jump_to(p, at_n1)
-	var on_h: bool = await _jump_to(p, at_h)
-	_check(ok and on_n1 and on_h, "moving platforms: M1 -> N1 -> ledge H with plain jumps")
+	await _frames(4)
+	var boarded: bool = p.is_on_floor() and p.position.x > 65 * T
+	await _wait_phase(n1, 0.9, true)
+	var on_t2: bool = await _hop(p, 72 * T + 8.0, 8 * T)
+	_check(boarded and on_t2, "bobbing n1 lifts IX to lift B, which carries it onto tower T2")
+	var on_deck: bool = await _hop(p, 75 * T + 8.0, 8 * T)
+	on_deck = on_deck and await _hop(p, 82 * T + 8.0, 12 * T)
+	_check(on_deck and p.is_alive(), "T2's arm and a jump down reach the hull deck")
 	await _free(lv)
 
 
-## The relay lift hangs out of reach of a plain jump; Aero LEG flight reaches it.
+## The FRAGMENT chimney hangs out of reach of a plain jump; Boost flight reaches it once the
+## hatch is open (after this stage's boss, `; @alt`).
 func test_relay_needs_flight() -> void:
+	var under := Vector2(173 * T, 41 * T)
 	var lv = _level()
-	var under := Vector2(152 * T, 29 * T)
 	var p = await _put(lv, under)
 	var touched := false
 	var rise := 0.0
@@ -209,74 +158,72 @@ func test_relay_needs_flight() -> void:
 		rise = maxf(rise, under.y - p.position.y)
 		if lv.zone_at(p.position + Vector2(0, -13)) == "lift":
 			touched = true
-	_check(not touched and rise > 55.0, "neutral jump (%.0f px) cannot reach the relay lift" % rise)
+	_check(not touched and rise > 55.0, "neutral jump (%.0f px) cannot reach the chimney's updraft" % rise)
 	await _free(lv)
-	# The relay hatches only open once this stage's boss is beaten (GDD §5-4, `; @alt`).
 	lv = _level(true)
 	p = await _put(lv, under)
 	p.apply_armor("boost")
 	p.set_core(100.0)
 	p.in_jump = true
-	await _frames(20)
+	await _frames(18)
 	p.in_jump = false
 	await _frames(2)
 	p.in_jump = true
 	var up := false
-	for i in 200:
+	for i in 240:
 		await physics_frame
-		if p.position.y < 12 * T:
+		if p.position.y < 17 * T:
 			up = true
 			break
 	p.in_jump = false
-	_check(up, "Aero LEG flight reaches the relay lift and rides it to the upper relay")
-	p.in_dir = 1
+	_check(up, "Boost flight reaches the chimney's updraft and rides it into the relay")
+	p.in_dir = -1
 	var landed := false
-	for i in 90:
+	for i in 120:
 		await physics_frame
-		if p.is_on_floor() and absf(p.position.y - 12 * T) < 1.0:
+		if p.is_on_floor() and absf(p.position.y - 20 * T) < 1.0:
 			landed = true
 			break
 	p.in_dir = 0
-	_check(landed, "upper relay floor is walkable next to the lift")
+	_check(landed, "the relay floor is walkable beside the chimney")
 	await _free(lv)
 
 
-## Upper relay: float over the spike strip into the hidden room (its trigger
-## fires), then walk back through the lift column and drop into the hangar.
-## The hangar leads on into the main boss room. Loaded in the after-boss layout: the
-## return-drop hatch is sealed until then (as is the hidden room, which needs bosses:6).
+## Relay (after layout): float over the spike strip into the hidden room (its trigger fires),
+## then the crumble at the relay's west end drops down the return chute into the hangar,
+## and the hangar leads on into the main boss room.
 func test_relay_and_boss_doors() -> void:
 	var lv = _level(true)
 	var kinds := []
 	lv.boss_triggered.connect(func(kind: String) -> void: kinds.append(kind))
-	var p = await _put(lv, Vector2(154 * T + 8.0, 12 * T))
-	var ok: bool = await _hop(p, 161.5 * T, 12 * T)
+	var p = await _put(lv, Vector2(175 * T + 8.0, 20 * T))
+	var ok: bool = await _hop(p, 183 * T, 20 * T)
 	for i in 120:
 		p.in_dir = 1
 		await physics_frame
-		if p.position.x > 168 * T:
+		if kinds.has("hidden"):
 			break
 	p.in_dir = 0
 	await _frames(3)
-	_check(ok and kinds == ["hidden"], "upper relay: low-g float over the spikes, hidden room trigger fires")
-	p.position = Vector2(161.5 * T, 12 * T - 1.0)
+	_check(ok and kinds == ["hidden"], "relay: low-g float over the spikes, hidden room trigger fires")
+	p.position = Vector2(166 * T + 8.0, 20 * T - 1.0)
+	p.velocity = Vector2.ZERO
 	await _frames(4)
-	ok = await _hop(p, 154 * T + 8.0, 12 * T)
 	var down := false
-	for i in 400:
-		p.in_dir = -1 if p.position.x > 146 * T else 0
+	for i in 500:
+		p.in_dir = -1 if p.position.x > 163 * T + 8.0 else 0
 		await physics_frame
-		if p.is_on_floor() and absf(p.position.y - 29 * T) < 1.0:
+		if p.is_on_floor() and p.position.y > 38 * T:
 			down = true
 			break
 	p.in_dir = 0
-	_check(ok and down and p.position.x > 135 * T, "return shaft drops back into the hangar")
-	p.position = Vector2(159 * T + 8.0, 29 * T - 1.0)
+	_check(down and p.position.x < 165 * T, "the relay's crumble drops down the return chute into the hangar")
+	p.position = Vector2(178 * T + 8.0, 41 * T - 1.0)
 	await _frames(4)
-	for i in 120:
+	for i in 160:
 		p.in_dir = 1
 		await physics_frame
-		if p.position.x > 167 * T:
+		if kinds.has("main"):
 			break
 	p.in_dir = 0
 	await _frames(3)
@@ -358,6 +305,12 @@ func test_weakness_and_death() -> void:
 
 ## after = true: every `; @alt` / `; @change` requirement met (boss already beaten).
 func _level(after := false):
+	# Tests never write the save; switch memory (airlock k, stern hatch s) starts closed.
+	var g = root.get_node_or_null("Game")
+	if g != null:
+		g.save_enabled = false
+		g._sortie_groups = {}
+		g.data.erase("shortcuts")
 	var lv = Level.new()
 	lv.stage_id = "gravity_albatross"
 	if after:
@@ -409,23 +362,6 @@ func _hop(p, x: float, y: float) -> bool:
 	return false
 
 
-## Full jump to the right; true once on the floor where `landed` holds.
-func _jump_to(p, landed: Callable) -> bool:
-	p.in_jump = false
-	await physics_frame
-	p.in_jump = true
-	p.in_dir = 1
-	var ok := false
-	for i in 90:
-		await physics_frame
-		if i > 4 and p.is_on_floor():
-			ok = landed.call()
-			break
-	p.in_jump = false
-	p.in_dir = 0
-	return ok
-
-
 func _mover(lv, cx: int, cy: int):
 	for c in lv.entities():
 		if c is AnimatableBody2D and c.rect.position == Vector2(cx * T, cy * T):
@@ -444,15 +380,6 @@ func _wait_phase(mover, value: float, above: bool) -> void:
 		var ph := _phase(mover)
 		if (above and ph > value) or (not above and ph < value):
 			return
-
-
-## Top edge (world y) of the lift column under world x.
-func _lift_top(lv, x: float) -> float:
-	var cx := floori(x / T)
-	for y in lv.height:
-		if lv.cell(cx, y) == "|":
-			return y * T
-	return 0.0
 
 
 func _frames(n: int) -> void:
