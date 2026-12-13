@@ -20,7 +20,14 @@ extends RefCounted
 const Figure = preload("res://tools/sprites/figures/figure.gd")
 const FaceKit = preload("res://tools/sprites/figures/face_kit.gd")
 
+## Texels per design unit at SCALE 1, and how much larger than its drawing units the
+## figure stands in the world: the old sheets' ECLIPSE (about 36 units to the helmet
+## top, 42 to the crest tip, IX 41 / 44) is drawn here in drawing units 1 / SCALE of a
+## world unit, rendered at UNIT * SCALE texels per design unit and written out at
+## density DENSITY (texels per world unit).
 const UNIT := 4.0
+const SCALE := 1.06
+const DENSITY := 8.0
 const CANVAS := Vector2(84, 96)
 const FEET := Vector2(40, 92)
 
@@ -54,7 +61,7 @@ const SKIN := ["2a1c30", "8e7a98", "c4b6cc", "e8def0"]
 ## The face (FaceKit): where its origin (bridge of the nose at eye height) sits from
 ## head_at, and its size.
 const FACE_AT := Vector2(0.4, -6.6)
-const FACE_SCALE := 1.15
+const FACE_SCALE := 1.22
 
 ## Variant being drawn.
 static var _v := "eclipse"
@@ -73,14 +80,14 @@ static func W(x: float, y: float) -> Vector2:
 
 
 static func _build_one(name: String) -> void:
-	var f := Figure.new(CANVAS.x, CANVAS.y, FEET.y, UNIT)
+	var f := Figure.new(CANVAS.x, CANVAS.y, FEET.y, UNIT * SCALE)
 	f.outline = Color(LINE)
 	f.joints = {
 		"pelvis": W(0.2, -16.5), "neck": W(0.3, -25.0), "head": W(0.5, -29.2),
 		"n_shoulder": W(-2.4, -22.4), "n_elbow": W(-3.1, -17.5), "n_hand": W(-3.3, -13.0),
 		"f_shoulder": W(2.8, -22.2), "f_elbow": W(3.6, -17.5), "f_hand": W(4.2, -13.2),
-		"n_hip": W(-1.0, -16.0), "n_knee": W(-2.0, -10.7), "n_ankle": W(-2.7, -5.2),
-		"f_hip": W(1.4, -16.0), "f_knee": W(2.4, -10.7), "f_ankle": W(3.1, -5.2),
+		"n_hip": W(-1.0, -16.0), "n_knee": W(-1.5, -10.7), "n_ankle": W(-1.8, -5.2),
+		"f_hip": W(1.4, -16.0), "f_knee": W(1.9, -10.7), "f_ankle": W(2.3, -5.2),
 	}
 	f.head_at = W(0.4, -25.4)
 	f.accessories = {
@@ -97,6 +104,14 @@ static func _build_one(name: String) -> void:
 	_arm(f, "n")
 	_cannon(f)
 	f.save(name, LAYERS, LAYER_PARTS)
+	# figure.gd writes UNIT * SCALE * 2 texels per world unit: the figure is SCALE times
+	# its drawing units in the world.
+	var path := ProjectSettings.globalize_path("res://tools/sprites/art/%s.json" % name)
+	var data: Dictionary = JSON.parse_string(FileAccess.get_file_as_string(path))
+	data["density"] = DENSITY
+	var out := FileAccess.open(path, FileAccess.WRITE)
+	out.store_string(JSON.stringify(data, " "))
+	out.close()
 
 
 static func _trim() -> Array:
@@ -156,17 +171,18 @@ static func _arm(f, side: String) -> void:
 		f.poly([o + Vector2(2.0, -4.4), o + Vector2(4.0, -8.6), o + Vector2(4.6, -3.0)], armor)
 		f.poly([o + Vector2(-2.5, 2.0), o + Vector2(4.6, 2.0), o + Vector2(4.4, 3.8), o + Vector2(-2.5, 3.8)], trim)
 	else:
-		f.poly([o + Vector2(-7.5, -2.0), o + Vector2(-4.0, -5.6), o + Vector2(2.0, -6.2), o + Vector2(6.0, -2.6),
-				o + Vector2(6.0, 2.6), o + Vector2(0.5, 5.4), o + Vector2(-6.5, 3.8)], armor)
-		# The spike, back and up past the vane.
-		f.poly([o + Vector2(-5.0, -4.4), o + Vector2(-12.6, -8.2), o + Vector2(-7.4, -1.4)], armor, {"shade": 0.6})
-		f.poly([o + Vector2(-3.6, -4.4), o + Vector2(1.6, -5.2), o + Vector2(4.4, -2.6), o + Vector2(-1.4, -1.4)],
-				R.call(PLATE), {"line": false, "bevel": 0.5})
-		f.stroke([o + Vector2(-6.0, 0.2), o + Vector2(-0.4, 1.6), o + Vector2(5.0, -0.6)], 0.35, ARMOR[0])
-		f.poly([o + Vector2(-6.5, 2.6), o + Vector2(0.5, 4.2), o + Vector2(6.0, 1.4), o + Vector2(6.0, 2.8),
-				o + Vector2(0.5, 5.8), o + Vector2(-6.6, 4.2)], trim, {"bevel": 0.5})
-		f.stroke([o + Vector2(-6.0, 3.2), o + Vector2(0.5, 4.8), o + Vector2(5.4, 2.1)], 0.3, TRIM[_v][4],
-				{"alpha": 0.8})
+		# Smaller than the far one's reach so the chest and its core stay in view: the
+		# guard sits back on the shoulder, the spike swept back and up past the vane.
+		var q := func(x: float, y: float) -> Vector2: return o + Vector2(x * 0.8 - 1.0, y * 0.8 - 0.4)
+		f.poly([q.call(-7.5, -2.0), q.call(-4.0, -5.6), q.call(2.0, -6.2), q.call(6.0, -2.6), q.call(6.0, 2.6),
+				q.call(0.5, 5.4), q.call(-6.5, 3.8)], armor)
+		f.poly([q.call(-5.0, -4.4), q.call(-13.6, -9.0), q.call(-7.4, -1.4)], armor, {"shade": 0.6})
+		f.poly([q.call(-3.6, -4.4), q.call(1.6, -5.2), q.call(4.4, -2.6), q.call(-1.4, -1.4)], R.call(PLATE),
+				{"line": false, "bevel": 0.5})
+		f.stroke([q.call(-6.0, 0.2), q.call(-0.4, 1.6), q.call(5.0, -0.6)], 0.35, ARMOR[0])
+		f.poly([q.call(-6.5, 2.6), q.call(0.5, 4.2), q.call(6.0, 1.4), q.call(6.0, 2.8), q.call(0.5, 5.8),
+				q.call(-6.6, 4.2)], trim, {"bevel": 0.5})
+		f.stroke([q.call(-6.0, 3.2), q.call(0.5, 4.8), q.call(5.4, 2.1)], 0.3, TRIM[_v][4], {"alpha": 0.8})
 
 
 static func _leg(f, side: String) -> void:
@@ -198,9 +214,9 @@ static func _leg(f, side: String) -> void:
 	f.limb(knee + d * 4.0 + bn * 1.6, ankle - d * 2.6 + bn * 1.8, 2.6, 2.2, plate,
 			{"line": false, "spec": false, "shade": 2.0, "bevel": 0.5})
 	# Knee guard with a short forward spike.
-	f.poly([knee + Vector2(-3.6, -3.2), knee + Vector2(1.6, -4.6), knee + Vector2(7.6, -1.6),
-			knee + Vector2(3.2, 2.2), knee + Vector2(-3.4, 2.8)], armor)
-	f.poly([knee + Vector2(-1.0, -3.4), knee + Vector2(1.8, -3.9), knee + Vector2(4.6, -1.8), knee + Vector2(1.0, -0.8)],
+	f.poly([knee + Vector2(-3.2, -2.8), knee + Vector2(1.4, -4.0), knee + Vector2(5.8, -1.4),
+			knee + Vector2(2.8, 2.0), knee + Vector2(-3.0, 2.4)], armor)
+	f.poly([knee + Vector2(-0.8, -3.0), knee + Vector2(1.6, -3.4), knee + Vector2(3.8, -1.6), knee + Vector2(0.9, -0.8)],
 			plate, {"line": false, "bevel": 0.45})
 	# Boot: crimson cuff, a big angular foot to a pointed toe, a crimson instep
 	# stripe, a dark sole and a heel spur.
@@ -273,35 +289,42 @@ static func _head(f) -> void:
 	var o: Vector2 = f.head_at + FACE_AT
 	var at := func(pts: Array) -> Array: return Figure.rel(o, pts)
 	var trim: Array = _trim()
-	# Crescent crest behind the helmet: a short horn up over the brow and a long one
-	# swept back, the two tips of one crescent.
-	f.poly(at.call([[4.2, -8.6], [6.4, -15.6], [2.0, -11.6], [-2.4, -10.8], [-7.6, -12.2], [-13.4, -16.0],
-			[-20.0, -18.4], [-14.0, -12.6], [-7.4, -8.6], [-1.6, -8.0]]), trim, {"shade": 0.35})
-	f.stroke(at.call([[5.4, -13.4], [1.6, -10.6], [-3.0, -10.0], [-8.0, -11.0], [-15.6, -15.8]]), [0.2, 0.35, 0.35,
-			0.3, 0.15], TRIM[_v][4], {"alpha": 0.7})
-	# Helmet shell: angular plates, no dome; a darker nape under a seam.
-	f.poly(at.call([[5.6, -3.8], [6.2, -6.4], [4.4, -9.4], [-0.8, -10.8], [-7.0, -10.2], [-11.6, -7.2],
-			[-13.4, -2.4], [-12.4, 2.6], [-9.8, 5.4], [-4.6, 5.0], [0.0, 0.0]]), R.call(ARMOR), {"shade": 0.3})
-	f.shade(at.call([[-7.6, -5.6], [-10.8, -4.2], [-13.8, -2.2], [-12.8, 2.8], [-10.0, 5.8], [-6.0, 5.6]]), ARMOR[1])
-	f.stroke(at.call([[-7.6, -5.6], [-10.8, -4.2], [-13.2, -2.4]]), 0.4, ARMOR[0])
-	f.shade(at.call([[-3.2, -9.6], [-8.4, -8.6], [-11.2, -6.2], [-7.8, -7.4]]), ARMOR[4], {"alpha": 0.7})
-	f.stroke(at.call([[-4.2, -10.4], [-6.2, -5.8]]), 0.35, ARMOR[0], {"alpha": 0.85})
+	# Crescent crest on the helmet: one thick crimson crescent lying on its back, a
+	# short tip rising over the brow and a long one swept back; its lower half is hidden
+	# in the shell drawn over it.
+	f.poly(at.call([[8.2, -20.0], [5.0, -16.6], [1.0, -15.8], [-4.0, -16.0], [-9.0, -17.4], [-14.0, -20.2],
+			[-21.6, -24.6], [-17.4, -17.6], [-14.2, -12.6], [-8.0, -9.2], [0.0, -9.0], [5.6, -10.6], [8.8, -14.6]]),
+			trim, {"shade": 0.35})
+	f.stroke(at.call([[7.2, -18.0], [4.4, -15.8], [0.6, -15.0], [-4.2, -15.2], [-9.2, -16.6], [-17.0, -21.6]]),
+			[0.2, 0.35, 0.4, 0.4, 0.3, 0.15], TRIM[_v][4], {"alpha": 0.7})
+	f.stroke(at.call([[-19.6, -21.8], [-16.4, -17.2], [-14.2, -14.0]]), [0.15, 0.35, 0.35], TRIM[_v][1], {"alpha": 0.9})
+	# Helmet shell: tall and angular like the old sheets' block helmet, flat facets and
+	# no dome; a darker nape under a seam, a lit top facet.
+	f.poly(at.call([[5.6, -3.8], [6.6, -7.0], [5.4, -10.8], [1.2, -12.8], [-5.0, -12.8], [-10.4, -10.6],
+			[-13.6, -6.2], [-13.8, -1.2], [-12.2, 3.0], [-9.6, 5.6], [-4.6, 5.0], [0.0, 0.0]]), R.call(ARMOR),
+			{"shade": 0.3})
+	f.shade(at.call([[-7.8, -5.8], [-11.0, -4.6], [-14.2, -2.4], [-13.2, 3.0], [-10.0, 6.0], [-6.0, 5.6]]), ARMOR[1])
+	f.stroke(at.call([[-7.8, -5.8], [-11.0, -4.6], [-13.6, -2.6]]), 0.4, ARMOR[0])
+	f.shade(at.call([[0.6, -12.4], [-5.0, -12.4], [-10.0, -10.4], [-6.4, -10.2], [-1.0, -11.0]]), ARMOR[4],
+			{"alpha": 0.75})
+	f.stroke(at.call([[-5.6, -12.6], [-7.6, -6.2]]), 0.35, ARMOR[0], {"alpha": 0.85})
+	f.stroke(at.call([[-10.2, -10.4], [-9.4, -6.0]]), 0.3, ARMOR[0], {"alpha": 0.7})
 	# Face in the opening under the V brow; the brow's shadow over the eyes.
 	FaceKit.draw(f.r, o, {
-		"scale": FACE_SCALE, "skin": SKIN, "iris": [GLOW[_v][0], GLOW[_v][1], GLOW[_v][3]],
-		"white": ["e8e0f0", "9a8eae"], "lash": "0c0814", "scowl": 1.5, "lid": 1.35, "eye_h": 0.8,
+		"scale": FACE_SCALE, "skin": SKIN, "iris": [GLOW[_v][0], GLOW[_v][2], GLOW[_v][3]],
+		"white": ["e4dcf0", "8e82a6"], "lash": "0c0814", "scowl": 1.6, "lid": 1.3, "eye_h": 0.92,
 		"look": Vector2(0.25, 0.0), "mouth": -0.2,
-		"window": Figure._pv(at.call([[-9, -5.0], [1.0, -3.2], [7, -4.8], [9, 9], [-9, 9]])),
-		"shadow": Figure._pv(at.call([[-9, -9], [9, -9], [9, -3.0], [5.8, -3.0], [1.0, -0.4], [-3.0, -1.9],
-				[-7.6, -3.4], [-9, -3.4]])),
+		"window": Figure._pv(at.call([[-9, -6.4], [1.0, -3.4], [7, -6.0], [9, 9], [-9, 9]])),
+		"shadow": Figure._pv(at.call([[-9, -9], [9, -9], [9, -3.6], [5.8, -3.6], [1.0, -1.0], [-3.0, -2.6],
+				[-7.6, -4.0], [-9, -4.0]])),
 	})
 	# Faceplate over the mouth and jaw: the masked half of the face, two vent slits and
 	# a crimson line along its top edge.
-	f.poly(at.call([[-5.6, 1.2], [-1.2, 1.6], [1.2, 2.6], [4.3, 1.2], [4.4, 3.2], [3.0, 5.0], [1.8, 6.4],
-			[-1.8, 6.0], [-5.4, 3.4]]), R.call(MASK), {"shade": 0.4, "bevel": 0.6})
-	f.stroke(at.call([[-5.2, 1.5], [-1.2, 1.9], [1.2, 2.9], [4.1, 1.5]]), 0.3, TRIM[_v][2])
-	f.stroke(at.call([[1.4, 3.9], [3.4, 3.3]]), 0.35, MASK[0])
-	f.stroke(at.call([[1.0, 4.9], [2.8, 4.4]]), 0.35, MASK[0])
+	f.poly(at.call([[-5.8, 2.2], [-1.2, 2.6], [1.4, 3.4], [4.6, 2.0], [4.6, 3.8], [3.2, 5.6], [1.8, 7.0],
+			[-1.8, 6.6], [-5.6, 4.2]]), R.call(MASK), {"shade": 0.4, "bevel": 0.6})
+	f.stroke(at.call([[-5.4, 2.5], [-1.2, 2.9], [1.4, 3.7], [4.4, 2.3]]), 0.3, TRIM[_v][2])
+	f.stroke(at.call([[1.6, 4.6], [3.6, 4.0]]), 0.35, MASK[0])
+	f.stroke(at.call([[1.2, 5.6], [3.0, 5.1]]), 0.35, MASK[0])
 	# Angular cheek guard with the hex ear disc and its glowing pin.
 	f.poly(at.call([[-6.8, -4.6], [-5.6, 0.6], [-5.0, 4.2], [-7.4, 5.2], [-10.8, 4.4], [-12.0, 1.0], [-10.8, -3.4]]),
 			R.call(ARMOR), {"shade": 0.5})
@@ -310,17 +333,19 @@ static func _head(f) -> void:
 	f.dot(o + Vector2(-8.7, 0.45), GLOW[_v][0], 0.75)
 	f.dot(o + Vector2(-8.7, 0.45), GLOW[_v][2], 0.5)
 	f.dot(o + Vector2(-8.9, 0.2), "ffffff", 0.18)
-	# Forehead plate, then the crimson V brow over the eyes, sharp at the nose, the
-	# small eclipsed gem at its point.
-	f.poly(at.call([[-7.8, -6.4], [1.0, -3.4], [6.2, -6.2], [4.4, -9.0], [-1.0, -9.8], [-6.8, -9.0]]),
-			R.call(PLATE), {"shade": 0.6, "bevel": 0.6})
-	f.stroke(at.call([[-6.2, -7.6], [1.0, -5.0], [4.8, -7.0]]), 0.3, PLATE[1], {"alpha": 0.8})
-	f.poly(at.call([[-7.8, -4.6], [-3.0, -3.0], [1.0, -1.3], [3.8, -2.7], [6.0, -3.9], [6.4, -6.0], [1.0, -3.4],
-			[-7.9, -6.4]]), trim, {"line_w": 0.45, "bevel": 0.5})
-	f.stroke(at.call([[-7.2, -5.9], [1.0, -2.9], [5.8, -5.5]]), 0.3, TRIM[_v][4], {"alpha": 0.7})
-	var gem := o + Vector2(1.0, -2.7)
-	f.ellipse(gem, 1.05, 1.05, 0.0, R.call(RING[_v]), {"bevel": 0.3, "line_w": 0.3, "spec": false})
-	f.ellipse(gem + Vector2(0.3, -0.2), 0.62, 0.62, 0.0, R.call(DARK), {"line": false, "bevel": 0.2, "spec": false})
+	# Forehead plate with a centre ridge up to the crest, then the crimson V brow over
+	# the eyes, sharp at the nose, the small eclipsed gem at its point.
+	f.poly(at.call([[-8.4, -8.0], [1.0, -4.4], [6.9, -7.6], [5.2, -10.4], [0.8, -12.2], [-6.6, -10.8]]),
+			R.call(ARMOR), {"shade": 0.45, "bevel": 0.6})
+	f.shade(at.call([[0.9, -12.0], [1.7, -11.7], [1.5, -4.4], [0.8, -4.6]]), ARMOR[4], {"alpha": 0.8})
+	f.stroke(at.call([[0.7, -11.8], [0.5, -4.8]]), 0.3, ARMOR[0], {"alpha": 0.8})
+	f.shade(at.call([[-6.2, -10.4], [0.4, -11.8], [0.4, -5.0], [-6.8, -8.2]]), ARMOR[3], {"alpha": 0.5})
+	f.poly(at.call([[-8.2, -6.0], [-3.4, -3.8], [1.0, -1.7], [3.9, -3.4], [6.6, -5.2], [7.1, -7.8], [1.0, -4.3],
+			[-8.6, -8.4]]), trim, {"line_w": 0.45, "bevel": 0.5})
+	f.stroke(at.call([[-7.8, -7.8], [1.0, -3.7], [6.4, -7.3]]), 0.3, TRIM[_v][4], {"alpha": 0.7})
+	var gem := o + Vector2(1.0, -3.2)
+	f.ellipse(gem, 1.1, 1.1, 0.0, R.call(RING[_v]), {"bevel": 0.3, "line_w": 0.3, "spec": false})
+	f.ellipse(gem + Vector2(0.3, -0.2), 0.66, 0.66, 0.0, R.call(DARK), {"line": false, "bevel": 0.2, "spec": false})
 
 
 ## The buster (aiming): a long angular cannon that replaces the forearm, pointing

@@ -9,8 +9,9 @@ extends "res://tools/sprites/cutout_model.gd"
 ## The old 1x frame-sheet model (eclipse_model.gd) stays for the frame-sheet bake.
 
 const EclipseFigure = preload("res://tools/sprites/figures/eclipse_figure.gd")
-## Design units of the figure per world unit (figure.gd).
-const DESIGN_PER_WORLD := 2.0
+## Design units of the figure per world unit: figure.gd's 2, the figure standing
+## EclipseFigure.SCALE times larger in the world.
+const DESIGN_PER_WORLD := 2.0 / EclipseFigure.SCALE
 
 ## Pose space of rig.gd / anims.gd per world unit (bone lengths come from the drawing).
 ## stance 1: the strides of the 1x boss (the heroes' 2 is for their longer legs).

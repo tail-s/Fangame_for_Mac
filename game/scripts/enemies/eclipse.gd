@@ -583,29 +583,33 @@ func _weapon_color(id: String) -> Color:
 #
 # The body is ECLIPSE's part rig (art/characters/eclipse/rig.json, written by
 # tools/export_rigs.gd from tools/sprites/figures/eclipse_figure.gd), posed here like
-# the heroes' rigs: one Sprite2D per part in a CanvasGroup (_body) flipped for the
-# facing and scaled to 1 / density, so the figure is composed first and then tinted
-# (hit flash) and faded as one image. The group's shader puts every solid texel at
-# SPRITE_ALPHA: the enemy layer's pixel_shade leaves the pre-shaded art alone (no
-# second outline where parts overlap). Afterimages are more groups behind it
-# (_ghosts), flat-tinted; the muzzle flash, the charge and the learning barrier are
-# drawn in front of it (_front). The corona and the telegraphs stay behind, in this
-# node's own _draw.
+# the heroes' rigs (scripts/player/sprite_visual.gd): one Sprite2D per part, placed
+# from the frame's table, the near arm swapped for the buster arm while it aims.
+# The parts are composed off screen first, in a SubViewport at the window's own
+# device pixels per unit (a Layer), and that one picture is drawn here 1:1: tinted
+# for the hit flash, faded for the intro and death blink, and every solid texel put
+# at SPRITE_ALPHA so the Actors group's pixel_shade leaves the pre-shaded art alone
+# (overlapping parts would add up past it, soft edges would get a second outline).
+# A CanvasGroup cannot do it here: inside the Actors CanvasGroup a nested group draws
+# a blank rectangle in the Compatibility renderer. Afterimages are more layers behind
+# the body (_ghosts); the muzzle flash, the charge and the learning barrier are drawn
+# in front of it (_front). The corona and the telegraphs stay behind, in this node's
+# own _draw.
 
-## Shader of the body and afterimage groups: tint (hit flash / afterimage colour),
+## Shader of the body and afterimage pictures: tint (hit flash / afterimage colour),
 ## fade, and the pre-shaded alpha for solid texels (soft edges and faded bodies stay
-## translucent, which pixel_shade passes through as they are).
+## translucent, which pixel_shade passes through as they are). The viewport texture
+## holds premultiplied colour.
 const BODY_SHADER := """shader_type canvas_item;
 render_mode unshaded;
 
-uniform sampler2D screen_texture : hint_screen_texture, repeat_disable, filter_nearest;
 uniform vec4 tint : source_color = vec4(1.0);
 uniform float amount : hint_range(0.0, 1.0) = 0.0;
 uniform float fade : hint_range(0.0, 1.0) = 1.0;
 uniform float solid_alpha = 0.98;
 
 void fragment() {
-	vec4 c = textureLod(screen_texture, SCREEN_UV, 0.0);
+	vec4 c = texture(TEXTURE, UV);
 	if (c.a > 0.0001) {
 		c.rgb /= c.a;
 	}
@@ -618,46 +622,214 @@ void fragment() {
 }
 """
 const GHOSTS := 5
+## The off-screen canvas of a layer in world units, and the feet in it: room for every
+## pose the fight plays, the buster arm held out and the crest.
+const VIEW_UNITS := Vector2(76, 62)
+const VIEW_FEET := Vector2(36, 56)
 
-static var _body_shader: Shader
 
-var _body: CanvasGroup
-var _ghosts: Array[CanvasGroup] = []
+## One composed picture of the rig: the parts in `holder` inside `vp` (feet at
+## `feet_px`, scaled from art texels to device pixels), shown by `pic` in the boss.
+class Layer extends RefCounted:
+	var vp: SubViewport
+	var holder: Node2D
+	var pic: Sprite2D
+	var mat: ShaderMaterial
+	## Part sprites in rig.json order (the holder's child order is the draw order).
+	var parts: Array[Sprite2D] = []
+	var variant := ""
+	var aim := false
+	var feet_px := Vector2.ZERO
+	var scale := Vector2.ONE
+
+	func show(on: bool) -> void:
+		pic.visible = on
+		vp.render_target_update_mode = SubViewport.UPDATE_ALWAYS if on else SubViewport.UPDATE_DISABLED
+
+	func shade(tint: Color, amount: float, fade: float) -> void:
+		mat.set_shader_parameter("tint", tint)
+		mat.set_shader_parameter("amount", amount)
+		mat.set_shader_parameter("fade", clampf(fade, 0.0, 1.0))
+
+
+## Not static: a static Shader outlives the scripts at exit and leaks them.
+var _body_shader: Shader
+## _arm_pose() per "variant/frame".
+var _arm_cache := {}
+
+var _body: Layer
+var _ghosts: Array[Layer] = []
 var _front: Node2D
 ## Opacity of this frame's body (intro, death blink), for the effects drawn in front.
 var _alpha := 1.0
+## Device pixels per world unit the layers are sized for (x, y).
+var _view_ppu := Vector2.ZERO
 
 
-## The rig groups (body, afterimages) and the front layer. Called from _boss_ready.
+## The rig layers (afterimages, body) and the front layer. Called from _boss_ready.
 func _build_visual() -> void:
-	if _body_shader == null:
-		_body_shader = Shader.new()
-		_body_shader.code = BODY_SHADER
+	_body_shader = Shader.new()
+	_body_shader.code = BODY_SHADER
 	for i in GHOSTS:
-		var g := _group()
-		g.visible = false
+		var g := _layer()
+		g.show(false)
 		_ghosts.append(g)
-	_body = _group()
+	_body = _layer()
 	_front = Node2D.new()
 	_front.draw.connect(_draw_front)
 	add_child(_front)
+	_fit_views()
 
 
-func _group() -> CanvasGroup:
-	var g := CanvasGroup.new()
-	var mat := ShaderMaterial.new()
-	mat.shader = _body_shader
-	mat.set_shader_parameter("solid_alpha", SPRITE_ALPHA)
-	g.material = mat
-	g.set_meta("variant", "")
-	g.set_meta("aim", false)
-	add_child(g)
+func _layer() -> Layer:
+	var g := Layer.new()
+	g.vp = SubViewport.new()
+	g.vp.transparent_bg = true
+	g.vp.disable_3d = true
+	g.vp.canvas_item_default_texture_filter = Viewport.DEFAULT_CANVAS_ITEM_TEXTURE_FILTER_LINEAR
+	add_child(g.vp)
+	g.holder = Node2D.new()
+	# Posed per rendered frame: no blending between physics ticks.
+	g.holder.physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_OFF
+	g.vp.add_child(g.holder)
+	g.mat = ShaderMaterial.new()
+	g.mat.shader = _body_shader
+	g.mat.set_shader_parameter("solid_alpha", SPRITE_ALPHA)
+	g.pic = Sprite2D.new()
+	g.pic.centered = false
+	g.pic.texture = g.vp.get_texture()
+	g.pic.material = g.mat
+	g.pic.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR
+	add_child(g.pic)
 	return g
+
+
+## Sizes every layer's canvas for the window's device pixels per world unit, so the
+## picture lands 1:1 on the screen's pixels (the project snaps 2D transforms to
+## pixels); again whenever the window scale changes.
+func _fit_views() -> void:
+	var ppu := Vector2.ONE * 4.0
+	if is_inside_tree():
+		ppu = get_tree().root.get_stretch_transform().get_scale()
+	ppu = ppu.max(Vector2.ONE)
+	if ppu.is_equal_approx(_view_ppu):
+		return
+	_view_ppu = ppu
+	var size := Vector2i((VIEW_UNITS * ppu).ceil())
+	var feet := (VIEW_FEET * ppu).round()
+	for g in _ghosts + [_body]:
+		var l: Layer = g
+		l.vp.size = size
+		l.feet_px = feet
+		l.scale = ppu
+		l.holder.position = feet
+		l.pic.offset = -feet
+
+
+## Rig variant drawn: the limiter release runs trim, eyes and core hot.
+func _variant() -> String:
+	return "limit" if phase2 else "eclipse"
+
+
+## Poses layer `g` in frame `frame` at `off` (from the body centre) facing `f`, the
+## buster arm out if `aim`: the frame's part transforms, and with the arm out the near
+## arm swapped for the buster arm at the frame's shoulder (_arm_pose()).
+func _pose_layer(g: Layer, off: Vector2, f: float, frame: int, aim: bool) -> void:
+	var v := _variant()
+	var r: Dictionary = SpriteVisual.rig("eclipse").rigs[v]
+	var k := float(r.density)
+	if g.variant != v:
+		_fill_layer(g, v, r)
+	if g.aim != aim:
+		g.aim = aim
+		_order_layer(g, r)
+	g.pic.position = off + Vector2(0, H)
+	g.pic.scale = Vector2(f, 1.0) / g.scale
+	g.holder.scale = g.scale / k
+	var row: Array = r.frames[frame]
+	var arm: Dictionary = r.arm
+	var posed: Dictionary = _arm_pose(v, frame).parts
+	var keep: Array = arm.keep
+	var parts: Array = r.parts
+	for i in parts.size():
+		var d: Dictionary = parts[i]
+		var s: Sprite2D = g.parts[i]
+		var name := String(d.name)
+		var layer := String(d.layer)
+		if aim:
+			s.visible = posed.has(name) or (layer != "weapon" and (layer != "near_arm" or keep.has(name)))
+		else:
+			s.visible = layer != "weapon"
+		if not s.visible:
+			continue
+		if aim and posed.has(name):
+			var ap: Array = posed[name]
+			s.position = (ap[0] as Vector2) * k
+			s.rotation = float(ap[1])
+			s.scale = Vector2.ONE
+		else:
+			var e: Array = row[i]
+			s.position = Vector2(e[0], e[1]) * k
+			s.rotation = float(e[2])
+			s.scale = Vector2.ONE * float(e[3])
+
+
+## The layer's sprites for rig variant `v`: one per part, in rig.json order. Both
+## variants are the same drawing in other colours: a switch only swaps the atlas and
+## the rects.
+func _fill_layer(g: Layer, v: String, r: Dictionary) -> void:
+	g.variant = v
+	var tex := SpriteVisual.rig_atlas("eclipse", v)
+	var parts: Array = r.parts
+	while g.parts.size() < parts.size():
+		var s := Sprite2D.new()
+		s.centered = false
+		s.region_enabled = true
+		g.holder.add_child(s)
+		g.parts.append(s)
+	while g.parts.size() > parts.size():
+		g.parts.pop_back().queue_free()
+	for i in parts.size():
+		var d: Dictionary = parts[i]
+		var s: Sprite2D = g.parts[i]
+		s.texture = tex
+		s.region_rect = Rect2(d.rect[0], d.rect[1], d.rect[2], d.rect[3])
+		s.offset = -Vector2(d.pivot[0], d.pivot[1])
+	g.holder.texture_filter = SpriteVisual.texel_filter(float(r.density))
+	_order_layer(g, r)
+
+
+## Draw order: rig.json order, and with the buster arm out its parts in the arm's own
+## order in the slot of the first of them (the pauldron, kept, stays over them).
+func _order_layer(g: Layer, r: Dictionary) -> void:
+	var parts: Array = r.parts
+	var index := {}
+	for i in parts.size():
+		index[String(parts[i].name)] = i
+	var arm_idx := []
+	if g.aim:
+		for ap in r.arm.parts:
+			if index.has(String(ap.name)):
+				arm_idx.append(int(index[String(ap.name)]))
+	var slot := -1
+	for i in parts.size():
+		if arm_idx.has(i):
+			slot = i
+			break
+	var order := []
+	for i in parts.size():
+		if i == slot:
+			order.append_array(arm_idx)
+		if not arm_idx.has(i):
+			order.append(i)
+	for n in order.size():
+		g.holder.move_child(g.parts[order[n]], n)
 
 
 func _boss_draw(white: bool) -> void:
 	if _body == null:
 		return
+	_fit_views()
 	_pick_pose()
 	var alpha := 1.0
 	if state == S.INTRO:
@@ -691,18 +863,18 @@ func _boss_draw(white: bool) -> void:
 
 	# Afterimages: flat-tinted silhouettes of the frames it just passed through.
 	for i in _ghosts.size():
-		var g := _ghosts[i]
-		g.visible = i < _trail.size()
-		if not g.visible:
+		var g: Layer = _ghosts[i]
+		g.show(i < _trail.size())
+		if i >= _trail.size():
 			continue
 		var e: Array = _trail[i]
-		_pose_group(g, e[0] - position, e[1], e[2], e[3])
-		_shade_group(g, Color(C_VISOR if phase2 else C_TRIM), 1.0, (0.35 - i * 0.06) * alpha)
+		_pose_layer(g, e[0] - position, e[1], e[2], e[3])
+		g.shade(Color(C_VISOR if phase2 else C_TRIM), 1.0, (0.35 - i * 0.06) * alpha)
 
 	# The body; on hit-flash frames a white silhouette ("reduce flashes": dimmed by
-	# boss_base through self_modulate, which the groups do not inherit).
-	_pose_group(_body, Vector2.ZERO, _vf, _frame, _aim)
-	_shade_group(_body, Color.WHITE, 1.0 if white else 0.0, alpha * self_modulate.a)
+	# boss_base through self_modulate, which the layers do not inherit).
+	_pose_layer(_body, Vector2.ZERO, _vf, _frame, _aim)
+	_body.shade(Color.WHITE, 1.0 if white else 0.0, alpha * self_modulate.a)
 	_front.queue_redraw()
 
 
@@ -768,123 +940,53 @@ func _air_anim() -> String:
 	return "fall"
 
 
-## Rig variant drawn: the limiter release runs trim, eyes and core hot.
-func _variant() -> String:
-	return "limit" if phase2 else "eclipse"
-
-
-## Poses group `g` in frame `frame` at `off` (from the body centre) facing `f`, the
-## buster arm out if `aim`: the frame's part transforms, and with the arm out the near
-## arm swapped for the rig's buster arm at the frame's shoulder.
-func _pose_group(g: CanvasGroup, off: Vector2, f: float, frame: int, aim: bool) -> void:
-	var v := _variant()
+## The buster arm in frame `frame` of rig variant `v`: {parts: {name: [at, rot]} (world
+## units from the feet, facing right), tip: the muzzle}. The rig's arm (rig.json "arm":
+## the upper arm from the shoulder, the cannon from the elbow) is re-bent for each frame:
+## the upper arm swings and the cannon tilts about the frame's shoulder (two-bone solve)
+## until the muzzle is on the line the shots leave from (MUZZLE), the elbow on the side
+## the rig's arm bends to. The old sheets held one rigid arm, so its tip drifted off
+## that line by up to 4 units in the dash frames.
+func _arm_pose(v: String, frame: int) -> Dictionary:
+	var key := "%s/%d" % [v, frame]
+	if _arm_cache.has(key):
+		return _arm_cache[key]
 	var r: Dictionary = SpriteVisual.rig("eclipse").rigs[v]
-	var k := float(r.density)
-	if String(g.get_meta("variant")) != v:
-		_fill_group(g, v, r)
-	if bool(g.get_meta("aim")) != aim:
-		g.set_meta("aim", aim)
-		_order_group(g, r, aim)
-	g.position = off + Vector2(0, H)
-	g.scale = Vector2(f, 1.0) / k
-	var row: Array = r.frames[frame]
-	var sh: Array = r.shoulder[frame]
 	var arm: Dictionary = r.arm
-	var posed := {}
+	var sh := Vector2(r.shoulder[frame][0], r.shoulder[frame][1])
+	var upper := {}
+	var cannon := {}
 	for ap in arm.parts:
-		posed[String(ap.name)] = ap
-	var parts: Array = r.parts
-	for i in parts.size():
-		var d: Dictionary = parts[i]
-		var s: Sprite2D = g.get_meta("parts")[i]
-		var name := String(d.name)
-		var weapon := String(d.layer) == "weapon"
-		s.visible = (aim or not weapon) and not (aim and String(d.layer) == "near_arm" and not posed.has(name)
-				and not (arm.keep as Array).has(name))
-		if not s.visible:
-			continue
-		if aim and posed.has(name):
-			var ap: Dictionary = posed[name]
-			s.position = Vector2(float(sh[0]) + float(ap.x), float(sh[1]) + float(ap.y)) * k
-			s.rotation = float(ap.rot)
-			s.scale = Vector2.ONE
+		if String(ap.name) == "cannon":
+			cannon = ap
 		else:
-			var e: Array = row[i]
-			s.position = Vector2(e[0], e[1]) * k
-			s.rotation = float(e[2])
-			s.scale = Vector2.ONE * float(e[3])
+			upper = ap
+	var el0 := Vector2(cannon.x, cannon.y)
+	var gun := (Vector2(arm.tip[0], arm.tip[1]) - el0).rotated(-float(cannon.rot))
+	var u := el0.length()
+	var c := gun.length()
+	var target := MUZZLE + Vector2(0.0, -H) - sh
+	var d := clampf(target.length(), absf(c - u) + 0.01, c + u - 0.01)
+	var dir := target.normalized()
+	var bend := acos(clampf((u * u + d * d - c * c) / (2.0 * u * d), -1.0, 1.0))
+	var el := dir.rotated(bend) * u
+	var other := dir.rotated(-bend) * u
+	if other.distance_to(el0) < el.distance_to(el0):
+		el = other
+	var aim_at := dir * d
+	var rot := (aim_at - el).angle() - gun.angle()
+	var parts := {String(cannon.name): [sh + el, rot]}
+	if not upper.is_empty():
+		parts[String(upper.name)] = [sh + Vector2(upper.x, upper.y), float(upper.rot) + el.angle() - el0.angle()]
+	var out := {"parts": parts, "tip": sh + el + gun.rotated(rot)}
+	_arm_cache[key] = out
+	return out
 
 
-## The group's sprites for rig variant `v`: one per part, in rig.json order (the
-## sprite of part i is kept in the "parts" meta, since _order_group moves them). Both
-## variants are the same drawing in other colours: a switch only swaps the atlas and
-## the rects.
-func _fill_group(g: CanvasGroup, v: String, r: Dictionary) -> void:
-	g.set_meta("variant", v)
-	var tex := SpriteVisual.rig_atlas("eclipse", v)
-	var parts: Array = r.parts
-	var list: Array = g.get_meta("parts", [])
-	while list.size() < parts.size():
-		var s := Sprite2D.new()
-		s.centered = false
-		s.region_enabled = true
-		g.add_child(s)
-		list.append(s)
-	while list.size() > parts.size():
-		var extra: Sprite2D = list.pop_back()
-		extra.queue_free()
-	for i in parts.size():
-		var d: Dictionary = parts[i]
-		var s: Sprite2D = list[i]
-		s.texture = tex
-		s.region_rect = Rect2(d.rect[0], d.rect[1], d.rect[2], d.rect[3])
-		s.offset = -Vector2(d.pivot[0], d.pivot[1])
-	g.set_meta("parts", list)
-	g.texture_filter = SpriteVisual.texel_filter(float(r.density))
-	_order_group(g, r, bool(g.get_meta("aim")))
-
-
-## Draw order: rig.json order, and with the buster arm out its parts in the arm's own
-## order in the slot of the first of them (the pauldron, kept, stays over them).
-func _order_group(g: CanvasGroup, r: Dictionary, aim: bool) -> void:
-	if not g.has_meta("parts"):
-		return
-	var list: Array = g.get_meta("parts")
-	var parts: Array = r.parts
-	var index := {}
-	for i in parts.size():
-		index[String(parts[i].name)] = i
-	var arm_idx := []
-	if aim:
-		for ap in r.arm.parts:
-			if index.has(String(ap.name)):
-				arm_idx.append(int(index[String(ap.name)]))
-	var slot := -1
-	for i in parts.size():
-		if arm_idx.has(i):
-			slot = i
-			break
-	var order := []
-	for i in parts.size():
-		if i == slot:
-			order.append_array(arm_idx)
-		if not arm_idx.has(i):
-			order.append(i)
-	for n in order.size():
-		g.move_child(list[order[n]], n)
-
-
-func _shade_group(g: CanvasGroup, tint: Color, amount: float, fade: float) -> void:
-	var mat := g.material as ShaderMaterial
-	mat.set_shader_parameter("tint", tint)
-	mat.set_shader_parameter("amount", amount)
-	mat.set_shader_parameter("fade", clampf(fade, 0.0, 1.0))
-
-
-## Buster tip of the current frame (local, facing applied): the rig's muzzle table.
+## Buster tip of the current frame (local, facing applied).
 func _tip() -> Vector2:
-	var at: Array = SpriteVisual.rig("eclipse").rigs[_variant()].muzzle[_frame]
-	return Vector2(float(at[0]) * _vf, float(at[1]) + H)
+	var at: Vector2 = _arm_pose(_variant(), _frame).tip
+	return Vector2(at.x * _vf, at.y + H)
 
 
 ## Muzzle flash after a shot, and a glint before each tap shot.
