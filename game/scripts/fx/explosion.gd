@@ -210,7 +210,7 @@ static func paint_blast(v: int, big: bool, f: int) -> void:
 
 ## Blast, additive part at REF size (rule E1): the opening flash (k < 0.12), a soft glow
 ## bleeding out of every young puff, the double shock ring (wide faint + thin bright,
-## both gone by 26 %), debris streaks of different lengths (white head, deep tail) and
+## both gone by 20 %), debris streaks of different lengths (white head, deep tail) and
 ## embers drifting down after 30 %.
 static func paint_blast_add(tones: Array, v: int, big: bool, f: int) -> void:
 	var k := (f + 0.5) / FRAMES
@@ -230,13 +230,15 @@ static func paint_blast_add(tones: Array, v: int, big: bool, f: int) -> void:
 		HdDraw.radial(null, pf.pos, r * 1.5, [[0.0, Color(fire[1], 0.0)], [0.6, Color(fire[1], 0.55 * hot)],
 				[1.0, Color(fire[2], 0.0)]])
 	var ease := 1.0 - pow(1.0 - k, 2.0)
-	if k < 0.26:
-		var kr := k / 0.26
+	# Shock rings read in a still only while bright: the thin one stays near full until
+	# it snaps off at 16 %, the wide faint band is gone by 20 %.
+	if k < 0.2:
+		var kr := k / 0.2
 		HdDraw.ring_grad(null, Vector2.ZERO, s * (0.45 + 1.25 * ease), s * 0.35 * (1.0 - kr) + 0.6,
-				Color(fire[1], 0.55 * pow(1.0 - kr, 2.0)), 0.6)
-	if k < 0.22:
-		var kr := k / 0.22
-		HdDraw.ring_grad(null, Vector2.ZERO, s * (0.5 + 1.4 * ease), 1.0, Color(fire[1], 0.95 * pow(1.0 - kr, 1.5)))
+				Color(fire[2], 0.4 * pow(1.0 - kr, 2.0)), 0.6)
+	if k < 0.16:
+		var kr := k / 0.16
+		HdDraw.ring_grad(null, Vector2.ZERO, s * (0.5 + 1.4 * ease), 1.0, Color(fire[1], 1.0 - kr * kr * kr))
 	if k < 0.7:
 		var m := 10 if big else 8
 		for j in m:

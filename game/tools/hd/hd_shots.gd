@@ -27,6 +27,7 @@ extends Node
 ##             halo (to measure the additive fill), `--hd-scenes=a,b` picks scenes.
 ##             Run one scene per process: a second boss room after a first one does
 ##             not start (main keeps boss state), so the measurement stalls.
+## `--hd-nohelp` hides the HUD's control help line (reference crops for docs/hd).
 ## Everything is paused before a frame is grabbed, so a tableau is the same in every run.
 
 const PlayerShot = preload("res://scripts/combat/player_shot.gd")
@@ -44,6 +45,8 @@ var which := "all"
 ## perf: no injected explosions / sparks / drops (normal play), and the scenes to run.
 var natural := false
 var perf_scenes := ["showcase", "training", "boss_solar_fennec", "boss_terra_pangolin"]
+## --hd-nohelp: hide the HUD's control help line in captures (clean reference crops).
+var nohelp := false
 
 
 func _ready() -> void:
@@ -57,6 +60,8 @@ func _ready() -> void:
 			HdDraw.halos = false
 		if a == "--hd-natural":
 			natural = true
+		if a == "--hd-nohelp":
+			nohelp = true
 		if a.begins_with("--hd-scenes="):
 			perf_scenes = Array(a.trim_prefix("--hd-scenes=").split(","))
 	DirAccess.make_dir_recursive_absolute(out_dir)
@@ -86,6 +91,8 @@ func _frames(n: int) -> void:
 
 
 func _shot(shot_name: String) -> void:
+	if nohelp and main.hud != null and main.hud.get("_help") != null:
+		main.hud._help.visible = false
 	RenderingServer.force_draw(false)
 	var img := get_viewport().get_texture().get_image()
 	img.save_png(out_dir.path_join(shot_name + ".png"))
