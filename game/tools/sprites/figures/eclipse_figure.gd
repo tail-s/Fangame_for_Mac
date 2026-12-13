@@ -82,12 +82,16 @@ static func W(x: float, y: float) -> Vector2:
 static func _build_one(name: String) -> void:
 	var f := Figure.new(CANVAS.x, CANVAS.y, FEET.y, UNIT * SCALE)
 	f.outline = Color(LINE)
+	# Both knees a little ahead of the hip-ankle line: the rig's leg IK bends each knee
+	# the way the drawing does (a knee behind the line bends backwards), and the soles
+	# end just above the ground row, so putting the feet on the floor (cutout_model.gd
+	# settle()) hardly bends the standing legs.
 	f.joints = {
 		"pelvis": W(0.2, -16.5), "neck": W(0.3, -25.0), "head": W(0.5, -29.2),
 		"n_shoulder": W(-2.4, -22.4), "n_elbow": W(-3.1, -17.5), "n_hand": W(-3.3, -13.0),
 		"f_shoulder": W(2.8, -22.2), "f_elbow": W(3.6, -17.5), "f_hand": W(4.2, -13.2),
-		"n_hip": W(-1.0, -16.0), "n_knee": W(-1.5, -10.7), "n_ankle": W(-1.8, -5.2),
-		"f_hip": W(1.4, -16.0), "f_knee": W(1.9, -10.7), "f_ankle": W(2.3, -5.2),
+		"n_hip": W(-1.0, -16.0), "n_knee": W(-0.7, -10.7), "n_ankle": W(-1.6, -5.2),
+		"f_hip": W(1.4, -16.0), "f_knee": W(2.5, -10.7), "f_ankle": W(2.0, -5.2),
 	}
 	f.head_at = W(0.4, -25.4)
 	f.accessories = {
@@ -223,18 +227,18 @@ static func _leg(f, side: String) -> void:
 	f.poly([ankle + Vector2(-4.2, -3.4), ankle + Vector2(4.4, -3.4), ankle + Vector2(4.6, -1.0),
 			ankle + Vector2(-4.4, -1.0)], trim, {"bevel": 0.5})
 	f.stroke([ankle + Vector2(-3.8, -2.9), ankle + Vector2(4.0, -2.9)], 0.3, TRIM[_v][4], {"alpha": 0.8})
-	f.poly([ankle + Vector2(-5.4, -1.2), ankle + Vector2(4.4, -1.2), ankle + Vector2(8.0, 2.8),
-			ankle + Vector2(14.4, 7.4), ankle + Vector2(14.2, 10.4), ankle + Vector2(-6.6, 10.4),
-			ankle + Vector2(-7.0, 4.0)], armor)
-	f.poly([ankle + Vector2(0.4, -0.6), ankle + Vector2(4.2, -0.6), ankle + Vector2(8.6, 3.6), ankle + Vector2(4.6, 3.6)],
+	f.poly([ankle + Vector2(-5.4, -1.2), ankle + Vector2(4.4, -1.2), ankle + Vector2(8.0, 2.55),
+			ankle + Vector2(14.4, 6.73), ankle + Vector2(14.2, 9.46), ankle + Vector2(-6.6, 9.46),
+			ankle + Vector2(-7.0, 3.64)], armor)
+	f.poly([ankle + Vector2(0.4, -0.6), ankle + Vector2(4.2, -0.6), ankle + Vector2(8.6, 3.28), ankle + Vector2(4.6, 3.28)],
 			trim, {"bevel": 0.5})
-	f.poly([ankle + Vector2(-4.4, 0.6), ankle + Vector2(-0.6, 0.6), ankle + Vector2(-1.2, 5.6),
-			ankle + Vector2(-4.8, 5.6)], plate, {"line": false, "bevel": 0.45})
-	f.poly([ankle + Vector2(-6.6, 8.6), ankle + Vector2(14.3, 8.6), ankle + Vector2(14.2, 10.4),
-			ankle + Vector2(-6.6, 10.4)], k.call(R.call(SUIT)), {"line": false, "bevel": 0.4})
-	f.stroke([ankle + Vector2(-6.9, 8.6), ankle + Vector2(14.0, 8.6)], 0.3, armor[0])
-	f.stroke([ankle + Vector2(9.0, 4.2), ankle + Vector2(7.6, 8.4)], 0.35, armor[0], {"alpha": 0.8})
-	f.poly([ankle + Vector2(-6.6, 2.4), ankle + Vector2(-10.4, 6.6), ankle + Vector2(-6.6, 8.4)], plate)
+	f.poly([ankle + Vector2(-4.4, 0.55), ankle + Vector2(-0.6, 0.55), ankle + Vector2(-1.2, 5.1),
+			ankle + Vector2(-4.8, 5.1)], plate, {"line": false, "bevel": 0.45})
+	f.poly([ankle + Vector2(-6.6, 7.83), ankle + Vector2(14.3, 7.83), ankle + Vector2(14.2, 9.46),
+			ankle + Vector2(-6.6, 9.46)], k.call(R.call(SUIT)), {"line": false, "bevel": 0.4})
+	f.stroke([ankle + Vector2(-6.9, 7.83), ankle + Vector2(14.0, 7.83)], 0.3, armor[0])
+	f.stroke([ankle + Vector2(9.0, 3.82), ankle + Vector2(7.6, 7.64)], 0.35, armor[0], {"alpha": 0.8})
+	f.poly([ankle + Vector2(-6.6, 2.18), ankle + Vector2(-10.4, 6.01), ankle + Vector2(-6.6, 7.64)], plate)
 
 
 static func _torso(f) -> void:

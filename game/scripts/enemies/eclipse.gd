@@ -829,18 +829,12 @@ func _order_layer(g: Layer, r: Dictionary) -> void:
 func _boss_draw(white: bool) -> void:
 	if _body == null:
 		return
-	_fit_views()
-	_pick_pose()
-	var alpha := 1.0
+	_show_rig(white)
 	if state == S.INTRO:
-		alpha = clampf(1.0 - intro_time / maxf(_intro_total, 0.01), 0.0, 1.0)
 		# materialize column
 		var top := arena.position.y - position.y
-		draw_rect(Rect2(-7.0 * (1.0 - alpha) - 3.0, top, 6.0 + 14.0 * (1.0 - alpha), H - top),
-				Color(C_VISOR, 0.25 * (1.0 - alpha)))
-	if _death_t0 >= 0.0 and int(t * 20.0) % 3 == 0:
-		alpha = 0.4
-	_alpha = alpha
+		draw_rect(Rect2(-7.0 * (1.0 - _alpha) - 3.0, top, 6.0 + 14.0 * (1.0 - _alpha), H - top),
+				Color(C_VISOR, 0.25 * (1.0 - _alpha)))
 
 	# Telegraphs behind the body.
 	if state == S.MIRROR_RUSH and _step == 0 and int(t * 16.0) % 2 == 0:
@@ -856,10 +850,24 @@ func _boss_draw(white: bool) -> void:
 	# Eclipse corona: a soft violet glow behind the dark body, so it reads on the
 	# dark arena background (a ring of light in phase 2).
 	var corona := 0.16 + 0.06 * sin(t * 3.0)
-	draw_circle(Vector2(0, -3), 18.0, Color(C_PLATE, corona * 0.4 * alpha))
-	draw_circle(Vector2(0, -3), 12.0, Color(C_PLATE, corona * 0.6 * alpha))
+	draw_circle(Vector2(0, -3), 18.0, Color(C_PLATE, corona * 0.4 * _alpha))
+	draw_circle(Vector2(0, -3), 12.0, Color(C_PLATE, corona * 0.6 * _alpha))
 	if phase2:
-		draw_arc(Vector2(0, -3), 18.5, 0.0, TAU, 28, Color(C_VISOR, (0.3 + 0.2 * sin(t * 9.0)) * alpha), 1.0)
+		draw_arc(Vector2(0, -3), 18.5, 0.0, TAU, 28, Color(C_VISOR, (0.3 + 0.2 * sin(t * 9.0)) * _alpha), 1.0)
+
+
+## Poses the rig for this frame: the animation frame, the afterimage layers, the body
+## layer and its shading (white on hit-flash frames), and asks the front layer to
+## redraw. Called from _boss_draw(); it draws nothing itself.
+func _show_rig(white: bool) -> void:
+	_fit_views()
+	_pick_pose()
+	var alpha := 1.0
+	if state == S.INTRO:
+		alpha = clampf(1.0 - intro_time / maxf(_intro_total, 0.01), 0.0, 1.0)
+	if _death_t0 >= 0.0 and int(t * 20.0) % 3 == 0:
+		alpha = 0.4
+	_alpha = alpha
 
 	# Afterimages: flat-tinted silhouettes of the frames it just passed through.
 	for i in _ghosts.size():

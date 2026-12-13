@@ -43,6 +43,36 @@ func weapon() -> String:
 	return "buster"
 
 
+## Parts of the legs that touch the floor.
+const LEG_PARTS := ["n_thigh", "n_boot", "f_thigh", "f_boot"]
+
+
+## The idle frames stand on the drawing's own legs, the boots flat on the floor. The
+## shared settle() puts a standing foot down by bending its knee until the boot's lowest
+## point is on the floor, and the boot turns with the shin (no ankle joint): under
+## ECLIPSE's short legs the long boots tip toe-down as the knee bends, so that ends in a
+## deep crouch on tiptoe. Here the idle frames keep the legs at the drawing's angles
+## (variant_joints()) and the whole frame comes up or down onto the floor instead: the
+## shared idle's root bob goes, the arms' sway stays. Every other frame is settled as
+## for the heroes.
+func settle(v: String, joints: Array, frames: Array, idle_frames: Array, ground: Array, rest: Array,
+		chains := []) -> Array:
+	var out: Array = super(v, joints, frames, idle_frames, ground, rest, chains)
+	for fi in idle_frames:
+		if not ground[fi]:
+			continue
+		var j: Dictionary = (joints[fi] as Dictionary).duplicate()
+		var low := lowest_of(v, j, LEG_PARTS)
+		if not is_finite(low):
+			continue
+		var shift := Vector2(0.0, -(low - SOLE_SINK) * pose_scale())
+		for key in j:
+			if typeof(j[key]) == TYPE_VECTOR2 and key != "up":
+				j[key] = (j[key] as Vector2) + shift
+		out[fi] = j
+	return out
+
+
 ## Buster pose for the drawing's standing pose, in art texels from the near shoulder:
 ## {el: elbow, rot: cannon tilt, tip: muzzle}. The swing and tilt that put the muzzle
 ## nearest SHOT (ties: the levellest cannon).

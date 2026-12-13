@@ -111,8 +111,9 @@ func test_shot_hits_wall() -> void:
 
 ## IX, SABLE and ECHO are part rigs posed at run time (art/characters/<id>/rig.json,
 ## tools/export_rigs.gd). Every variant must load and pose every frame, with the weapon
-## arm put away and held out, as one composed picture; the frame-sheet path stays for
-## characters without a rig (ECLIPSE's sheet).
+## arm put away and held out, as one composed picture. ECLIPSE is a part rig as well
+## (posed by its boss, eclipse_rig_test.gd); its old frame sheet still loads through
+## sheet() for the tests that read its tables.
 func test_rigs() -> void:
 	var cast := {"ix": ArmorData.ARMORS, "sable": ["default"], "echo": ["default"]}
 	# The exported rigs follow the shared pose table (tools/sprites/anims.gd): every
